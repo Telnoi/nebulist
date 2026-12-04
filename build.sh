@@ -1,0 +1,76 @@
+#!/bin/bash
+# Nebulist — build script
+# Copyright (C) 2026 Bernd Zweverink
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds build/Nebulist.app from the Swift sources: one universal app that runs on every Mac with
+# macOS 13 Ventura or later, Apple Silicon (arm64) and Intel (x86_64) alike.
+#
+#   bash build.sh             universal app (Apple Silicon + Intel)
+#   bash build.sh --native    only for the processor of this Mac (faster, for testing)
+#   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.zip and .sha256
+#
+# Needs Xcode or the Command Line Tools (xcode-select --install).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+MODE="${1:-}"
+MIN_MACOS="13.0"
+APP="build/Nebulist.app"
+BIN="$APP/Contents/MacOS/Nebulist"
+
+if ! command -v swiftc >/dev/null 2>&1; then
+  echo "Swift compiler not found. Install the Command Line Tools with:  xcode-select --install"
+  exit 1
+fi
+
+if [ "$MODE" = "--native" ]; then
+  ARCHS="$(uname -m)"
+else
+  ARCHS="arm64 x86_64"
+fi
+
+rm -rf build
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/obj
+
+SLICES=()
+for ARCH in $ARCHS; do
+  echo "Compiling for ${ARCH} (macOS ${MIN_MACOS} and later)..."
+  swiftc -O -swift-version 5 -parse-as-library \
+    -target "${ARCH}-apple-macos${MIN_MACOS}" \
+    -module-cache-path "build/obj/cache-${ARCH}" \
+    -framework SwiftUI -framework AppKit -framework Accelerate -framework ImageIO -framework CoreGraphics -lcompression \
+    Sources/*.swift -o "build/obj/Nebulist-${ARCH}"
+  SLICES+=("build/obj/Nebulist-${ARCH}")
+done
+
+if [ "${#SLICES[@]}" -gt 1 ]; then
+  lipo -create "${SLICES[@]}" -output "$BIN"
+else
+  cp "${SLICES[0]}" "$BIN"
+fi
+
+cp Info.plist "$APP/Contents/Info.plist"
+if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
+# the licence and the credits travel with the app
+for f in LICENSE THIRD_PARTY_NOTICES.md README.md; do
+  if [ -f "$f" ]; then cp "$f" "$APP/Contents/Resources/$f"; fi
+done
+codesign --force --sign - "$APP" >/dev/null
+
+echo
+echo "Built: $(pwd)/$APP"
+lipo -info "$BIN"
+
+if [ "$MODE" = "--release" ]; then
+  VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+  ZIP="dist/Nebulist-${VERSION}-macOS-universal.zip"
+  mkdir -p dist
+  rm -f "$ZIP" "$ZIP.sha256"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  (cd dist && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+  echo "Release package: $(pwd)/$ZIP"
+  cat "$ZIP.sha256"
+fi
+
+echo "Open it with:  open $APP"
