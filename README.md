@@ -8,6 +8,13 @@ share, in 13 guided steps.
 Stretch → Star removal → Generate S, H, O → LRGB combination → Processing → Star composer →
 Signature builder → Social Media</em></p>
 
+## Download
+
+**[⬇️ Download Nebulist 1.0.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.0.0/Nebulist-1.0.0-macOS-universal.tar.xz)**
+(3.6 MB, universal: Apple Silicon and Intel, macOS 13 Ventura or later)
+
+All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
+
 ## Features
 
 - **Guided 13-step workflow**: every step shows before/after, can be re-run, and keeps its
@@ -43,10 +50,11 @@ Set their locations in **Nebulist → Settings → External tools**.
 
 ## Install
 
-1. Download `Nebulist-<version>-macOS-universal.zip` from the
-   [Releases](../../releases) page and unzip it.
-2. Move **Nebulist.app** to your Applications folder.
-3. The app is not notarised by Apple, so the first time macOS says it cannot verify the
+1. [Download Nebulist](https://github.com/Telnoi/nebulist/releases/latest) — the
+   `Nebulist-<version>-macOS-universal.tar.xz` file under *Assets* (a `.zip` may be offered too).
+2. Double-click it in Finder: macOS unpacks **Nebulist.app** next to it.
+3. Move **Nebulist.app** to your Applications folder.
+4. The app is not notarised by Apple, so the first time macOS says it cannot verify the
    developer. Right-click (or Control-click) Nebulist.app → **Open** → **Open**. On macOS 15
    and later: open it once, then go to **System Settings → Privacy & Security** and click
    **Open Anyway**. Alternatively, in Terminal:
@@ -64,7 +72,7 @@ open build/Nebulist.app
 ```
 
 `bash build.sh --native` builds only for the Mac you are on (faster).
-`bash build.sh --release` also makes the zip for a GitHub release in `dist/`.
+`bash build.sh --release` also makes the release downloads (`.tar.xz` and `.zip`) in `dist/`.
 
 ## Privacy
 

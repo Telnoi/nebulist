@@ -33,12 +33,13 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.p
 TAG="v${VERSION}"
 echo "GitHub account: ${GH_USER} · repository: ${REPO_NAME} · version: ${VERSION}"
 
-# the README's clone address
-sed -i '' "s#<your-github-name>#${GH_USER}#g" README.md
+# the README's links point to this account
+sed -i '' "s#<your-github-name>#${GH_USER}#g; s#github.com/Telnoi/nebulist#github.com/${GH_USER}/${REPO_NAME}#g" README.md
 
 # 1. build
 bash build.sh --release
-ZIP="dist/Nebulist-${VERSION}-macOS-universal.zip"
+BASE="dist/Nebulist-${VERSION}-macOS-universal"
+ASSETS=("$BASE.tar.xz" "$BASE.tar.xz.sha256" "$BASE.zip" "$BASE.zip.sha256")
 
 # 2./3. repository and source
 if [ ! -d .git ]; then git init -q -b main; fi
@@ -66,9 +67,10 @@ git push -u origin main
 if ! git rev-parse "${TAG}" >/dev/null 2>&1; then git tag -a "${TAG}" -m "Nebulist ${VERSION}"; fi
 git push origin "${TAG}"
 if gh release view "${TAG}" >/dev/null 2>&1; then
-  gh release upload "${TAG}" "${ZIP}" "${ZIP}.sha256" --clobber
+  gh release upload "${TAG}" "${ASSETS[@]}" --clobber
 else
-  gh release create "${TAG}" "${ZIP}" "${ZIP}.sha256" --title "Nebulist ${VERSION}" --notes-file RELEASE_NOTES.md
+  sed "s/{VERSION}/${VERSION}/g; s#{REPO}#${GH_USER}/${REPO_NAME}#g" RELEASE_NOTES.md > dist/notes.md
+  gh release create "${TAG}" "${ASSETS[@]}" --title "Nebulist ${VERSION}" --notes-file dist/notes.md
 fi
 
 echo

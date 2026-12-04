@@ -8,7 +8,7 @@
 #
 #   bash build.sh             universal app (Apple Silicon + Intel)
 #   bash build.sh --native    only for the processor of this Mac (faster, for testing)
-#   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.zip and .sha256
+#   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.tar.xz / .zip (+ .sha256)
 #
 # Needs Xcode or the Command Line Tools (xcode-select --install).
 set -euo pipefail
@@ -64,13 +64,16 @@ lipo -info "$BIN"
 
 if [ "$MODE" = "--release" ]; then
   VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
-  ZIP="dist/Nebulist-${VERSION}-macOS-universal.zip"
+  BASE="dist/Nebulist-${VERSION}-macOS-universal"
   mkdir -p dist
-  rm -f "$ZIP" "$ZIP.sha256"
-  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-  (cd dist && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
-  echo "Release package: $(pwd)/$ZIP"
-  cat "$ZIP.sha256"
+  rm -f "$BASE.zip" "$BASE.tar.xz" "$BASE".*.sha256
+  # .tar.xz: smallest download (Finder unpacks it with a double-click); .zip: the familiar format
+  tar -cJf "$BASE.tar.xz" -C build Nebulist.app
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$BASE.zip"
+  (cd dist && for f in "$(basename "$BASE").tar.xz" "$(basename "$BASE").zip"; do shasum -a 256 "$f" > "$f.sha256"; done)
+  echo "Release downloads:"
+  ls -lh "$BASE.tar.xz" "$BASE.zip"
+  cat "$BASE.tar.xz.sha256" "$BASE.zip.sha256"
 fi
 
 echo "Open it with:  open $APP"
