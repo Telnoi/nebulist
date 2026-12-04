@@ -1,0 +1,1392 @@
+// Nebulist — narrowband astrophotography processing for macOS
+// Copyright (C) 2026 Bernd Zweverink
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the
+// GNU General Public License as published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY.
+// See the LICENSE file or <https://www.gnu.org/licenses/>.
+
+import SwiftUI
+import AppKit
+import CoreText
+import ImageIO
+import UniformTypeIdentifiers
+
+// MARK: - Signature builder (step 12)
+//
+// Adds a signature (name, optional second line, ornament) to the finished image. Designs come from a
+// prompt: on Macs with Apple Intelligence the on-device language model (Foundation Models) proposes them
+// as JSON; elsewhere a built-in generator reads the prompt's style words. Every design can then be edited.
+
+enum SignaturePosition: String, Codable, CaseIterable, Identifiable {
+    case bottomRight = "Bottom right", bottomLeft = "Bottom left", bottomCenter = "Bottom centre"
+    case topRight = "Top right", topLeft = "Top left"
+    var id: String { rawValue }
+}
+
+enum SignatureOrnament: String, Codable, CaseIterable, Identifiable {
+    case none = "None", star = "Star", sparkle = "Sparkle", comet = "Comet"
+    case constellation = "Constellation", line = "Line"
+    var id: String { rawValue }
+}
+
+/// How a loaded signature image is separated from its background.
+enum SignatureImageBackground: String, Codable, CaseIterable, Identifiable {
+    case auto = "Automatic"
+    case alpha = "Use its transparency"
+    case white = "Remove white paper"
+    case black = "Remove black background"
+    var id: String { rawValue }
+}
+
+enum SignatureSource: String, CaseIterable, Identifiable {
+    case final = "Final image (with stars)"
+    case starless = "Starless image"
+    /// Signs both: the preview shows the version with stars, saving writes both files.
+    case both = "Both"
+    var id: String { rawValue }
+}
+
+struct SignatureSpec: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var title = "Your Name"
+    var subtitle = ""
+    var font = "Snell Roundhand"
+    var subtitleFont = "Avenir Next"
+    var italic = false
+    var uppercase = false
+    /// Height of the main line, % of the image height.
+    var size = 4.0
+    /// Second line relative to the main line.
+    var subtitleScale = 0.45
+    var color = "#FFFFFF"
+    var opacity = 0.85
+    /// 0…1
+    var glow = 0.3
+    var glowColor = "#9FC8FF"
+    var shadow = true
+    /// Letter spacing, em.
+    var tracking = 0.02
+    var position: SignaturePosition = .bottomRight
+    /// Distance from the edges, % of the image height.
+    var margin = 3.0
+    var ornament: SignatureOrnament = .sparkle
+    /// Placed by dragging: centre of the signature as a share of the image width and height (from the
+    /// top left), so it lands in the same place at any resolution. Nil = at `position`.
+    var centerX: Double?
+    var centerY: Double?
+    /// A signature loaded from a file (PNG with transparency, or a scan / photo on paper) instead of text.
+    var imagePath: String?
+    /// Width of the signature image, % of the image width.
+    var imageWidth = 22.0
+    var imageBackground: SignatureImageBackground = .auto
+    /// How different from the paper a pixel must be to count as ink (0…1), and how soft the edge is.
+    var inkThreshold = 0.2
+    var inkSoftness = 0.25
+    /// Paint the ink in `color` (else keep the image's own colours).
+    var recolour = true
+    /// Degrees, counter-clockwise.
+    var rotation = 0.0
+
+    var usesImage: Bool { imagePath != nil }
+
+    var isPlacedFreely: Bool { centerX != nil && centerY != nil }
+    /// Same look, placement taken from `other`.
+    func placed(like other: SignatureSpec) -> SignatureSpec {
+        var s = self
+        s.position = other.position; s.margin = other.margin
+        s.centerX = other.centerX; s.centerY = other.centerY
+        return s
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, subtitle, font, subtitleFont, italic, uppercase, size, subtitleScale, color, opacity
+        case glow, glowColor, shadow, tracking, position, margin, ornament, centerX, centerY
+        case imagePath, imageWidth, imageBackground, inkThreshold, inkSoftness, recolour, rotation
+    }
+    init() {}
+    /// Lenient decoding (the language model may leave things out or use other spellings).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = SignatureSpec()
+        func v<T: Decodable>(_ k: CodingKeys, _ def: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? def }
+        title = v(.title, d.title); subtitle = v(.subtitle, d.subtitle)
+        font = v(.font, d.font); subtitleFont = v(.subtitleFont, d.subtitleFont)
+        italic = v(.italic, d.italic); uppercase = v(.uppercase, d.uppercase)
+        size = min(12, max(1, v(.size, d.size))); subtitleScale = min(1, max(0.25, v(.subtitleScale, d.subtitleScale)))
+        color = v(.color, d.color); opacity = min(1, max(0.2, v(.opacity, d.opacity)))
+        glow = min(1, max(0, v(.glow, d.glow))); glowColor = v(.glowColor, d.glowColor)
+        shadow = v(.shadow, d.shadow); tracking = min(0.6, max(-0.05, v(.tracking, d.tracking)))
+        margin = min(12, max(0.5, v(.margin, d.margin)))
+        let pos = (try? c.decodeIfPresent(String.self, forKey: .position)) ?? ""
+        position = SignaturePosition.allCases.first { $0.rawValue.lowercased().replacingOccurrences(of: "centre", with: "center")
+            == pos.lowercased().replacingOccurrences(of: "centre", with: "center").replacingOccurrences(of: "_", with: " ") } ?? d.position
+        let orn = (try? c.decodeIfPresent(String.self, forKey: .ornament)) ?? ""
+        ornament = SignatureOrnament.allCases.first { $0.rawValue.lowercased() == orn.lowercased() } ?? d.ornament
+        font = SignatureFonts.resolve(font)
+        subtitleFont = SignatureFonts.resolve(subtitleFont)
+        centerX = (try? c.decodeIfPresent(Double.self, forKey: .centerX)).flatMap { $0 }.map { min(1, max(0, $0)) }
+        centerY = (try? c.decodeIfPresent(Double.self, forKey: .centerY)).flatMap { $0 }.map { min(1, max(0, $0)) }
+        imagePath = (try? c.decodeIfPresent(String.self, forKey: .imagePath)).flatMap { $0 }
+        imageWidth = min(80, max(2, v(.imageWidth, d.imageWidth)))
+        imageBackground = v(.imageBackground, d.imageBackground)
+        inkThreshold = min(0.95, max(0, v(.inkThreshold, d.inkThreshold)))
+        inkSoftness = min(1, max(0.01, v(.inkSoftness, d.inkSoftness)))
+        recolour = v(.recolour, d.recolour)
+        rotation = min(45, max(-45, v(.rotation, d.rotation)))
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(title, forKey: .title); try c.encode(subtitle, forKey: .subtitle)
+        try c.encode(font, forKey: .font); try c.encode(subtitleFont, forKey: .subtitleFont)
+        try c.encode(italic, forKey: .italic); try c.encode(uppercase, forKey: .uppercase)
+        try c.encode(size, forKey: .size); try c.encode(subtitleScale, forKey: .subtitleScale)
+        try c.encode(color, forKey: .color); try c.encode(opacity, forKey: .opacity)
+        try c.encode(glow, forKey: .glow); try c.encode(glowColor, forKey: .glowColor)
+        try c.encode(shadow, forKey: .shadow); try c.encode(tracking, forKey: .tracking)
+        try c.encode(position.rawValue, forKey: .position); try c.encode(margin, forKey: .margin)
+        try c.encode(ornament.rawValue, forKey: .ornament)
+        try c.encodeIfPresent(centerX, forKey: .centerX); try c.encodeIfPresent(centerY, forKey: .centerY)
+        try c.encodeIfPresent(imagePath, forKey: .imagePath)
+        try c.encode(imageWidth, forKey: .imageWidth); try c.encode(imageBackground, forKey: .imageBackground)
+        try c.encode(inkThreshold, forKey: .inkThreshold); try c.encode(inkSoftness, forKey: .inkSoftness)
+        try c.encode(recolour, forKey: .recolour); try c.encode(rotation, forKey: .rotation)
+    }
+}
+
+enum SignatureFonts {
+    /// Fonts that come with macOS and suit signatures (only installed ones are offered).
+    static let candidates = ["Snell Roundhand", "Zapfino", "Savoye LET", "Apple Chancery", "Bradley Hand",
+                             "Noteworthy", "Didot", "Bodoni 72", "Baskerville", "Optima", "Futura",
+                             "Avenir Next", "Helvetica Neue", "Gill Sans", "Copperplate", "Trattatello",
+                             "Party LET", "Marker Felt", "Menlo", "American Typewriter"]
+    static var installed: [String] {
+        let fam = Set(NSFontManager.shared.availableFontFamilies)
+        let list = candidates.filter { fam.contains($0) }
+        return list.isEmpty ? ["Helvetica Neue"] : list
+    }
+    static func resolve(_ name: String) -> String {
+        let fam = NSFontManager.shared.availableFontFamilies
+        if let f = fam.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return f }
+        if let f = fam.first(where: { $0.lowercased().hasPrefix(name.lowercased()) || name.lowercased().hasPrefix($0.lowercased()) }) { return f }
+        return installed.first ?? "Helvetica Neue"
+    }
+    static func font(_ family: String, size: CGFloat, italic: Bool) -> NSFont {
+        let traits: NSFontTraitMask = italic ? .italicFontMask : []
+        return NSFontManager.shared.font(withFamily: family, traits: traits, weight: 5, size: size)
+            ?? NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size)
+            ?? NSFont.systemFont(ofSize: size)
+    }
+}
+
+extension NSColor {
+    convenience init(hex: String, alpha: CGFloat = 1) {
+        var h = hex.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "")
+        if h.count == 3 { h = h.map { "\($0)\($0)" }.joined() }
+        let v = UInt32(h, radix: 16) ?? 0xFFFFFF
+        self.init(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                  blue: CGFloat(v & 0xFF) / 255, alpha: alpha)
+    }
+    var hexString: String {
+        let c = usingColorSpace(.sRGB) ?? self
+        return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
+    }
+}
+
+// MARK: - Rendering
+
+enum SignatureRenderer {
+    /// The signature drawn into an RGBA layer (premultiplied, 8 bit) the size of the image.
+    static func layer(_ s: SignatureSpec, width w: Int, height h: Int) -> [UInt8]? {
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = buf.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            draw(s, in: ctx, width: CGFloat(w), height: CGFloat(h))
+            return true
+        }
+        return ok ? buf : nil
+    }
+
+    /// Where the signature sits, in image pixels from the top left (text and ornament, without glow).
+    static func blockRect(_ s: SignatureSpec, width W: CGFloat, height H: CGFloat) -> CGRect {
+        draw(s, in: nil, width: W, height: H)
+    }
+
+    /// The signature alone on a transparent image of the given size (the preview lays it over the image).
+    static func overlay(_ s: SignatureSpec, width w: Int, height h: Int) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        draw(s, in: ctx, width: CGFloat(w), height: CGFloat(h))
+        return ctx.makeImage()
+    }
+
+    /// Draws the signature (or, with no context, only measures it); returns its rectangle in image pixels
+    /// from the top left.
+    @discardableResult
+    static func draw(_ s: SignatureSpec, in ctx: CGContext?, width W: CGFloat, height H: CGFloat) -> CGRect {
+        if let ctx {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        }
+        defer { if ctx != nil { NSGraphicsContext.restoreGraphicsState() } }
+        if s.usesImage, let sigImg = SignatureImages.processed(s) {
+            return drawImage(s, sigImg, in: ctx, width: W, height: H)
+        }
+
+        let mainSize = max(6, H * CGFloat(s.size) / 100)
+        let subSize = mainSize * CGFloat(s.subtitleScale)
+        let color = NSColor(hex: s.color, alpha: CGFloat(s.opacity))
+        let title = s.uppercase ? s.title.uppercased() : s.title
+        let sub = s.uppercase ? s.subtitle.uppercased() : s.subtitle
+        let mainFont = SignatureFonts.font(s.font, size: mainSize, italic: s.italic)
+        let subFont = SignatureFonts.font(s.subtitleFont, size: subSize, italic: false)
+        let mainAttr: [NSAttributedString.Key: Any] = [.font: mainFont, .foregroundColor: color, .kern: CGFloat(s.tracking) * mainSize]
+        let subAttr: [NSAttributedString.Key: Any] = [.font: subFont, .foregroundColor: color.withAlphaComponent(CGFloat(s.opacity) * 0.9),
+                                                      .kern: CGFloat(max(0.05, s.tracking)) * subSize * 1.6]
+        let mainStr = NSAttributedString(string: title, attributes: mainAttr)
+        let subStr = NSAttributedString(string: sub, attributes: subAttr)
+        let mSize = mainStr.size()
+        let sSize = sub.isEmpty ? .zero : subStr.size()
+        let gap = sub.isEmpty ? 0 : subSize * 0.35
+        // ornament space (left of the text, or a line between the lines)
+        let ornW: CGFloat = {
+            switch s.ornament {
+            case .none, .line: return 0
+            case .constellation: return mainSize * 1.6
+            default: return mainSize * 0.9
+            }
+        }()
+        let lineH: CGFloat = s.ornament == .line && !sub.isEmpty ? subSize * 0.5 : 0
+        let blockW = max(mSize.width, sSize.width) + ornW
+        let blockH = mSize.height + gap + lineH + sSize.height
+        let m = H * CGFloat(s.margin) / 100
+        var x: CGFloat, y: CGFloat   // bottom-left of the block (y up)
+        switch s.position {
+        case .bottomRight: x = W - m - blockW; y = m
+        case .bottomLeft: x = m; y = m
+        case .bottomCenter: x = (W - blockW) / 2; y = m
+        case .topRight: x = W - m - blockW; y = H - m - blockH
+        case .topLeft: x = m; y = H - m - blockH
+        }
+        if let cx = s.centerX, let cy = s.centerY {
+            // dragged: centre at the stored place, kept inside the image
+            x = min(max(0, CGFloat(cx) * W - blockW / 2), max(0, W - blockW))
+            y = min(max(0, H - CGFloat(cy) * H - blockH / 2), max(0, H - blockH))
+        }
+        let rect = CGRect(x: x, y: H - y - blockH, width: blockW, height: blockH)
+        guard let ctx else { return rect }
+        let alignRight = s.position == .bottomRight || s.position == .topRight
+        let textX = x + ornW
+        let textW = blockW - ornW
+        func xFor(_ w: CGFloat) -> CGFloat {
+            if s.position == .bottomCenter { return textX + (textW - w) / 2 }
+            return alignRight ? textX + textW - w : textX
+        }
+
+        // glow and shadow
+        func drawText() {
+            if !sub.isEmpty { subStr.draw(at: CGPoint(x: xFor(sSize.width), y: y)) }
+            mainStr.draw(at: CGPoint(x: xFor(mSize.width), y: y + sSize.height + gap + lineH))
+            drawOrnament(s, ctx: ctx, x: x, y: y + sSize.height + gap + lineH, mainSize: mainSize, color: color)
+            if lineH > 0 {
+                let ly = y + sSize.height + gap * 0.5 + lineH * 0.5
+                let lw = max(mSize.width, sSize.width) * 0.8
+                let lx = xFor(lw)
+                ctx.setStrokeColor(color.withAlphaComponent(CGFloat(s.opacity) * 0.7).cgColor)
+                ctx.setLineWidth(max(1, mainSize * 0.03))
+                ctx.move(to: CGPoint(x: lx, y: ly)); ctx.addLine(to: CGPoint(x: lx + lw, y: ly)); ctx.strokePath()
+            }
+        }
+        if s.shadow {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: mainSize * 0.03, height: -mainSize * 0.04), blur: mainSize * 0.12,
+                          color: NSColor.black.withAlphaComponent(0.65).cgColor)
+            drawText()
+            ctx.restoreGState()
+        }
+        if s.glow > 0.01 {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: mainSize * CGFloat(0.15 + 0.6 * s.glow),
+                          color: NSColor(hex: s.glowColor, alpha: CGFloat(0.4 + 0.6 * s.glow)).cgColor)
+            drawText()
+            ctx.restoreGState()
+        }
+        drawText()
+        return rect
+    }
+
+    /// Bottom-left corner (y up) of a block of the given size: at `position`, or where it was dragged.
+    static func place(_ s: SignatureSpec, blockW: CGFloat, blockH: CGFloat, width W: CGFloat, height H: CGFloat) -> (CGFloat, CGFloat) {
+        let m = H * CGFloat(s.margin) / 100
+        var x: CGFloat, y: CGFloat
+        switch s.position {
+        case .bottomRight: x = W - m - blockW; y = m
+        case .bottomLeft: x = m; y = m
+        case .bottomCenter: x = (W - blockW) / 2; y = m
+        case .topRight: x = W - m - blockW; y = H - m - blockH
+        case .topLeft: x = m; y = H - m - blockH
+        }
+        if let cx = s.centerX, let cy = s.centerY {
+            x = min(max(0, CGFloat(cx) * W - blockW / 2), max(0, W - blockW))
+            y = min(max(0, H - CGFloat(cy) * H - blockH / 2), max(0, H - blockH))
+        }
+        return (x, y)
+    }
+
+    /// A signature loaded from a file: the prepared ink image, scaled, turned, with glow and shadow.
+    static func drawImage(_ s: SignatureSpec, _ img: CGImage, in ctx: CGContext?, width W: CGFloat, height H: CGFloat) -> CGRect {
+        let w = max(4, W * CGFloat(s.imageWidth) / 100)
+        let h = w * CGFloat(img.height) / CGFloat(max(1, img.width))
+        // the turned image's bounding box decides the placement
+        let a = CGFloat(s.rotation) * .pi / 180
+        let bw = abs(w * cos(a)) + abs(h * sin(a)), bh = abs(w * sin(a)) + abs(h * cos(a))
+        let (x, y) = place(s, blockW: bw, blockH: bh, width: W, height: H)
+        let rect = CGRect(x: x, y: H - y - bh, width: bw, height: bh)
+        guard let ctx else { return rect }
+        func paint() {
+            ctx.saveGState()
+            ctx.translateBy(x: x + bw / 2, y: y + bh / 2)
+            ctx.rotate(by: a)
+            ctx.draw(img, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
+            ctx.restoreGState()
+        }
+        ctx.saveGState()
+        ctx.setAlpha(CGFloat(s.opacity))
+        ctx.interpolationQuality = .high
+        if s.shadow {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: h * 0.02, height: -h * 0.03), blur: h * 0.08,
+                          color: NSColor.black.withAlphaComponent(0.65).cgColor)
+            paint()
+            ctx.restoreGState()
+        }
+        if s.glow > 0.01 {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: h * CGFloat(0.08 + 0.35 * s.glow),
+                          color: NSColor(hex: s.glowColor, alpha: CGFloat(0.4 + 0.6 * s.glow)).cgColor)
+            paint()
+            ctx.restoreGState()
+        }
+        paint()
+        ctx.restoreGState()
+        return rect
+    }
+
+    static func drawOrnament(_ s: SignatureSpec, ctx: CGContext, x: CGFloat, y: CGFloat, mainSize: CGFloat, color: NSColor) {
+        let cy = y + mainSize * 0.45
+        let cx = x + mainSize * 0.4
+        switch s.ornament {
+        case .none, .line: return
+        case .star, .sparkle:
+            // four- or five-pointed star as a path
+            let points = s.ornament == .star ? 5 : 4
+            let r1 = mainSize * (s.ornament == .star ? 0.32 : 0.36), r2 = r1 * (s.ornament == .star ? 0.42 : 0.18)
+            let path = CGMutablePath()
+            for k in 0..<(points * 2) {
+                let a = CGFloat(k) * .pi / CGFloat(points) + .pi / 2
+                let r = k % 2 == 0 ? r1 : r2
+                let p = CGPoint(x: cx + r * cos(a), y: cy + r * sin(a))
+                if k == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+            ctx.setFillColor(color.cgColor); ctx.addPath(path); ctx.fillPath()
+        case .comet:
+            ctx.setFillColor(color.cgColor)
+            let r = mainSize * 0.11
+            ctx.fillEllipse(in: CGRect(x: cx + mainSize * 0.12 - r, y: cy + mainSize * 0.12 - r, width: 2 * r, height: 2 * r))
+            for k in 0..<10 {   // tail
+                let t = CGFloat(k) / 10
+                let rr = r * (1 - t) * 0.9
+                ctx.setFillColor(color.withAlphaComponent(color.alphaComponent * (1 - t)).cgColor)
+                ctx.fillEllipse(in: CGRect(x: cx + mainSize * 0.12 - mainSize * 0.45 * t - rr,
+                                           y: cy + mainSize * 0.12 - mainSize * 0.3 * t - rr, width: 2 * rr, height: 2 * rr))
+            }
+        case .constellation:
+            let pts: [CGPoint] = [(0.0, 0.1), (0.35, 0.55), (0.7, 0.35), (1.05, 0.8), (1.35, 0.5)].map {
+                CGPoint(x: x + mainSize * CGFloat($0.0), y: y + mainSize * CGFloat($0.1) * 0.9)
+            }
+            ctx.setStrokeColor(color.withAlphaComponent(color.alphaComponent * 0.55).cgColor)
+            ctx.setLineWidth(max(1, mainSize * 0.02))
+            ctx.move(to: pts[0]); for p in pts.dropFirst() { ctx.addLine(to: p) }; ctx.strokePath()
+            ctx.setFillColor(color.cgColor)
+            for (k, p) in pts.enumerated() {
+                let r = mainSize * (k == 1 || k == 3 ? 0.07 : 0.045)
+                ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
+            }
+        }
+    }
+
+    /// The image with the signature on it (0…1 floats, RGB).
+    static func apply(_ s: SignatureSpec, to img: AstroImage) -> AstroImage {
+        let w = img.width, h = img.height, n = img.planeSize
+        guard let layer = layer(s, width: w, height: h) else { return img }
+        var out = img
+        if out.channels < 3 {
+            out = AstroImage(width: w, height: h, channels: 3, pixels: img.pixels + img.pixels + img.pixels, header: img.header)
+        }
+        out.pixels.withUnsafeMutableBufferPointer { pb in
+            let p = pb.baseAddress!
+            Par.rows(h) { rows in
+                for y in rows {
+                    // the bitmap's first row is the top of the image
+                    for x in 0..<w {
+                        let li = (y * w + x) * 4
+                        let a = Float(layer[li + 3]) / 255
+                        guard a > 0 else { continue }
+                        let i = y * w + x
+                        for c in 0..<3 {
+                            let col = Float(layer[li + c]) / 255   // premultiplied (sRGB, display values)
+                            p[c * n + i] = p[c * n + i] * (1 - a) + col
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Signature from a file
+
+/// Loads signature images and turns them into ink on a transparent background (cached).
+enum SignatureImages {
+    private static let lock = NSLock()
+    private static var sources: [String: CGImage] = [:]
+    private static var prepared: [String: CGImage] = [:]
+
+    /// The file, at most 2400 px wide, as premultiplied RGBA.
+    static func source(_ path: String) -> CGImage? {
+        lock.lock(); if let c = sources[path] { lock.unlock(); return c }; lock.unlock()
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: 2400,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        lock.lock(); sources[path] = img; lock.unlock()
+        return img
+    }
+
+    private static func rgba(_ img: CGImage) -> (buf: [UInt8], w: Int, h: Int)? {
+        let w = img.width, h = img.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = buf.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? (buf, w, h) : nil
+    }
+
+    /// What `Automatic` decides for this file: its transparency if it has any, else light or dark paper
+    /// judged from the border.
+    private static var detectedCache: [String: SignatureImageBackground] = [:]
+
+    static func detected(_ path: String) -> SignatureImageBackground {
+        lock.lock(); if let d = detectedCache[path] { lock.unlock(); return d }; lock.unlock()
+        let d = detect(path)
+        lock.lock(); detectedCache[path] = d; lock.unlock()
+        return d
+    }
+
+    private static func detect(_ path: String) -> SignatureImageBackground {
+        guard let img = source(path), let px = rgba(img) else { return .alpha }
+        let buf = px.buf, w = px.w, h = px.h
+        var transparent = 0
+        for i in stride(from: 3, to: buf.count, by: 4) where buf[i] < 230 { transparent += 1 }
+        if transparent > w * h / 50 { return .alpha }
+        var sum = 0.0, n = 0
+        for y in 0..<h {
+            for x in 0..<w where y < 4 || y >= h - 4 || x < 4 || x >= w - 4 {
+                let i = (y * w + x) * 4
+                sum += (0.2126 * Double(buf[i]) + 0.7152 * Double(buf[i + 1]) + 0.0722 * Double(buf[i + 2])) / 255
+                n += 1
+            }
+        }
+        return n > 0 && sum / Double(n) < 0.5 ? .black : .white
+    }
+
+    /// The ink on a transparent background, in its own or the chosen colour.
+    static func processed(_ s: SignatureSpec) -> CGImage? {
+        guard let path = s.imagePath else { return nil }
+        let mode = s.imageBackground == .auto ? detected(path) : s.imageBackground
+        let key = "\(path)|\(mode.rawValue)|\(s.inkThreshold)|\(s.inkSoftness)|\(s.recolour)|\(s.color)"
+        lock.lock(); if let c = prepared[key] { lock.unlock(); return c }; lock.unlock()
+        guard let img = source(path), let px = rgba(img) else { return nil }
+        var buf = px.buf
+        let w = px.w, h = px.h
+        let tint = NSColor(hex: s.color).usingColorSpace(.sRGB) ?? .white
+        let tr = Float(tint.redComponent), tg = Float(tint.greenComponent), tb = Float(tint.blueComponent)
+        let t0 = Float(s.inkThreshold), soft = Float(max(0.01, s.inkSoftness))
+        for p in stride(from: 0, to: w * h * 4, by: 4) {
+            let a0 = Float(buf[p + 3]) / 255
+            // un-premultiply
+            let r = a0 > 0 ? Float(buf[p]) / 255 / a0 : 0
+            let g = a0 > 0 ? Float(buf[p + 1]) / 255 / a0 : 0
+            let b = a0 > 0 ? Float(buf[p + 2]) / 255 / a0 : 0
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            var a: Float
+            switch mode {
+            case .white: a = a0 * min(1, max(0, (1 - lum - t0) / soft))
+            case .black: a = a0 * min(1, max(0, (lum - t0) / soft))
+            default: a = a0 * min(1, max(0, (a0 - t0 * 0.5) / max(0.01, 1 - t0 * 0.5)))
+            }
+            var (cr, cg, cb) = s.recolour ? (tr, tg, tb) : (r, g, b)
+            if !s.recolour && mode == .white {
+                // dark ink kept in its own hue but lifted, or it would vanish on the dark sky
+                let k = min(4, 0.85 / max(lum, 0.21))
+                (cr, cg, cb) = (min(1, r * k), min(1, g * k), min(1, b * k))
+            }
+            buf[p] = UInt8(min(255, max(0, cr * a * 255)))
+            buf[p + 1] = UInt8(min(255, max(0, cg * a * 255)))
+            buf[p + 2] = UInt8(min(255, max(0, cb * a * 255)))
+            buf[p + 3] = UInt8(min(255, max(0, a * 255)))
+        }
+        let out: CGImage? = buf.withUnsafeMutableBytes { raw in
+            CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+        if let out {
+            lock.lock()
+            if prepared.count > 24 { prepared.removeAll() }
+            prepared[key] = out
+            lock.unlock()
+        }
+        return out
+    }
+}
+
+// MARK: - Design generation
+
+enum SignatureAI {
+    /// The local neural network (llama.cpp + Qwen2.5 1.5B) is installed and can be used.
+    static var available: Bool { LocalAI.ready }
+    static var engineName: String { available ? "local AI model (\(LocalAI.modelName), llama.cpp)" : "built-in generator" }
+
+    static func instructions(fonts: [String]) -> String {
+        """
+        You are a graphic designer who designs signatures (watermarks) for astrophotographs of nebulae.
+        Design 4 clearly different signatures that follow the user's style request.
+        Rules:
+        - "title" is exactly the photographer's name as given; "subtitle" is the given second line (you may shorten it, or use "").
+        - Choose "font" and "subtitleFont" only from: \(fonts.joined(separator: ", ")).
+          Script fonts (Snell Roundhand, Zapfino, Savoye LET, Apple Chancery, Bradley Hand) look handwritten; use a clean font such as Avenir Next, Optima or Didot for the second line with them.
+          Didot, Bodoni 72, Baskerville, Copperplate, Trattatello look classic; Futura, Avenir Next, Helvetica Neue, Gill Sans look modern.
+        - "size" is the main text height in % of the image height: 2.5 to 6 (script fonts 4 to 6, capitals 2.5 to 4).
+        - "subtitleScale" 0.3 to 0.7 of the main text. "opacity" 0.6 to 1.
+        - "color" and "glowColor" are hex colours such as "#FFFFFF", "#F2D38A" (gold), "#BFE3FF" (ice blue), "#FFB3A7" (soft red).
+        - "glow" 0 to 1 (0.2 to 0.4 is subtle), "shadow" true keeps it readable over bright gas.
+        - "tracking" is letter spacing 0 to 0.4 (wide spacing suits capitals, 0 suits script).
+        - "ornament" is one of: None, Star, Sparkle, Comet, Constellation, Line.
+        The signature always sits in the bottom right corner (the photographer can move it), so do not choose a position.
+        Keep every design tasteful and readable on a dark nebula. Vary fonts, colours, sizes and ornaments between the 4 designs.
+        """
+    }
+
+    /// JSON schema the model's answer must follow (llama.cpp turns it into a grammar).
+    static func schema(fonts: [String]) -> [String: Any] {
+        let design: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "title": ["type": "string"], "subtitle": ["type": "string"],
+                "font": ["type": "string", "enum": fonts], "subtitleFont": ["type": "string", "enum": fonts],
+                "italic": ["type": "boolean"], "uppercase": ["type": "boolean"],
+                "size": ["type": "number"], "subtitleScale": ["type": "number"],
+                "color": ["type": "string"], "opacity": ["type": "number"],
+                "glow": ["type": "number"], "glowColor": ["type": "string"], "shadow": ["type": "boolean"],
+                "tracking": ["type": "number"],
+                "ornament": ["type": "string", "enum": SignatureOrnament.allCases.map(\.rawValue)],
+            ],
+            "required": ["title", "subtitle", "font", "subtitleFont", "italic", "uppercase", "size", "subtitleScale",
+                         "color", "opacity", "glow", "glowColor", "shadow", "tracking", "ornament"],
+        ]
+        return ["type": "object",
+                "properties": ["designs": ["type": "array", "items": design, "minItems": 4, "maxItems": 4]],
+                "required": ["designs"]]
+    }
+
+    /// The model's raw answer (JSON) for the request; parse it with `parse` on the main thread.
+    static func ask(prompt: String, name: String, subtitle: String, fonts: [String]) async throws -> String {
+        let user = "Photographer's name: \(name)\nSecond line: \(subtitle)\nStyle request: \(prompt.isEmpty ? "elegant and subtle" : prompt)"
+        return try await LocalAI.chat(system: instructions(fonts: fonts), user: user, schema: schema(fonts: fonts))
+    }
+
+    static func parse(_ text: String, name: String) -> [SignatureSpec]? {
+        guard let a = text.firstIndex(of: "["), let b = text.lastIndex(of: "]"), a < b,
+              let data = String(text[a...b]).data(using: .utf8),
+              var specs = try? JSONDecoder().decode([SignatureSpec].self, from: data) else { return nil }
+        for i in specs.indices {
+            specs[i].id = UUID()
+            if specs[i].title.trimmingCharacters(in: .whitespaces).isEmpty { specs[i].title = name }
+        }
+        return Array(specs.prefix(6))
+    }
+
+    /// Without a language model: style words in the prompt choose fonts, colours and ornaments; the
+    /// four designs vary around them.
+    static func builtIn(prompt: String, name: String, subtitle: String, fonts: [String]) -> [SignatureSpec] {
+        let p = prompt.lowercased()
+        func has(_ words: [String]) -> Bool { words.contains { p.contains($0) } }
+        var fontPool: [String]
+        if has(["script", "hand", "elegant", "signature", "calligraph", "cursive", "romantic"]) {
+            fontPool = ["Snell Roundhand", "Zapfino", "Savoye LET", "Apple Chancery", "Bradley Hand"]
+        } else if has(["modern", "minimal", "clean", "simple", "sleek", "thin"]) {
+            fontPool = ["Avenir Next", "Futura", "Helvetica Neue", "Gill Sans", "Optima"]
+        } else if has(["classic", "serif", "vintage", "old", "museum", "fine art"]) {
+            fontPool = ["Didot", "Bodoni 72", "Baskerville", "Copperplate", "Trattatello"]
+        } else if has(["tech", "sci", "code", "mono", "futur"]) {
+            fontPool = ["Menlo", "Futura", "Avenir Next", "American Typewriter"]
+        } else if has(["playful", "fun", "comic", "casual"]) {
+            fontPool = ["Noteworthy", "Marker Felt", "Party LET", "Bradley Hand"]
+        } else {
+            fontPool = ["Snell Roundhand", "Avenir Next", "Didot", "Optima"]
+        }
+        fontPool = fontPool.map(SignatureFonts.resolve)
+        let colours: [(String, String)] = {
+            if has(["gold", "golden", "warm", "amber"]) { return [("#F2D38A", "#FFB347"), ("#E8C77A", "#FFD27F")] }
+            if has(["silver", "grey", "gray", "subtle"]) { return [("#D9DEE6", "#9FB4D0"), ("#C9CED6", "#FFFFFF")] }
+            if has(["blue", "cyan", "ice", "cold"]) { return [("#BFE3FF", "#5FB3FF"), ("#9FD4FF", "#3E8EFF")] }
+            if has(["red", "crimson", "ha", "hydrogen"]) { return [("#FFB3A7", "#FF4D3D"), ("#FFC9BF", "#FF6A4D")] }
+            return [("#FFFFFF", "#9FC8FF"), ("#F2E6C9", "#FFD9A0")]
+        }()
+        let ornaments: [SignatureOrnament] = {
+            if has(["comet"]) { return [.comet, .comet, .sparkle, .none] }
+            if has(["constellation"]) { return [.constellation, .constellation, .star, .line] }
+            if has(["star", "sparkle", "twinkle"]) { return [.sparkle, .star, .sparkle, .line] }
+            if has(["line", "minimal", "clean"]) { return [.line, .none, .line, .none] }
+            return [.sparkle, .line, .none, .constellation]
+        }()
+        let glowy = has(["glow", "neon", "luminous", "shine", "bright"])
+        let big = has(["large", "big", "bold", "prominent"]), small = has(["small", "tiny", "discreet", "subtle"])
+        var out: [SignatureSpec] = []
+        for k in 0..<4 {
+            var s = SignatureSpec()
+            s.title = name; s.subtitle = subtitle
+            s.font = fontPool[k % fontPool.count]
+            let script = ["Snell Roundhand", "Zapfino", "Savoye LET", "Apple Chancery", "Bradley Hand"].contains(s.font)
+            s.subtitleFont = SignatureFonts.resolve(script ? ["Avenir Next", "Optima", "Didot", "Gill Sans"][k % 4] : s.font)
+            s.uppercase = !script && k % 2 == 1
+            s.italic = !script && k == 3
+            s.size = (script ? 4.5 : 3.0) * (big ? 1.4 : small ? 0.7 : 1) * [1.0, 0.85, 1.15, 0.95][k]
+            s.subtitleScale = script ? 0.4 : 0.55
+            let c = colours[k % colours.count]
+            s.color = c.0; s.glowColor = c.1
+            s.opacity = [0.9, 0.8, 0.95, 0.75][k]
+            s.glow = glowy ? [0.6, 0.8, 0.5, 0.7][k] : [0.25, 0.1, 0.35, 0.0][k]
+            s.tracking = script ? 0.0 : [0.15, 0.3, 0.08, 0.2][k]
+            s.position = .bottomRight
+            s.margin = 3
+            s.ornament = ornaments[k]
+            out.append(s)
+        }
+        return out
+    }
+}
+
+// MARK: - Model
+
+@MainActor
+final class SignatureModel: ObservableObject {
+    static let shared = SignatureModel()
+    @Published var source: SignatureSource = .final
+    @Published var spec = SignatureModel.savedDefault ?? SignatureSpec()
+    @Published var designs: [SignatureSpec] = []
+    @Published var thumbnails: [UUID: CGImage] = [:]
+    /// The image (preview size) and the signature on its own, laid over it; the overlay can be dragged.
+    @Published private(set) var preview: CGImage?
+    @Published private(set) var overlay: CGImage?
+    @Published private(set) var overlayRevision = 0
+    @Published private(set) var busy: String?
+    @Published private(set) var status: String?
+    @Published private(set) var saved = false
+    /// The signature and image choice the signed files were made with (to tell when they are outdated).
+    private var signedWith: (spec: SignatureSpec, source: SignatureSource, base: String)?
+
+    /// A signature has been designed, loaded from a file or saved (so step 13 can post signed versions).
+    var hasDesign: Bool {
+        saved || spec.usesImage || Self.savedDefault != nil || spec.title != SignatureSpec().title
+    }
+
+    /// Step 13: signed versions of the images to post that match the current signature, saved now (as in
+    /// Next step) when missing or out of date. False when an image to sign is missing or saving failed.
+    func ensureSigned(stars: Bool, starless: Bool, proc: Processor, comp: StarComposerModel, pipe: Pipeline) async -> Bool {
+        let need: SignatureSource = stars && starless ? .both : (starless ? .starless : .final)
+        if signedIsCurrent(proc: proc, comp: comp), source == need || source == .both { return true }
+        if source != need && !(source == .both && sourceAvailable(.both, proc: proc, comp: comp)) { source = need }
+        return await saveForNextStep(proc: proc, comp: comp, pipe: pipe)
+    }
+
+    /// The signed file(s) match the current signature, image choice and images.
+    func signedIsCurrent(proc: Processor, comp: StarComposerModel) -> Bool {
+        guard saved, let w = signedWith, w.spec == spec, w.source == source,
+              w.base == baseIdentity(proc: proc, comp: comp) else { return false }
+        let files: [URL?] = source == .both ? [signedFinal, signedStarless] : [source == .starless ? signedStarless : signedFinal]
+        return files.allSatisfy { $0.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    }
+
+    private func baseIdentity(proc: Processor, comp: StarComposerModel) -> String {
+        "\(comp.savedURL?.path ?? "")|\(proc.revision)"
+    }
+
+    /// Next step: saves the signed image(s) as 16-bit TIFF next to the final image (never over another
+    /// file) unless the saved ones are current, so step 13 gets them.
+    func saveForNextStep(proc: Processor, comp: StarComposerModel, pipe: Pipeline) async -> Bool {
+        if signedIsCurrent(proc: proc, comp: comp) { return true }
+        guard sourceAvailable(source, proc: proc, comp: comp) else { return false }
+        let dir = comp.savedURL?.deletingLastPathComponent() ?? pipe.outputFolder ?? proc.sourceURL?.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+        let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
+        let stem = "\(name.isEmpty ? "SHO" : name)_signed" + (source == .starless ? "_starless" : "")
+        var url = dir.appendingPathComponent(stem + ".tif")
+        var n = 2
+        func taken(_ u: URL) -> Bool {
+            let starless = u.deletingPathExtension().lastPathComponent + "_starless"
+            return FileManager.default.fileExists(atPath: u.path)
+                || (source == .both && FileManager.default.fileExists(atPath: u.deletingLastPathComponent()
+                        .appendingPathComponent(starless).appendingPathExtension("tif").path))
+        }
+        while taken(url) { url = dir.appendingPathComponent("\(stem) \(n).tif"); n += 1 }
+        await save(proc: proc, comp: comp, pipe: pipe, to: url)
+        return signedIsCurrent(proc: proc, comp: comp)
+    }
+    @Published private(set) var baseSize: CGSize?
+    private var basePreview: AstroImage?
+    private var baseKey = ""
+
+    /// The image to sign: the final image from Star composer (with stars) or the starless result of
+    /// Processing.
+    func loadBase(proc: Processor, comp: StarComposerModel, _ which: SignatureSource? = nil) async -> AstroImage? {
+        switch which ?? (source == .both ? .final : source) {
+        case .starless:
+            return proc.full
+        case .final, .both:
+            guard let url = comp.savedURL else { return nil }
+            return await Task.detached { () -> AstroImage? in
+                let ext = url.pathExtension.lowercased()
+                return ext == "tif" || ext == "tiff" ? try? TIFF.read(url) : try? FITS.read(url)
+            }.value
+        }
+    }
+
+    func sourceAvailable(_ s: SignatureSource, proc: Processor, comp: StarComposerModel) -> Bool {
+        switch s {
+        case .starless: return proc.full != nil
+        case .final: return comp.savedURL != nil
+        case .both: return proc.full != nil && comp.savedURL != nil
+        }
+    }
+
+    /// The signed files written last (for Social media): with stars, starless.
+    @Published private(set) var signedFinal: URL?
+    @Published private(set) var signedStarless: URL?
+
+    func refreshBase(proc: Processor, comp: StarComposerModel) async {
+        let key = "\(source.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.full?.width ?? 0)"
+        guard key != baseKey else { return }
+        baseKey = key
+        guard let img = await loadBase(proc: proc, comp: comp) else {
+            basePreview = nil; baseSize = nil; preview = nil; overlay = nil; thumbnails = [:]
+            return
+        }
+        baseSize = CGSize(width: img.width, height: img.height)
+        let small = await Task.detached { Preview.downsample(img, maxSide: 1600) }.value
+        basePreview = small
+        preview = await renderPlain(small)
+        await renderPreview()
+        await renderThumbnails()
+    }
+
+    /// Renders the signature layer for the preview (the image itself is rendered once).
+    func renderPreview() async {
+        guard let base = basePreview else { overlay = nil; return }
+        let s = spec, w = base.width, h = base.height
+        overlay = await Task.detached { SignatureRenderer.overlay(s, width: w, height: h) }.value
+        overlayRevision += 1
+    }
+
+    /// An earlier workflow step was processed again: the signed image is out of date.
+    func reset() {
+        saved = false
+        signedWith = nil
+        signedFinal = nil
+        signedStarless = nil
+        baseKey = ""
+        basePreview = nil
+        baseSize = nil
+        preview = nil
+        overlay = nil
+        thumbnails = [:]
+    }
+
+    // MARK: Default
+
+    private static let defaultKey = "signatureDefault"
+    static var savedDefault: SignatureSpec? {
+        guard let d = UserDefaults.standard.data(forKey: defaultKey) else { return nil }
+        return try? JSONDecoder().decode(SignatureSpec.self, from: d)
+    }
+    var hasDefault: Bool { Self.savedDefault != nil }
+
+    /// The current signature (look and place) becomes the default: it is shown when the Signature builder
+    /// opens, and new designs are placed where it is.
+    func saveAsDefault() {
+        guard let d = try? JSONEncoder().encode(spec) else { return }
+        UserDefaults.standard.set(d, forKey: Self.defaultKey)
+        status = "Saved as the default signature (look and position). It is used next time, and new designs are placed there."
+        objectWillChange.send()
+    }
+
+    func useDefault() {
+        guard var d = Self.savedDefault else { return }
+        d.id = UUID()
+        spec = d
+        status = "Default signature restored."
+    }
+
+    /// New designs sit in the bottom right, or where the saved default sits.
+    private func placeNew(_ list: [SignatureSpec]) -> [SignatureSpec] {
+        var home = SignatureSpec()
+        if let d = Self.savedDefault { home = d }
+        return list.map { $0.placed(like: home) }
+    }
+
+    func renderThumbnails() async {
+        guard let base = basePreview, !designs.isEmpty else { thumbnails = [:]; return }
+        let small = await Task.detached { Preview.downsample(base, maxSide: 420) }.value
+        var t: [UUID: CGImage] = [:]
+        for d in designs {
+            let img = await Task.detached { SignatureRenderer.apply(d, to: small) }.value
+            if let cg = await renderPlain(img) { t[d.id] = cg }
+        }
+        thumbnails = t
+    }
+
+    func generate(prompt: String, name: String, subtitle: String) async {
+        let fonts = SignatureFonts.installed
+        guard SignatureAI.available else {
+            designs = placeNew(SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts))
+            status = "\(designs.count) designs by the built-in generator (install the local AI model for AI designs)."
+            if let first = designs.first { spec = first }
+            await renderThumbnails()
+            await renderPreview()
+            return
+        }
+        busy = "Designing signatures with the local AI model…"
+        defer { busy = nil }
+        do {
+            let text = try await Jobs.run("Designing signatures (local AI)") {
+                try await SignatureAI.ask(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
+            }
+            if let specs = SignatureAI.parse(text, name: name), !specs.isEmpty {
+                designs = specs
+                status = "\(designs.count) designs by the \(SignatureAI.engineName). Pick one, then fine-tune it. Generate again for new ideas."
+            } else {
+                designs = SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
+                status = "The local AI model gave no usable answer; designs by the built-in generator."
+            }
+        } catch is AbortError {
+            status = "Stopped with Esc."
+            return
+        } catch {
+            designs = SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
+            status = "The local AI model could not run (\(error.localizedDescription)); designs by the built-in generator."
+        }
+        designs = placeNew(designs)
+        if let first = designs.first { spec = first }
+        await renderThumbnails()
+        await renderPreview()
+    }
+
+    func save(proc: Processor, comp: StarComposerModel, pipe: Pipeline, to url: URL) async {
+        if source == .both {
+            // with stars under the chosen name, the starless one next to it
+            let ext = url.pathExtension
+            let starlessURL = url.deletingPathExtension().deletingLastPathComponent()
+                .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "_starless")
+                .appendingPathExtension(ext)
+            await save(proc: proc, comp: comp, pipe: pipe, to: url, which: .final)
+            guard saved, signedFinal == url else { return }
+            await save(proc: proc, comp: comp, pipe: pipe, to: starlessURL, which: .starless)
+            if signedStarless == starlessURL { status = "Saved \(url.lastPathComponent) and \(starlessURL.lastPathComponent)." }
+        } else {
+            await save(proc: proc, comp: comp, pipe: pipe, to: url, which: source)
+        }
+    }
+
+    private func save(proc: Processor, comp: StarComposerModel, pipe: Pipeline, to url: URL, which: SignatureSource) async {
+        guard let base = await loadBase(proc: proc, comp: comp, which) else { status = "No image to sign."; return }
+        busy = "Rendering full resolution…"
+        defer { busy = nil }
+        let s = spec
+        do {
+            try await Jobs.run("Rendering the signed image") {
+                var img = SignatureRenderer.apply(s, to: base)
+                img.header = base.header
+                switch url.pathExtension.lowercased() {
+                case "tif", "tiff": try TIFF.write16(img, to: url)
+                case "fits", "fit": try FITS.write(img, to: url, history: ["Nebulist signature builder"])
+                default: try SignatureModel.write8(img, to: url, jpeg: ["jpg", "jpeg"].contains(url.pathExtension.lowercased()))
+                }
+            }
+            saved = true
+            if which == .starless { signedStarless = url } else { signedFinal = url }
+            signedWith = (spec, source, baseIdentity(proc: proc, comp: comp))
+            status = "Saved \(url.lastPathComponent)."
+            pipe.addLog("Signature builder: saved \(url.path)")
+        } catch is AbortError {
+            status = "Saving stopped with Esc (the file may be incomplete)."
+        } catch {
+            status = "Saving failed: \(error.localizedDescription)"
+        }
+    }
+
+    nonisolated static func write8(_ img: AstroImage, to url: URL, jpeg: Bool) throws {
+        guard let cg = Preview.render(img, display: .none) else { throw ImageFileError.io("Could not render the image.") }
+        let type = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { throw ImageFileError.io("Could not write \(url.lastPathComponent).") }
+        CGImageDestinationAddImage(dest, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary : nil)
+        guard CGImageDestinationFinalize(dest) else { throw ImageFileError.io("Could not write \(url.lastPathComponent).") }
+    }
+}
+
+// MARK: - View
+
+struct SignatureView: View {
+    @EnvironmentObject var pipe: Pipeline
+    @EnvironmentObject var proc: Processor
+    @EnvironmentObject var comp: StarComposerModel
+    @ObservedObject private var sig = SignatureModel.shared
+    @ObservedObject private var installer = LocalAIInstaller.shared
+    @State private var askInstall = false
+    /// Generate was pressed without the model: generate after the question is answered.
+    @State private var generateAfterAsk = false
+    @AppStorage("signatureName") private var name = ""
+    @AppStorage("signaturePrompt") private var prompt = "elegant handwritten signature with a small sparkle, subtle warm white glow"
+    @State private var subtitle = ""
+
+    var body: some View {
+        HStack(spacing: 0) {
+            SignaturePlacementView(sig: sig,
+                        placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
+                            ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 11) first, or choose the starless image."
+                                                               : "Run Processing (step 10) first."))
+            Divider()
+            Form { controls }
+                .formStyle(.grouped)
+                .frame(width: 360)
+        }
+        .task(id: "\(sig.source.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.full?.width ?? 0)") {
+            if subtitle.isEmpty { subtitle = defaultSubtitle }
+            if sig.spec.title == SignatureSpec().title, !name.isEmpty { sig.spec.title = name }
+            await sig.refreshBase(proc: proc, comp: comp)
+        }
+        .onAppear {
+            if !sig.spec.usesImage && !LocalAI.ready && !installer.installing && !Self.askedThisSession {
+                Self.askedThisSession = true
+                askInstall = true
+            }
+        }
+        .alert("Download the local AI model now?", isPresented: $askInstall) {
+            Button("Download now") {
+                generateAfterAsk = false
+                Task { await installer.install() }
+            }
+            Button("Not now", role: .cancel) {
+                if generateAfterAsk { generateAfterAsk = false; generateNow() }
+            }
+        } message: {
+            Text("The Signature builder designs signatures with a small neural network that runs on this computer (\(LocalAI.modelName) with llama.cpp). It is downloaded once, about 1.2 GB, and then works offline. Without it a simple built-in generator is used.\n\nYou can also install or remove it later in Settings.")
+        }
+        .task(id: sig.spec) {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if !Task.isCancelled { await sig.renderPreview() }
+        }
+    }
+
+    private var defaultSubtitle: String {
+        let target = AstroBinSearch.defaultTerms(header: proc.full?.header ?? [],
+                                                 fileName: pipe.combinedURL?.deletingPathExtension().lastPathComponent,
+                                                 hoOnly: pipe.hoOnly).target
+        let year = Calendar.current.component(.year, from: Date())
+        return [target, pipe.hoOnly ? "HOO" : "SHO", String(year)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var controls: some View {
+        Section {
+            Button {
+                Task {
+                    // the signed version(s) go to step 13: saved now unless already saved as they are
+                    if sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
+                        guard await sig.saveForNextStep(proc: proc, comp: comp, pipe: pipe) else { return }
+                    }
+                    SocialModel.shared.images = sig.source == .both ? .both : (sig.source == .starless ? .starless : .stars)
+                    SocialModel.shared.withSignature = true
+                    SocialModel.shared.signatureChosen = true
+                    pipe.selectedStage = .social
+                    pipe.selectedItem = "Final"
+                }
+            } label: {
+                Label("Next step: Social Media", systemImage: "arrow.right").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(sig.sourceAvailable(sig.source, proc: proc, comp: comp) ? Color.accentColor : Color.gray)
+            .disabled(sig.busy != nil)
+            .info("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 13) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats.")
+        }
+        Section("Image") {
+            IPicker("Sign", selection: $sig.source) {
+                ForEach(SignatureSource.allCases) { s in
+                    Text(s.rawValue).tag(s)
+                }
+            }
+            if !sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
+                Text(sig.source == .starless ? "No processed image yet (step 10)."
+                     : sig.source == .final || proc.full != nil ? "No final image yet: save it in Star composer (step 11)."
+                     : "Both need the final image (step 11) and the starless image (step 10).")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Text("Signature file")
+                InfoButton(text: "Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back.")
+                Spacer()
+                if let p = sig.spec.imagePath {
+                    Text(URL(fileURLWithPath: p).lastPathComponent)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Button("Remove") { sig.spec.imagePath = nil }
+                }
+                Button(sig.spec.imagePath == nil ? "Load from file…" : "Replace…") { loadSignatureFile() }
+            }
+            if let p = sig.spec.imagePath, !FileManager.default.fileExists(atPath: p) {
+                Text("The signature file was moved or deleted; load it again.").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        if sig.spec.usesImage {
+            imageControls
+        } else {
+            designControls
+        }
+        placementControls
+        Section("Save") {
+            HStack {
+                Button("TIFF (16 bit)…") { save("tif") }
+                Button("PNG…") { save("png") }
+                Button("JPEG…") { save("jpg") }
+            }
+            .disabled(sig.busy != nil || !sig.sourceAvailable(sig.source, proc: proc, comp: comp))
+            if let b = sig.busy { Text(b).font(.caption) }
+            if let s = sig.status { Text(s).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    // MARK: Designed signature (AI / fonts)
+
+    @ViewBuilder private var designControls: some View {
+        Section {
+            ITextField("Your name", text: $name)
+            ITextField("Second line", text: $subtitle)
+            ITextField("Describe the style", text: $prompt, axis: .vertical).lineLimit(2...4)
+            Button {
+                if !LocalAI.ready && !installer.installing && !Self.askedThisSession {
+                    Self.askedThisSession = true
+                    generateAfterAsk = true
+                    askInstall = true
+                } else {
+                    generateNow()
+                }
+            } label: {
+                Label("Generate designs", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(sig.busy != nil)
+            Text("Designs by: \(SignatureAI.engineName)").font(.caption).foregroundStyle(.secondary)
+            localAIControls
+        } header: {
+            Text("AI signature designs")
+        } footer: {
+            Text(SignatureAI.available
+                 ? "A small open neural network (\(LocalAI.modelName), Apache-2.0) runs on this computer with llama.cpp and turns your description into four designs. It works on any recent Mac, without Apple Intelligence, and nothing leaves the computer. Each Generate gives new ideas."
+                 : "The local AI model is installed once in Settings (about 1.2 GB). Until then a built-in generator reads the style words of your description (e.g. script, modern, classic, gold, blue, glow, comet, constellation, left, small).")
+        }
+        if !sig.designs.isEmpty {
+            Section("Designs") {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(sig.designs) { d in
+                        Button {
+                            sig.spec = d
+                        } label: {
+                            Group {
+                                if let t = sig.thumbnails[d.id] {
+                                    Image(decorative: t, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                                } else {
+                                    Rectangle().fill(Color.secondary.opacity(0.2)).aspectRatio(4 / 3, contentMode: .fit)
+                                }
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(sig.spec.id == d.id ? Color.accentColor : Color.clear, lineWidth: 2))
+                        }
+                        .buttonStyle(.plain)
+                        .help("\(d.font), \(d.ornament.rawValue), \(d.position.rawValue)")
+                    }
+                }
+            }
+        }
+        Section("Fine-tune") {
+            ITextField("Text", text: $sig.spec.title)
+            ITextField("Second line", text: $sig.spec.subtitle)
+            IPicker("Font", selection: $sig.spec.font) {
+                ForEach(SignatureFonts.installed + (SignatureFonts.installed.contains(sig.spec.font) ? [] : [sig.spec.font]), id: \.self) { Text($0).tag($0) }
+            }
+            IPicker("Second-line font", selection: $sig.spec.subtitleFont) {
+                ForEach(SignatureFonts.installed + (SignatureFonts.installed.contains(sig.spec.subtitleFont) ? [] : [sig.spec.subtitleFont]), id: \.self) { Text($0).tag($0) }
+            }
+            IToggle("Italic", isOn: $sig.spec.italic)
+            IToggle("Capitals", isOn: $sig.spec.uppercase)
+            SliderRow(label: "Size (% of height)", value: $sig.spec.size, range: 1...12, format: "%.1f")
+            SliderRow(label: "Second line size", value: $sig.spec.subtitleScale, range: 0.25...1, format: "%.2f")
+            ColorPicker("Colour", selection: Binding(
+                get: { Color(nsColor: NSColor(hex: sig.spec.color)) },
+                set: { sig.spec.color = NSColor($0).hexString }), supportsOpacity: false)
+            SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
+            SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            ColorPicker("Glow colour", selection: Binding(
+                get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
+                set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
+            IToggle("Shadow", isOn: $sig.spec.shadow)
+            SliderRow(label: "Letter spacing", value: $sig.spec.tracking, range: 0...0.6, format: "%.2f")
+            IPicker("Ornament", selection: $sig.spec.ornament) {
+                ForEach(SignatureOrnament.allCases) { Text($0.rawValue).tag($0) }
+            }
+        }
+    }
+
+    // MARK: Signature from a file
+
+    @ViewBuilder private var imageControls: some View {
+        Section {
+            IPicker("Background", selection: $sig.spec.imageBackground,
+                    info: "How the signature is cut out of its picture. Automatic uses the file's transparency if it has any, otherwise it removes the paper (white or black, judged from the border).") {
+                ForEach(SignatureImageBackground.allCases) { Text($0.rawValue).tag($0) }
+            }
+            if let p = sig.spec.imagePath, sig.spec.imageBackground == .auto {
+                Text("Detected: " + SignatureImages.detected(p).rawValue.lowercased())
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            SliderRow(label: "Paper removal", value: $sig.spec.inkThreshold, range: 0...0.9, format: "%.2f",
+                      info: "How strongly the background is removed. Raise it if grey paper, shadows or JPEG noise remain around the signature; lower it if thin or light strokes disappear.")
+            SliderRow(label: "Edge softness", value: $sig.spec.inkSoftness, range: 0.02...1, format: "%.2f",
+                      info: "Low values give crisp, hard stroke edges; higher values keep the soft, anti-aliased edges and light pen pressure.")
+            IToggle("Recolour the ink", isOn: $sig.spec.recolour,
+                    info: "Paints the signature in one colour (usually white, silver or gold so it reads on the dark sky). Off keeps the colours of the file; dark ink from paper is then lifted so it stays visible.")
+            if sig.spec.recolour {
+                ColorPicker("Ink colour", selection: Binding(
+                    get: { Color(nsColor: NSColor(hex: sig.spec.color)) },
+                    set: { sig.spec.color = NSColor($0).hexString }), supportsOpacity: false)
+                    .info("Colour the signature is painted in.")
+            }
+            SliderRow(label: "Size (% of width)", value: $sig.spec.imageWidth, range: 3...60, format: "%.0f",
+                      info: "Width of the signature as a share of the image width, so it looks the same at any resolution.")
+            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -30...30, format: "%.0f",
+                      info: "Turns the signature, for example to level a scanned signature or give it a slight upward slant.")
+            SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
+            SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            ColorPicker("Glow colour", selection: Binding(
+                get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
+                set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
+                .info(key: "Glow colour")
+            IToggle("Shadow", isOn: $sig.spec.shadow)
+        } header: {
+            Text("Signature image")
+        }
+    }
+
+    // MARK: Placement and default (both kinds)
+
+    @ViewBuilder private var placementControls: some View {
+        Section("Placement") {
+            IPicker("Position", selection: Binding(
+                get: { sig.spec.position },
+                set: { sig.spec.position = $0; sig.spec.centerX = nil; sig.spec.centerY = nil })) {
+                ForEach(SignaturePosition.allCases) { Text($0.rawValue).tag($0) }
+            }
+            if sig.spec.isPlacedFreely {
+                HStack {
+                    Text("Placed by dragging.").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Back to bottom right") {
+                        sig.spec.position = .bottomRight; sig.spec.centerX = nil; sig.spec.centerY = nil
+                    }
+                    .font(.caption)
+                }
+            } else {
+                SliderRow(label: "Margin (% of height)", value: $sig.spec.margin, range: 0.5...12, format: "%.1f")
+            }
+            HStack {
+                Button {
+                    sig.saveAsDefault()
+                } label: {
+                    Label("Save as default", systemImage: "star")
+                }
+                .info("Keeps this signature (text and fonts, or the signature file with its settings, plus colours, effects and position) as your default. It is shown when you open the Signature builder, and newly generated designs are placed where it sits.")
+                if sig.hasDefault {
+                    Button("Use default") { sig.useDefault() }
+                }
+            }
+        }
+    }
+
+    /// Shown under the Generate button while the local AI model is missing or downloading.
+    @ViewBuilder private var localAIControls: some View {
+        let _ = installer.revision
+        if let p = installer.progress {
+            ProgressView(value: p) { Text(installer.status ?? "Installing…").font(.caption) }
+        } else if !LocalAI.ready {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("The local AI model is not installed, so the designs come from the simple built-in generator.")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Download now…") { askInstall = true }
+                Button("Settings…") { openSettings(.ai) }
+            }
+            .font(.caption)
+        } else if let s = installer.status {
+            Text(s).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// "Download now?" — asked once per session (on opening the step or on Generate), and from the button.
+    static var askedThisSession = false
+
+    private func loadSignatureFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic, .image]
+        panel.message = "Choose your signature (PNG with transparency, or a scan / photo on paper)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        sig.spec.imagePath = url.path
+        sig.spec.imageBackground = .auto
+        if sig.spec.color.isEmpty { sig.spec.color = "#FFFFFF" }
+    }
+
+    private func generateNow() {
+        let n = name.isEmpty ? "Your Name" : name
+        Task { await sig.generate(prompt: prompt, name: n, subtitle: subtitle) }
+    }
+
+    private func save(_ ext: String) {
+        let panel = NSSavePanel()
+        if let t = UTType(filenameExtension: ext) { panel.allowedContentTypes = [t] }
+        let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
+        panel.nameFieldStringValue = "\(base.isEmpty ? "SHO" : base)_signed.\(ext)"
+        if sig.source == .both {
+            panel.message = "The version with stars is saved under this name, the starless one next to it with “_starless” added."
+        }
+        if let dir = comp.savedURL?.deletingLastPathComponent() ?? proc.sourceURL?.deletingLastPathComponent() { panel.directoryURL = dir }
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await sig.save(proc: proc, comp: comp, pipe: pipe, to: url) }
+        }
+    }
+}
+
+// MARK: - Placement by dragging
+
+/// The image with the signature laid over it. Grab the signature (the hand cursor appears over it) and
+/// drag it anywhere; the position is kept as a share of the image, so the saved file matches.
+struct SignaturePlacementView: View {
+    @ObservedObject var sig: SignatureModel
+    let placeholder: String
+    /// While dragging: how far the signature has moved (screen points).
+    @State private var drag: CGSize = .zero
+    /// After letting go: the old overlay stays shifted until the re-rendered one arrives (no jump back).
+    @State private var settle: CGSize = .zero
+    @State private var dragging = false
+    @State private var hovering = false
+
+    var body: some View {
+        GeometryReader { geo in
+            if let base = sig.preview {
+                let iw = CGFloat(base.width), ih = CGFloat(base.height)
+                let k = max(1e-6, min((geo.size.width - 24) / iw, (geo.size.height - 24) / ih))
+                let dw = iw * k, dh = ih * k
+                let ox = (geo.size.width - dw) / 2, oy = (geo.size.height - dh) / 2
+                let r = SignatureRenderer.blockRect(sig.spec, width: iw, height: ih)
+                let pad: CGFloat = 8
+                let box = CGRect(x: ox + r.minX * k - pad, y: oy + r.minY * k - pad,
+                                 width: r.width * k + 2 * pad, height: r.height * k + 2 * pad)
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(0.0001)
+                    Image(decorative: base, scale: 1)
+                        .resizable()
+                        .frame(width: dw, height: dh)
+                        .offset(x: ox, y: oy)
+                    if let ov = sig.overlay {
+                        Image(decorative: ov, scale: 1)
+                            .resizable()
+                            .frame(width: dw, height: dh)
+                            .offset(x: ox + drag.width + settle.width, y: oy + drag.height + settle.height)
+                            .allowsHitTesting(false)
+                    }
+                    // the grab handle: the signature's area, outlined while hovering or dragging
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.white.opacity(0.001))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .foregroundStyle(Color.white.opacity(hovering || dragging ? 0.8 : 0))
+                        )
+                        .frame(width: box.width, height: box.height)
+                        .offset(x: box.minX + drag.width, y: box.minY + drag.height)
+                        .onHover { inside in
+                            hovering = inside
+                            if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 1)
+                                .onChanged { v in
+                                    if !dragging { dragging = true; NSCursor.closedHand.push() }
+                                    drag = v.translation
+                                }
+                                .onEnded { v in
+                                    if dragging { NSCursor.pop() }
+                                    dragging = false
+                                    // new centre as a share of the image
+                                    let cx = (r.midX + v.translation.width / k) / iw
+                                    let cy = (r.midY + v.translation.height / k) / ih
+                                    settle = v.translation
+                                    drag = .zero
+                                    sig.spec.centerX = Double(min(1, max(0, cx)))
+                                    sig.spec.centerY = Double(min(1, max(0, cy)))
+                                }
+                        )
+                        .help("Drag to move the signature")
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .clipped()
+            } else {
+                Text(placeholder)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding()
+                    .frame(width: geo.size.width, height: geo.size.height)
+            }
+        }
+        .background(Color(nsColor: .underPageBackgroundColor))
+        .onChange(of: sig.overlayRevision) { _ in settle = .zero }
+        .overlay(alignment: .bottomLeading) {
+            if sig.preview != nil {
+                Text("Drag the signature to move it")
+                    .font(.caption)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}

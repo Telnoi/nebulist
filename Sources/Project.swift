@@ -1,0 +1,222 @@
+// Nebulist — narrowband astrophotography processing for macOS
+// Copyright (C) 2026 Bernd Zweverink
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the
+// GNU General Public License as published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY.
+// See the LICENSE file or <https://www.gnu.org/licenses/>.
+
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+/// A saved project: a folder holding `project.json` and every image the workflow produced.
+///
+///     <Project>/project.json
+///     <Project>/Input/         the original Draco stack
+///     <Project>/Workflow/      results of steps 1–9 (and the S, H, O lines)
+///     <Project>/Processing/    the image Processing started from and every applied action's result
+///     <Project>/Stars/         the last final image from the Star composer
+struct ProjectFile: Codable {
+    var version = 1
+    var savedAt = Date()
+    var app = "Nebulist"
+    /// The Draco stack, copied into the project (relative path).
+    var inputFile: String?
+    /// Where the Draco stack originally was (absolute path), used if the copy is missing.
+    var input: String?
+    var hoOnly = false
+    var soLayer: Int?
+    var hoLayer: Int?
+    var settings: PipelineSettings
+    /// Step results: pipeline key ("stage|item") → path relative to the project folder.
+    var outputs: [String: String] = [:]
+    var done: [Int] = []
+    var skipped: [Int] = []
+    var finalFile: String?
+    var selectedStage = 0
+    var processing: Processing?
+    var starParams: StarParams?
+    var starFile: String?
+
+    struct Processing: Codable {
+        var base: String
+        var lines: [String]?
+        var steps: [Step]
+    }
+    struct Step: Codable {
+        var op: ToolOp
+        var file: String
+    }
+}
+
+@MainActor
+final class ProjectManager: ObservableObject {
+    static let shared = ProjectManager()
+    @Published private(set) var busy: String?
+    @Published private(set) var current: URL?
+
+    // MARK: Save
+
+    func saveWithPanel(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
+        let panel = NSSavePanel()
+        panel.title = "Save Project"
+        panel.message = "Choose where to save the project. A folder with this name is created, holding every image the workflow produced."
+        panel.prompt = "Save"
+        let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
+        panel.nameFieldStringValue = current?.lastPathComponent
+            ?? (name.isEmpty ? (pipe.combinedURL?.deletingPathExtension().lastPathComponent ?? "Nebulist project") : name)
+        panel.canCreateDirectories = true
+        if let dir = current?.deletingLastPathComponent() ?? pipe.combinedURL?.deletingLastPathComponent() {
+            panel.directoryURL = dir
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await save(to: url, pipe: pipe, proc: proc, comp: comp) }
+    }
+
+    func save(to folder: URL, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
+        busy = "Saving project…"
+        defer { busy = nil }
+        pipe.addLog("Saving project to \(folder.path)…")
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let workflow = folder.appendingPathComponent("Workflow", isDirectory: true)
+            let processing = folder.appendingPathComponent("Processing", isDirectory: true)
+            let stars = folder.appendingPathComponent("Stars", isDirectory: true)
+            try fm.createDirectory(at: workflow, withIntermediateDirectories: true)
+
+            let st = pipe.projectState()
+            var file = ProjectFile(settings: st.settings)
+            file.input = st.input?.path
+            file.hoOnly = st.hoOnly
+            file.soLayer = st.soLayer
+            file.hoLayer = st.hoLayer
+            file.done = st.done.map(\.rawValue)
+            file.skipped = st.skipped.map(\.rawValue)
+            file.selectedStage = st.selectedStage.rawValue
+
+            /// Copies a file into the project once (by source path) and returns its relative path.
+            var copied: [String: String] = [:]
+            func store(_ src: URL, in dir: URL, sub: String) async throws -> String {
+                if let r = copied[src.standardizedFileURL.path] { return r }
+                let dest = dir.appendingPathComponent(src.lastPathComponent)
+                if src.standardizedFileURL.path != dest.standardizedFileURL.path {
+                    busy = "Saving \(src.lastPathComponent)…"
+                    try await Task.detached {
+                        try? FileManager.default.removeItem(at: dest)
+                        try FileManager.default.copyItem(at: src, to: dest)   // APFS: a fast clone
+                    }.value
+                }
+                let rel = sub + "/" + src.lastPathComponent
+                copied[src.standardizedFileURL.path] = rel
+                return rel
+            }
+
+            if let input = st.input, fm.fileExists(atPath: input.path) {
+                let inputDir = folder.appendingPathComponent("Input", isDirectory: true)
+                try fm.createDirectory(at: inputDir, withIntermediateDirectories: true)
+                file.inputFile = try await store(input, in: inputDir, sub: "Input")
+            }
+            for (key, url) in st.outputs where fm.fileExists(atPath: url.path) {
+                file.outputs[key] = try await store(url, in: workflow, sub: "Workflow")
+            }
+            if let f = st.finalFile, fm.fileExists(atPath: f.path) {
+                file.finalFile = try await store(f, in: workflow, sub: "Workflow")
+            }
+
+            if let base = proc.projectBase, fm.fileExists(atPath: base.path) {
+                try fm.createDirectory(at: processing, withIntermediateDirectories: true)
+                busy = "Saving processing steps…"
+                let baseRel = try await store(base, in: processing, sub: "Processing")
+                var lines: [String]? = nil
+                if let ls = proc.projectLines {
+                    var rels: [String] = []
+                    for l in ls where fm.fileExists(atPath: l.path) { rels.append(try await store(l, in: workflow, sub: "Workflow")) }
+                    lines = rels.count == ls.count ? rels : nil
+                }
+                let steps = try await proc.exportSteps(to: processing)
+                file.processing = .init(base: baseRel, lines: lines,
+                                        steps: steps.map { ProjectFile.Step(op: $0.0, file: "Processing/" + $0.1) })
+            }
+
+            file.starParams = comp.params
+            if let s = comp.savedURL, fm.fileExists(atPath: s.path) {
+                try fm.createDirectory(at: stars, withIntermediateDirectories: true)
+                file.starFile = try await store(s, in: stars, sub: "Stars")
+            }
+
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            enc.dateEncodingStrategy = .iso8601
+            try enc.encode(file).write(to: folder.appendingPathComponent("project.json"), options: .atomic)
+            current = folder
+            pipe.noteRecentProject(folder)
+            pipe.addLog("Project saved to \(folder.path) (\(copied.count) images).")
+        } catch {
+            pipe.addLog("Saving the project failed: \(error.localizedDescription)")
+            let alert = NSAlert()
+            alert.messageText = "The project could not be saved"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    // MARK: Load
+
+    func openWithPanel(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
+        let panel = NSOpenPanel()
+        panel.title = "Open Project"
+        panel.message = "Choose a project folder (or its project.json)"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.json, .folder]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, var url = panel.url else { return }
+        if url.lastPathComponent == "project.json" { url = url.deletingLastPathComponent() }
+        Task { await open(url, pipe: pipe, proc: proc, comp: comp) }
+    }
+
+    func open(_ folder: URL, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
+        busy = "Opening project…"
+        defer { busy = nil }
+        do {
+            let data = try Data(contentsOf: folder.appendingPathComponent("project.json"))
+            let dec = JSONDecoder()
+            dec.dateDecodingStrategy = .iso8601
+            let file = try dec.decode(ProjectFile.self, from: data)
+            func url(_ rel: String) -> URL { folder.appendingPathComponent(rel) }
+
+            proc.reset()
+            comp.reset()
+            var outputs: [String: URL] = [:]
+            for (k, rel) in file.outputs { outputs[k] = url(rel) }
+            // the copy inside the project first, else where the stack originally was
+            var input = file.inputFile.map(url)
+            if input.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true {
+                input = file.input.map { URL(fileURLWithPath: $0) }
+            }
+            pipe.restoreProject(.init(input: input,
+                                      hoOnly: file.hoOnly, soLayer: file.soLayer, hoLayer: file.hoLayer,
+                                      settings: file.settings, outputs: outputs,
+                                      done: file.done.compactMap(Stage.init(rawValue:)),
+                                      skipped: file.skipped.compactMap(Stage.init(rawValue:)),
+                                      finalFile: file.finalFile.map(url),
+                                      selectedStage: Stage(rawValue: file.selectedStage) ?? .input))
+            if let p = file.processing {
+                await proc.restoreProject(base: url(p.base), lines: p.lines?.map(url),
+                                          steps: p.steps.map { ($0.op, url($0.file)) }, folder: folder)
+            }
+            if let sp = file.starParams { comp.params = sp }
+            current = folder
+            pipe.noteRecentProject(folder)
+            pipe.addLog("Opened project \(folder.lastPathComponent) (saved \(file.savedAt.formatted(date: .abbreviated, time: .shortened))).")
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "The project could not be opened"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+}

@@ -1,0 +1,361 @@
+// Nebulist — narrowband astrophotography processing for macOS
+// Copyright (C) 2026 Bernd Zweverink
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the
+// GNU General Public License as published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY.
+// See the LICENSE file or <https://www.gnu.org/licenses/>.
+
+import SwiftUI
+
+// MARK: - Info buttons
+//
+// A small ⓘ next to a setting; clicking it shows a plain-language description. The texts live in
+// `HelpTexts`, looked up by the setting's label, so every place that shows the same setting explains it
+// the same way. A setting can also pass its own text.
+
+struct InfoButton: View {
+    let text: String
+    @State private var shown = false
+    /// Opened by a click: stays open until clicked again or dismissed (hover alone closes on leaving).
+    @State private var pinned = false
+    @State private var hoverTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            pinned.toggle()
+            shown = pinned
+        } label: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(shown ? Color.accentColor : Color.secondary)
+                .imageScale(.medium)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Information")
+        // Hover opens it almost at once (the system tooltip waits about a second).
+        .onHover { inside in
+            hoverTask?.cancel()
+            hoverTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: inside ? 120_000_000 : 250_000_000)
+                guard !Task.isCancelled else { return }
+                if inside { shown = true } else if !pinned { shown = false }
+            }
+        }
+        .popover(isPresented: Binding(get: { shown }, set: { shown = $0; if !$0 { pinned = false } }),
+                 arrowEdge: .trailing) {
+            InfoPopoverContent(text: text)
+        }
+    }
+}
+
+/// The text of an ⓘ, then the short meaning of the technical terms it uses.
+struct InfoPopoverContent: View {
+    let text: String
+
+    var body: some View {
+        let terms = Glossary.terms(in: text)
+        VStack(alignment: .leading, spacing: 10) {
+                Text(text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !terms.isEmpty {
+                    Divider()
+                    Text("Terms used").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(terms) { t in
+                        (Text(t.name).fontWeight(.semibold) + Text(" – " + t.short))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("More in the Glossary…") { openSettings(.glossary) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+        .frame(width: 360, alignment: .leading)
+        .padding(14)
+        .textSelection(.enabled)
+    }
+}
+
+extension View {
+    /// The view with an ⓘ after it (and the text as tooltip). Nothing is added when there is no text.
+    @ViewBuilder func info(_ text: String?) -> some View {
+        if let text, !text.isEmpty {
+            HStack(spacing: 6) {
+                self
+                InfoButton(text: text)
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The ⓘ with the description stored for `key` (see `HelpTexts`).
+    func info(key: String) -> some View { info(HelpTexts.lookup(key)) }
+}
+
+/// Toggle with an ⓘ (text looked up by its title unless given).
+struct IToggle: View {
+    let title: String
+    let isOn: Binding<Bool>
+    var infoText: String?
+    init(_ title: String, isOn: Binding<Bool>, info: String? = nil) {
+        self.title = title; self.isOn = isOn; self.infoText = info
+    }
+    var body: some View {
+        Toggle(title, isOn: isOn).info(infoText ?? HelpTexts.lookup(title))
+    }
+}
+
+/// Picker with an ⓘ.
+struct IPicker<V: Hashable, Content: View>: View {
+    let title: String
+    let selection: Binding<V>
+    var infoText: String?
+    let content: Content
+    init(_ title: String, selection: Binding<V>, info: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title; self.selection = selection; self.infoText = info; self.content = content()
+    }
+    var body: some View {
+        Picker(title, selection: selection) { content }.info(infoText ?? HelpTexts.lookup(title))
+    }
+}
+
+/// Text field with an ⓘ.
+struct ITextField: View {
+    let title: String
+    let text: Binding<String>
+    var vertical = false
+    var infoText: String?
+    init(_ title: String, text: Binding<String>, info: String? = nil) {
+        self.title = title; self.text = text; self.infoText = info
+    }
+    init(_ title: String, text: Binding<String>, axis: Axis, info: String? = nil) {
+        self.title = title; self.text = text; self.vertical = axis == .vertical; self.infoText = info
+    }
+    var body: some View {
+        Group {
+            if vertical { TextField(title, text: text, axis: .vertical) } else { TextField(title, text: text) }
+        }
+        .info(infoText ?? HelpTexts.lookup(title))
+    }
+}
+
+// MARK: - Texts
+
+enum HelpTexts {
+    /// "Shadow point:", "Shadow Point" and "shadow point" all find the same text.
+    static func normalise(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        while t.hasSuffix(":") || t.hasSuffix("…") { t.removeLast() }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func lookup(_ label: String) -> String? {
+        let k = normalise(label)
+        guard !k.isEmpty else { return nil }
+        if let t = table[k] { return t }
+        // labels with a value in them, e.g. "Detection margin: 12 px" or "Correction passes: 3"
+        if let colon = label.firstIndex(of: ":") { return table[normalise(String(label[..<colon]))] }
+        return nil
+    }
+
+    private static let table: [String: String] = {
+        var d: [String: String] = [:]
+        for (k, v) in entries { d[normalise(k)] = v }
+        return d
+    }()
+
+    private static let entries: [(String, String)] = [
+        // Workflow steps
+        ("step: Load stacks", "Opens the stacked FITS file(s) from your Draco: the SII + OIII (SO) and Hα + OIII (HO) stacks, or only the HO stack.\n\nNothing is changed yet: the preview shows the linear data with a temporary display stretch, so it looks brighter than the file really is."),
+        ("step: Crop", "Cuts off the ragged, noisy borders of the stacks, where fewer subs overlap because the telescope moved slightly between frames.\n\nBefore → after: thin bright or noisy bands and odd colours along the edges → clean edges. Without this, the edges confuse background extraction and the stretch."),
+        ("step: Background extraction", "Removes gradients caused by light pollution, the moon or vignetting, using GraXpert's AI.\n\nBefore → after: one side or corner brighter, or an orange/green haze → an even, neutral sky background. Done before the stretch, because stretching would make gradients far stronger."),
+        ("step: Deconvolution", "Sharpens the image by undoing the blur of the air and optics (deconvolution), with RC-Astro's BlurXTerminator. It also corrects stars that are slightly egg-shaped.\n\nBefore → after: soft, slightly bloated stars and fuzzy filaments → smaller, rounder stars and crisper nebula detail. It must run on linear data, before the stretch."),
+        ("step: Noise reduction", "Removes grain with RC-Astro's NoiseXTerminator while the data is still linear.\n\nBefore → after: a grainy, speckled background and faint gas → a smoother background, with the nebula's detail kept. Too strong looks waxy."),
+        ("step: Stretch", "Turns the dark linear image into a visible one by brightening the faint parts much more than the bright parts.\n\nBefore → after: an almost black frame with a few stars → the nebula clearly visible on a dark grey sky. You choose how bright the sky becomes."),
+        ("step: Star removal", "Separates the stars from the nebula, giving a starless image and a stars-only layer.\n\nBefore → after: nebula with stars → the same nebula with the stars gone (small smudges where big stars were are normal). The nebula is processed on its own; the stars come back in Star composer."),
+        ("step: Generate S, H, O", "Splits the colour stacks into three grey images, one per gas: S (SII, sulphur), H (Hα, hydrogen) and O (OIII, oxygen).\n\nBefore → after: two colour stacks → three separate grey line images, the building blocks for the colour image."),
+        ("step: LRGB combination", "Combines the S, H and O images into one colour image (SHO, or HOO with only the HO stack), optionally with Hα as the brightness.\n\nBefore → after: three grey images → one colour image. It usually still looks very green; Processing fixes that."),
+        ("step: Processing", "Gives the starless image its final look: palette, colour balance, curves, detail and noise. Each tool is a separate step you can undo, or Match Reference can choose the settings from a reference image.\n\nBefore → after: a flat, often green image → the finished colours and contrast."),
+        ("step: Star composer", "Colours, stretches and shrinks the stars and puts them back on the processed nebula.\n\nBefore → after: starless nebula plus a raw star layer → the final image with natural-looking stars."),
+        ("step: Social Media", "Prepares your finished image for posting: a caption with the object, integration time, number of subs, date and equipment from the FITS header, images sized for social media, and for each of your channels (Facebook and its groups, Instagram, Reddit, AstroBin …) a button that opens the page to post on and fills in the caption and images (in the Nebulist browser) or copies the caption and shows the images in Finder (in your own browser). You always press Post yourself."),
+        ("step: Signature builder", "Adds your signature to the finished image: designed from a description of the style you want, or taken from a file with your own signature. You can drag it into place."),
+
+        // Sidebar and viewer
+        ("Workflow", "SHO uses both stacks (SII + OIII and Hα + OIII) and gives a full three-colour image with the typical gold and blue look. HO only uses just the Hα + OIII stack and gives a bicolour (HOO) image: red hydrogen and teal oxygen. Choose HO only if you have no SII + OIII stack."),
+        ("Run through", "Runs every step automatically from the start up to and including this one, one after another, with the current settings. Processing and Star composer use the loaded recipe, if any.\n\nPress Esc to stop at any moment."),
+        ("Image", "Which result of this step is shown in the preview, for example the SO or the HO stack."),
+        ("Side by side", "Shows the SO and HO results next to each other instead of one at a time, so you can compare them."),
+        ("Link views", "Keeps both images at the same zoom and position: pan or zoom one and the other follows."),
+        ("Live stretch", "Shows the effect of the stretch sliders on the preview while you move them, before you run the step. The saved result is made only when you run the step."),
+        ("Display", "Only changes how the image is shown on screen, never the files.\n\nLinear data looks almost black, so Auto brightens it for viewing. Auto (linked) keeps the colour balance; Auto (unlinked) brightens each colour on its own, which hides a colour cast. None shows the data as it really is."),
+        ("Channel", "Show all colours, or one colour channel on its own as a grey image. Useful to check each gas separately, for example whether the blue (OIII) channel is noisy."),
+
+        // Crop
+        ("Crop the stacking edges", "Removes the ragged borders where fewer subs overlap (because of dithering or field rotation).\n\nBefore → after: noisy, discoloured strips along the edges → clean edges. Leaving them in can spoil background extraction and the stretch."),
+        ("Detection margin", "Extra pixels cut off inside the detected edges, as a safety margin.\n\nHigher: a slightly smaller image, but no thin noisy band left along the border. Lower: keeps more of the image."),
+        ("Left", "Pixels cut off on this side. Leave all four at 0 to let the app detect the edges automatically when the step runs."),
+        ("Top", "Pixels cut off on this side. Leave all four at 0 to let the app detect the edges automatically when the step runs."),
+        ("Right", "Pixels cut off on this side. Leave all four at 0 to let the app detect the edges automatically when the step runs."),
+        ("Bottom", "Pixels cut off on this side. Leave all four at 0 to let the app detect the edges automatically when the step runs."),
+        ("Detect from", "Which stack the ragged edges are measured on. ‘Both stacks’ makes one crop that removes the edges of SO and HO together; their edges differ because each was dithered differently."),
+        ("Find low-overlap band by noise", "Also searches the borders for the strip where fewer subs overlap: it looks noisier than it should for its brightness. That strip is cropped too.\n\nOn: a slightly tighter, cleaner crop. Off: only the obviously ragged edge is removed."),
+        ("Also check each colour channel", "Looks for the noisy edge strip in red, green and blue separately. Stricter (may crop a bit more), but less reliable, as one channel on its own is noisier."),
+        ("Min. frame coverage (%)", "Rows and columns made from fewer than this share of all subs are cropped.\n\nHigher: crops more, keeps only well-covered (cleaner) parts. Lower: keeps more of the image, including noisier edges."),
+        ("Search depth", "How far in from each border the noise search looks for the low-overlap strip. Raise it if a noisy band remains further inside."),
+
+        // Background
+        ("Run GraXpert", "Removes gradients (light pollution, moon glow, vignetting) with GraXpert's AI background model.\n\nOn: an even sky. Off: the step is skipped, for example when your sky is already clean."),
+        ("Smoothing", "How smooth the background model is.\n\nHigher: only broad, gentle gradients are removed; faint nebulosity is safe. Lower: also removes smaller blotches, but can take faint nebula with it (it then looks darker or patchy). Start in the middle."),
+        ("Correction", "How the gradient is removed.\n\nSubtraction (usual choice): for added light such as light pollution and moon glow. Division: for darkening such as vignetting (dark corners) or uneven flats."),
+        ("AI model version (empty = latest)", "Which version of GraXpert's AI model to use. Leave empty for the newest installed one; enter a version number only to reproduce an older result exactly."),
+
+        // rc-astro
+        ("Run BlurXTerminator", "Sharpens the image by deconvolution with RC-Astro's BlurXTerminator: it undoes the blur of air and optics and makes stars rounder.\n\nOn: smaller, rounder stars and crisper detail. Off: the step is skipped and the image stays as it is."),
+        ("Run NoiseXTerminator", "Reduces grain with RC-Astro's NoiseXTerminator on the linear data.\n\nOn: smoother background and faint gas. Off: the step is skipped (you can still reduce noise later in Processing)."),
+        ("Extra command-line options", "Advanced: extra options passed to the tool exactly as typed, on top of the settings above. Leave empty unless you know which option you need; a wrong option makes the step fail."),
+        ("Extra options", "Advanced: extra options passed to StarXTerminator exactly as typed. Leave empty unless you know which option you need."),
+
+        // Stretch
+        ("Target background", "How bright the sky background becomes after the stretch (0 = black, 1 = white).\n\nHigher (e.g. 0.25): brighter image, more faint gas visible, but also more visible noise and a greyer sky. Lower (e.g. 0.12): darker, more contrasty sky, faint outskirts may disappear. 0.15–0.25 is a common choice."),
+        ("Shadows clipping (σ)", "Where pure black is set, measured in noise widths (σ) below the typical sky.\n\nCloser to 0: darker background and more contrast, but faint detail near the background turns black (clipped). Further from 0 (e.g. −3): a lighter, softer background that keeps everything."),
+        ("Highlights", "Holds back the brightest parts so they do not burn out to white.\n\nLower: bright cores and stars are pulled down more and keep their detail. Higher: brighter, punchier highlights that may lose detail."),
+        ("Link channels", "On: red, green and blue are stretched by the same amount, so the colour balance stays as it is. Off: each channel is stretched on its own, which also removes a colour cast (the background becomes neutral grey), but can shift the nebula's colours."),
+
+        // Star removal
+        ("Method", "Which tool removes the stars: StarXTerminator (RC-Astro) or SyQon Starless. Both give a starless nebula and a separate star layer; results differ slightly around big stars. Try the other if you see smudges or leftover star cores."),
+        ("Device", "Where SyQon Starless runs: on the graphics chip (fast), on the CPU (slower, always works) or chosen automatically. Use CPU if the GPU version fails."),
+
+        // PixelMath
+        ("Green weight", "How much the colour camera's green pixels count when the OIII image is made.\n\nHigher: OIII leans more on green (the sensor has twice as many green pixels, so it is cleaner). Lower: leans more on blue."),
+        ("Blue weight", "How much the colour camera's blue pixels count when the OIII image is made. Higher: OIII leans more on blue."),
+        ("O1 weight (from SO)", "How much of the OIII image comes from the SO stack (O1) versus the HO stack (O2).\n\nHigher: cleaner OIII, because the HO stack's OIII contains about 20% Hα light. Lower: uses more of the HO stack, useful when the SO stack is short or noisy."),
+
+        // LRGB
+        ("Use H as luminance (L = H)", "Uses the Hα image for the brightness of the combined image, with the colours from S, H and O.\n\nOn: sharper, cleaner detail, because Hα is usually the strongest signal. Off: brightness comes from all three lines together; OIII-rich areas may look brighter but noisier."),
+        ("Chrominance noise reduction", "Smooths only the colour, not the brightness.\n\nBefore → after: blotches of random colour in the background and faint gas → even colour, with detail still sharp (detail lives in the brightness)."),
+        ("Strength (blur σ)", "How strongly the colour is smoothed (blur radius in pixels).\n\nHigher: removes more colour blotches, but colours can bleed across fine edges (for example blue spilling into a red filament). Lower: crisper colour edges, more colour noise left."),
+        ("Bright colours", "How colours are protected where the image is brightest, so they do not turn into white or a wrong hue.\n\nColour roll-off keeps the hue and gently lowers saturation near white; other options trade hue for brightness."),
+        ("Shoulder knee", "Where the soft roll-off of the brightest areas begins.\n\nLower: more room for detail and colour in bright cores, but more of the highlights is compressed (slightly duller). Higher: brighter highlights, but the brightest parts may lose colour."),
+        ("Output name", "The base name of the saved files, for example “<name>_final.fits”."),
+
+        // Processing tools
+        ("NarrowbandNormalization", "Builds the colour image from the S, H and O lines: palette (which gas becomes which colour), balance between the lines, green removal, black point and brightness. Most of the look of an SHO image is set here.\n\nBefore → after: a very green raw SHO image → the gold-and-blue Hubble look (or another palette)."),
+        ("Curves", "Tone and colour curves: bend the line to change brightness and contrast, or the colour balance per channel. Can be limited to a brightness or colour range.\n\nExample: lifting the middle of the RGB curve → brighter midtones; an S-shape → more contrast."),
+        ("Vector Color Grading", "Turns the hue and changes the saturation of six colour directions (red, yellow, green, cyan, blue, magenta) separately.\n\nExample: turn yellow toward red with more saturation → golden gas becomes deep orange-red, while the blue stays as it is."),
+        ("Local Contrast & Texture", "Brings out fine texture (filaments) and medium-scale structure (volume) in the nebula, without lifting the noise in the dark background.\n\nBefore → after: a flat nebula → more depth and crisper filaments. Too much gives halos and a crunchy look."),
+        ("Noise Reduction", "Runs NoiseXTerminator on the current (stretched) image. You can repeat it, for example after strong saturation made colour noise visible.\n\nBefore → after: grainy → smooth."),
+        ("Match Reference", "Finds settings for the tools above that give your image the look of a reference image of the same object (for example from AstroBin), and applies them as normal steps you can undo or fine-tune."),
+        ("Show original", "Shows the image as it was before this tool, so you can compare. Holding the space bar does the same while held."),
+        ("Applied with this tool", "The adjustments made with this tool so far. Each one is a separate step: click to edit it, or remove it to undo just that step."),
+        ("Domain", "Which property the curve changes:\nRGB/K – all colours together (brightness and contrast).\nRed / Green / Blue – one colour channel (colour balance).\nLuminance – brightness only; colours keep their hue.\nChrominance / Saturation – colour strength.\nA dot marks domains whose curve has been changed."),
+        ("Curve Domain", "Which property the curve changes: RGB (overall brightness and contrast), one colour channel (colour balance), luminance (brightness only), or chroma/saturation (colour strength)."),
+        ("Curve", "Drag the line to change the image. Horizontal is the brightness going in, vertical the brightness coming out; the straight diagonal changes nothing.\n\nPull a point up → those tones get brighter; down → darker. An S-shape adds contrast."),
+        ("Luminance Range", "Limits the adjustment to pixels in a brightness range (a mask), for example only the faint gas or only the bright core. The ‘Show mask’ view shows which parts are affected."),
+        ("Enable Range Limiting", "Applies the adjustment only to pixels within a brightness range, with a soft edge.\n\nExample: Min 0.1, Max 0.4 → only the faint outer gas changes; the bright core and dark background stay as they are."),
+        ("Range Min", "The darkest brightness that is changed (0 = black). Raise it to protect the dark background."),
+        ("Range Max", "The brightest brightness that is changed (1 = white). Lower it to protect bright cores and stars."),
+        ("Feather", "Width of the soft transition at the edges of the range.\n\nHigher: the adjustment fades in gradually, no visible borders. Lower: a sharper cut-off, which can show as hard edges."),
+        ("Show mask", "Shows the mask instead of the image: white = adjustment fully applied, black = untouched, grey = partly. Press M to switch it on and off."),
+        ("Show mask (M)", "Shows the mask instead of the image: white = adjustment fully applied, black = untouched, grey = partly. Press M to switch it on and off."),
+        ("Show protection mask", "Shows where the enhancement is applied (white) and where it is held back to protect the background and stars (black). Press M to switch it on and off."),
+        ("Show protection mask (M)", "Shows where the enhancement is applied (white) and where it is held back to protect the background and stars (black). Press M to switch it on and off."),
+        ("Colour Range", "Limits the adjustment to one range of colours (hues), whatever their brightness, for example only the golden areas."),
+        ("Enable Colour Range", "Applies the adjustment only to one range of hues.\n\nExample: hue 30, width 40 → only orange-gold gas changes; blue OIII areas stay as they are."),
+        ("Hue", "Centre of the selected colour range on the colour wheel: 0 = red, 30 = orange, 60 = yellow, 120 = green, 180 = cyan, 240 = blue, 300 = magenta."),
+        ("Width", "How wide the selected colour range is, in degrees around the centre hue.\n\nWider: neighbouring colours are included too. Narrower: only colours very close to the chosen hue."),
+        ("Hue Shift", "Turns this colour toward its neighbours on the colour wheel.\n\nExample: yellow with a negative shift → more orange/red; positive → more greenish."),
+        ("Saturation", "Makes this colour stronger (positive) or paler (negative).\n\n+100 doubles its saturation, +500 makes it six times as strong, −100 makes it grey. Large values can show colour noise."),
+        ("Automatic masking", "When you pick a spot in the preview, also limits the grading to the brightness of that area, so only similar parts of the nebula change.\n\nOn: click the dark nebula → only the dark nebula is graded. Off: all pixels of that colour are graded, whatever their brightness."),
+        ("Protection (Neutrality Lock)", "Keeps grey and near-grey areas (background, faint noise) from being tinted by the grading."),
+        ("Shadow Authority", "Keeps the dark background and its noise from being tinted or lifted.\n\nHigher: the background stays neutral and dark, even with strong grading. Lower: the grading also reaches the faintest gas, but may colour the noise."),
+        ("Vector Scope", "The six colour directions you can grade. The highlighted one is the colour you picked; its hue and saturation sliders are below."),
+        ("Enhancement", "How strongly fine and medium detail are brought out. Check with Show original (space bar) to keep it natural."),
+        ("Texture", "Enhances fine, small-scale detail: thin filaments and sharp edges.\n\nHigher: crisper filaments; too much makes the image look gritty and lifts noise. 0 = unchanged."),
+        ("Structure", "Enhances medium-scale contrast: the larger shapes and ‘volume’ of the nebula.\n\nHigher: more depth and 3D feel; too much gives dark halos around bright areas. 0 = unchanged."),
+        ("Isolate Stars", "Detects the stars and leaves them out of the enhancement.\n\nOn: stars stay small and clean. Off: stars are sharpened too and may grow or get halos (in a starless image this hardly matters)."),
+
+        // NBN
+        ("Palette", "How the three gases are turned into red, green and blue.\n\nSHO (Hubble): SII red, Hα green, OIII blue — gold and blue after green removal. HOO: red hydrogen and teal oxygen. Other palettes give other looks. Ratio palette uses a colour table learned from a reference by Match Reference."),
+        ("Lightness", "Where the brightness of the result comes from: the original image, one gas (Hα is usually the sharpest and cleanest), or a mix. Only the brightness changes; the colours stay.\n\nUsing Hα: crisper detail and less noise."),
+        ("Blend mode", "How the green channel is mixed from the gases in palettes that create one. Different modes give more gold, more teal or more neutral tones."),
+        ("Blend amount", "How strongly that green mix is applied. 0 = the plain palette; higher = more of the blended green."),
+        ("SCNR", "Removes green by limiting green to the average of red and blue.\n\n1 = full removal: green turns gold or neutral, typical for the Hubble look. 0 = green stays. SHO images are usually far too green without it."),
+        ("OIII boost", "How strong the blue-green oxygen (OIII) is compared to hydrogen.\n\nAbove 1: more and brighter blue/teal areas. Below 1: less blue, more gold. OIII is usually weaker, so a boost of 1.2–2 is common."),
+        ("SII boost", "How strong the red-gold sulphur (SII) is compared to hydrogen.\n\nAbove 1: more and deeper gold/red tones. Below 1: less gold, more neutral. SII is usually the faintest line."),
+        ("Shadow point", "Darkens the background by moving the black point.\n\n0: background unchanged. 1: black point at Hα's noise floor — a dark, clean sky, but the faintest gas may disappear."),
+        ("Highlight reduction", "Above 1 pulls the brightest areas down so detail in the bright core comes back. 1 = unchanged."),
+        ("Brightness", "Above 1 brightens the midtones (most of the nebula); below 1 darkens them. The black and white points stay where they are."),
+
+        // Match Reference
+        ("Reference", "The image whose look you want to match: a file of your own or one found on AstroBin. It should show the same object; only its colours and contrast are used, not its pixels."),
+        ("Tools the match may use", "Which tools Match Reference is allowed to set. Fewer tools: a simpler, more predictable result. More tools: can get closer to the reference, but takes longer."),
+        ("Proposal", "The result Match Reference suggests. Compare it with the reference, then apply it: it is added as normal tool steps you can still change or undo."),
+        ("NarrowbandNormalization (palette and line balance)", "Lets the match choose the palette and the OIII / SII boosts. It rebuilds the colours from the S, H and O images, so it can also undo an earlier colour treatment."),
+        ("Curves (tone)", "Lets the match adjust brightness and contrast with tone curves."),
+        ("Vector Color Grading (hue and saturation)", "Lets the match turn and saturate individual colours, including colours the reference shows more of than your image (for example a redder orange)."),
+        ("Local Contrast & Texture (detail)", "Lets the match add fine and medium detail to match how crisp the reference looks."),
+        ("Colour balance per tone (red, green, blue curves)", "Lets the match use separate red, green and blue curves, so the colour balance can differ between shadows and highlights (for example a neutral background with warm bright gas)."),
+        ("Masked corrections (shadows / midtones / highlights)", "Lets the match correct one brightness range or one colour at a time, with soft masks, where that brings the image closer."),
+        ("Correction passes", "Each pass measures what is still different from the reference and adds another correction if it helps.\n\nMore passes: can get closer, but take longer and may overfit. 2–3 is usually enough."),
+        ("Framing", "Show the comparison in your image's framing or in the reference's framing. For viewing only; it does not change the result."),
+        ("Crop the reference to your framing", "Shows only the part of the reference that overlaps your image, turned and scaled to match it. For viewing only."),
+        ("Linked", "Keeps the compared images at the same zoom and position."),
+        ("Target (e.g. NGC 7000)", "The object to search for on AstroBin, by its catalogue name, for example NGC 7000 or M 42."),
+        ("Filters / palette (e.g. SHO)", "Narrows the AstroBin search to images taken with these filters or in this palette, so the reference has a similar colour scheme."),
+
+        // Star composer
+        ("White reference", "Which kind of light counts as white after colour calibration: an ‘average galaxy’ (mixed starlight, slightly warmer) or a G2V (Sun-like) star. Hotter stars then look bluer, cooler ones more orange. Needs a successful plate solve."),
+        ("Star colors", "How the stars get their colour:\nPlanck (PSCM) – from their own narrowband brightness, mapped to realistic star colours.\nCatalog (Gaia) – the true colour measured by the Gaia space telescope (most accurate).\nKeep – leave the colours as they are."),
+        ("Protect bg (×MAD)", "Pixels this close to the background brightness (in noise units) keep a neutral colour.\n\nHigher: faint star edges and background noise stay grey, no coloured speckles. Lower: faint stars also get colour, but noise may be tinted."),
+        ("Unphysical", "Spreads the star colours further apart than they really are, for a more colourful star field. Off keeps realistic colours."),
+        ("Spread", "How far apart the star colours are spread when Unphysical is on. Higher: bluer blues and more orange oranges."),
+        ("Amount", "Blend between each star's original colour (0) and its catalogue colour (1). Brightness is not changed.\n\nExample: 0.5 → halfway between."),
+        ("Star growth", "How far around each star the new colour is applied.\n\nRaise it if star edges keep the old colour (a coloured rim). Lower it if neighbouring nebula gets tinted."),
+        ("Sensitivity", "How faint a star can be and still be detected and recoloured.\n\nHigher: also fainter stars, but noise may be mistaken for stars. Lower: only clear stars."),
+        ("Tolerance (px)", "The largest distance between a detected star and its catalogue position for them to count as the same star. Raise it if many stars stay unmatched; lower it in crowded fields."),
+        ("Limit (G mag)", "The faintest Gaia star used (larger number = fainter).\n\nHigher: more stars get catalogue colours, but loading takes longer. Lower: only brighter stars."),
+        ("Unmatched stars", "What happens to stars not found in the catalogue: keep their own colour, or give them the average colour of the field so none stand out."),
+        ("Log D", "How strongly the star layer is stretched.\n\nHigher: brighter, larger stars. Lower: fainter, smaller stars that let the nebula dominate. ‘Match the image stretch’ makes them as bright as in the stretched image."),
+        ("Hardness", "The shape of the stars after the stretch.\n\nLower: soft, gentle edges (more natural, slightly larger). Higher: hard, compact stars with sharp edges."),
+        ("Color grip", "How well stars keep their colour when stretched.\n\n1: bright stars keep their colour instead of turning white. 0: each channel is stretched on its own; bright star cores tend to go white."),
+        ("Shadow conv.", "Lets the faint outer edges of stars follow the per-channel stretch, so halos blend smoothly into the background instead of showing a coloured rim."),
+        ("Reduction", "Makes stars smaller by trimming their edges (erosion).\n\n0 = unchanged; 1 = strongest. Smaller stars let the nebula stand out; too much makes them look like hard dots."),
+        ("Healing", "Smooths coloured fringes (chromatic aberration) around the stars, such as a blue edge on one side and red on the other. 0 = off."),
+        ("Blend", "How the stars are put back on the starless image. Screen (usual) adds them like light, without dark edges; other modes look brighter or more subtle."),
+
+        // Signature builder
+        ("Sign", "Which image gets the signature: the final image with stars from Star composer, the starless image from Processing, or Both. With Both the preview shows the version with stars, and saving writes two files: the one you name (with stars) and the same name with “_starless” added."),
+        ("Your name", "The name the designs are made for. It is remembered for next time."),
+        ("Second line", "An optional smaller line under the name, for example the object, palette and year."),
+        ("Describe the style", "Describe the look you want in plain words, for example “elegant handwritten in gold with a small comet”. The designs follow this description."),
+        ("Text", "The main text of the signature."),
+        ("Font", "Typeface of the main text. Script fonts look handwritten; serif and sans-serif fonts look more formal."),
+        ("Second-line font", "Typeface of the second line."),
+        ("Italic", "Slanted letters (for fonts that have an italic style)."),
+        ("Capitals", "Writes the text in capital letters."),
+        ("Size (% of height)", "Height of the main text as a share of the image height, so the signature looks the same at any resolution. 2–4% is usually discreet."),
+        ("Second line size", "Size of the second line relative to the main text."),
+        ("Colour", "Colour of the text and ornament. White, silver or pale gold read best on a dark sky."),
+        ("Opacity", "How solid the signature is. Lower: more see-through and discreet. Higher: more visible."),
+        ("Glow", "A soft light around the letters, which keeps them readable over bright nebula."),
+        ("Glow colour", "Colour of the glow."),
+        ("Shadow", "A soft dark shadow under the letters, for readability over bright areas."),
+        ("Letter spacing", "Extra space between the letters. Higher looks airier and more elegant."),
+        ("Ornament", "A small decoration beside the name: a star, sparkle, comet, constellation, or a line between the two lines."),
+        ("Position", "Corner or edge where the signature is placed. You can also drag it in the preview."),
+        ("Margin (% of height)", "Distance from the image edges, as a share of the image height."),
+
+        // Settings
+        ("GraXpert", "The free program that removes gradients in step 3 (background extraction). Install it from graxpert.com, then point this path at the GraXpert program. Without it, step 3 cannot run."),
+        ("rc-astro", "RC-Astro's command-line program that runs BlurXTerminator (deconvolution, step 4), NoiseXTerminator (noise reduction, step 5 and Processing) and StarXTerminator (star removal, step 7). These are paid tools with their own licence. Without it, those steps can use the alternatives or be skipped."),
+        ("SyQon Starless", "An alternative tool for star removal (step 7). Only needed if you choose SyQon Starless as the method there."),
+        ("Work folder", "Where the intermediate results of every step are kept. These let you go back to an earlier step, compare before and after, and continue later without recomputing. Default: a “DracoSHO work” folder next to your image."),
+        ("Clear cache", "Deletes all work files, temporary files and the online Gaia cache to free disk space (it shows how much and asks first). Your input stacks, final images and saved files are kept; steps will have to be run again."),
+        ("Gaia catalog folder", "Optional: the folder with PixInsight's offline Gaia database files (.xpsd). With it, plate solving and star colour calibration work without internet and faster. Without it, the online Gaia services are used."),
+        ("llama-server path", "Leave empty to use the downloaded llama.cpp engine, or Homebrew's (brew install llama.cpp) if you have it. Only enter a path if you want to use another llama-server, for example your own build."),
+    ]
+}
