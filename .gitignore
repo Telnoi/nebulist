@@ -1,0 +1,13 @@
+# build output (made by build.sh)
+build/
+dist/
+
+# local copies, test data and scratch folders (not part of the source)
+releases/
+harness/
+_to_delete/
+DracoSHO work/
+
+# macOS
+.DS_Store
+*.xcuserstate
