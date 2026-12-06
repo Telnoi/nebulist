@@ -570,6 +570,15 @@ enum WhiteReference: String, CaseIterable, Identifiable, Codable {
     case fieldAverage = "Average star in the field (no Gaia)"
     var id: String { rawValue }
 
+    /// For the closed menu button (the menu lists the full names).
+    var short: String {
+        switch self {
+        case .averageGalaxy: return "Average galaxy"
+        case .g2v: return "G2V star"
+        case .fieldAverage: return "Field average"
+        }
+    }
+
     var temperature: Double? {
         switch self {
         case .averageGalaxy: return 4500
@@ -633,8 +642,28 @@ enum SPCC {
         return (Float(cal.kS * eH / eS), Float(cal.kO * eH / eO))
     }
 
+    /// A filter band (centre and width in nm).
+    struct Band { var center: Double; var width: Double }
+
+    /// The Draco SHO duo-band lines.
+    static let dracoBands = [Band(center: centerS, width: bandwidth), Band(center: centerH, width: bandwidth),
+                             Band(center: centerO, width: bandwidth)]
+
+    /// A one-shot colour camera (Sony IMX type) behind a UV/IR-cut filter, approximated by top-hat bands:
+    /// blue 400–500, green 490–580, red 590–690 nm.
+    static let colourCameraBands = [Band(center: 640, width: 100), Band(center: 535, width: 90), Band(center: 450, width: 100)]
+
+    /// Channel factors so that a white reference of temperature T comes out neutral (channel 1 unchanged).
+    static func factors(_ cal: StarCalibration, white T: Double, bands b: [Band]) -> (Float, Float) {
+        let e0 = bandFlux(T, center: b[0].center, width: b[0].width)
+        let e1 = bandFlux(T, center: b[1].center, width: b[1].width)
+        let e2 = bandFlux(T, center: b[2].center, width: b[2].width)
+        return (Float(cal.kS * e1 / e0), Float(cal.kO * e1 / e2))
+    }
+
     /// Aperture photometry of Gaia stars in the linear S, H, O star images.
-    static func calibrate(lines: AstroImage, solution: PlateSolution, log: @escaping (String) -> Void) async throws -> StarCalibration {
+    static func calibrate(lines: AstroImage, solution: PlateSolution, bands: [Band] = dracoBands,
+                          log: @escaping (String) -> Void) async throws -> StarCalibration {
         let w = lines.width, h = lines.height, n = lines.planeSize
         let halfDiag = Double(max(w, h)) * solution.scale / 3600 * 0.75
         let stars = try await Gaia.cone(ra: solution.centerRA, dec: solution.centerDec, radius: halfDiag,
@@ -682,14 +711,16 @@ enum SPCC {
             guard ok else { continue }
             let eS: Double, eH: Double, eO: Double
             if let spec = star.spectrum {
-                // Real Gaia BP/RP spectrum through the Draco bandpasses.
-                eS = bandFlux(spectrum: spec, center: centerS)
-                eH = bandFlux(spectrum: spec, center: centerH)
-                eO = bandFlux(spectrum: spec, center: centerO)
+                // Real Gaia BP/RP spectrum through the bands.
+                eS = bandFlux(spectrum: spec, center: bands[0].center, width: bands[0].width)
+                eH = bandFlux(spectrum: spec, center: bands[1].center, width: bands[1].width)
+                eO = bandFlux(spectrum: spec, center: bands[2].center, width: bands[2].width)
                 usedSpectra += 1
             } else if let bpRp = star.bpRp {
                 let T = temperature(bpRp: bpRp)
-                eS = bandFlux(T, center: centerS); eH = bandFlux(T, center: centerH); eO = bandFlux(T, center: centerO)
+                eS = bandFlux(T, center: bands[0].center, width: bands[0].width)
+                eH = bandFlux(T, center: bands[1].center, width: bands[1].width)
+                eO = bandFlux(T, center: bands[2].center, width: bands[2].width)
             } else {
                 continue
             }
@@ -702,8 +733,9 @@ enum SPCC {
         }
         ratiosS.sort(); ratiosO.sort()
         let cal = StarCalibration(kS: ratiosS[ratiosS.count / 2], kO: ratiosO[ratiosO.count / 2], stars: ratiosS.count)
-        log(String(format: "SPCC: %d Gaia DR3 stars measured, %d with BP/RP spectra (13 nm bands at 671.6 / 656.3 / 500.7 nm).",
-                   cal.stars, usedSpectra))
+        let bandText = bands.map { String(format: "%.0f±%.0f", $0.center, $0.width / 2) }.joined(separator: " / ")
+        log(String(format: "SPCC: %d Gaia DR3 stars measured, %d with BP/RP spectra (bands %@ nm).",
+                   cal.stars, usedSpectra, bandText))
         return cal
     }
 }

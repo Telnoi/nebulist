@@ -11,3 +11,6 @@ DracoSHO work/
 # macOS
 .DS_Store
 *.xcuserstate
+
+# test run output
+run-log.txt

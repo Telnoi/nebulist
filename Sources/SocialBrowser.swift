@@ -11,7 +11,7 @@ import SwiftUI
 import AppKit
 import WebKit
 
-// MARK: - Sign-in browser for Social Media (step 13)
+// MARK: - Sign-in browser for Social Media (step 14)
 //
 // A browser window inside Nebulist in which you sign in to your channels once (the sign-ins are kept,
 // like in Safari). "Open & post" opens the page to post on here, the file picker of a post opens on the
@@ -228,6 +228,9 @@ final class SocialWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         fillStatus = "Post filled in" + (f.images.isEmpty ? "" : " with \(f.images.count) image\(f.images.count == 1 ? "" : "s")")
             + (removed > 0 ? " (an older draft's \(removed) photo\(removed == 1 ? " was" : "s were") removed first)" : "")
             + ". Check it, then press the site's Post button yourself." + check
+            + (f.openComposer && f.images.count > 1
+               ? " Facebook's preview of several photos shows only their middles; “Edit all” shows them whole, signature included."
+               : "")
     }
 
     override init() {

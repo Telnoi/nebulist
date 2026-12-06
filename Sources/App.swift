@@ -46,14 +46,13 @@ struct DracoSHOApp: App {
                 }
                 .keyboardShortcut("n")
                 .disabled(pipe.running)
-                Button("Open Draco File…") {
+                Button("Open Stacks…") {
                     let panel = NSOpenPanel()
-                    panel.allowsMultipleSelection = false
-                    panel.allowedContentTypes = [UTType(filenameExtension: "fits"), UTType(filenameExtension: "fit")]
-                        .compactMap { $0 }
-                    if panel.runModal() == .OK, let url = panel.url {
-                        pipe.inputMode = .combined
-                        pipe.combinedURL = url
+                    panel.allowsMultipleSelection = true
+                    panel.message = "Choose a Draco file, a colour stack, a three-plane file or mono stacks (several together)"
+                    panel.allowedContentTypes = StackFile.contentTypes
+                    if panel.runModal() == .OK, !panel.urls.isEmpty {
+                        pipe.assign(urls: panel.urls)
                     }
                 }
                 .keyboardShortcut("o")
@@ -109,6 +108,11 @@ struct DracoSHOApp: App {
 
         Window("Local Contrast & Texture", id: ProcDialog.lct.rawValue) {
             LCTDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1300, height: 820)
+
+        Window("Green Cast Removal", id: ProcDialog.scnr.rawValue) {
+            SCNRDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 820)
 

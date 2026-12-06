@@ -976,9 +976,11 @@ struct CurvesParams: Equatable, Codable {
     var rangeMax = 1.0
     var feather = 0.25
     var colourRange = ColourRange()
+    /// Drawn selection (rectangle, ellipse, custom, magic fill): restricts the range / colour mask further.
+    var selection = SelectionMask()
 
     init() {}
-    private enum CodingKeys: String, CodingKey { case curves, rangeEnabled, rangeMin, rangeMax, feather, colourRange }
+    private enum CodingKeys: String, CodingKey { case curves, rangeEnabled, rangeMin, rangeMax, feather, colourRange, selection }
     /// Tolerant decoding, so recipes and projects saved before the colour range existed still load.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -989,6 +991,7 @@ struct CurvesParams: Equatable, Codable {
         rangeMax = (try? c.decodeIfPresent(Double.self, forKey: .rangeMax)) ?? d.rangeMax
         feather = (try? c.decodeIfPresent(Double.self, forKey: .feather)) ?? d.feather
         colourRange = (try? c.decodeIfPresent(ColourRange.self, forKey: .colourRange)) ?? d.colourRange
+        selection = (try? c.decodeIfPresent(SelectionMask.self, forKey: .selection)) ?? d.selection
     }
 
     func points(_ d: CurveDomain) -> [CurvePoint] { curves[d] ?? Self.identity }
@@ -1041,6 +1044,8 @@ enum CurvesOp {
         let mono = img.channels < 3
         let cw = p.colourRange.weights(img) ?? []
         let useColour = !cw.isEmpty
+        let sel = p.selection.weights(img) ?? []
+        let useSel = !sel.isEmpty
         var out = img
         luts.withUnsafeBufferPointer { lb in
         img.pixels.withUnsafeBufferPointer { sb in
@@ -1053,7 +1058,12 @@ enum CurvesOp {
                         var v = v0
                         if aK { v = CurvesOp.look(L, 0, v) }
                         if aL { v = CurvesOp.look(L, 4, v) }
-                        if useMask { v = v0 + (v - v0) * CurvesOp.rangeMask(v0, lo, hi, fe) }
+                        if useMask || useColour || useSel {
+                            var m: Float = useMask ? CurvesOp.rangeMask(v0, lo, hi, fe) : 1
+                            if useColour { m *= cw[i] }
+                            if useSel { m *= sel[i] }
+                            v = v0 + (v - v0) * m
+                        }
                         o[i] = v
                         continue
                     }
@@ -1087,9 +1097,10 @@ enum CurvesOp {
                             }
                         }
                     }
-                    if useMask || useColour {
+                    if useMask || useColour || useSel {
                         var m: Float = useMask ? CurvesOp.rangeMask((r0 + g0 + b0) / 3, lo, hi, fe) : 1
                         if useColour { m *= cw[i] }
+                        if useSel { m *= sel[i] }
                         r = r0 + (r - r0) * m
                         g = g0 + (g - g0) * m
                         b = b0 + (b - b0) * m
@@ -1110,9 +1121,11 @@ enum CurvesOp {
         let n = img.planeSize
         var out = AstroImage(width: img.width, height: img.height, channels: 1, fill: 1)
         let cw = p.colourRange.weights(img)
-        guard p.rangeEnabled || cw != nil else { return out }
-        if !p.rangeEnabled, let cw {
-            out.pixels = cw
+        let sel = p.selection.weights(img)
+        guard p.rangeEnabled || cw != nil || sel != nil else { return out }
+        if !p.rangeEnabled {
+            let a = cw, b = sel
+            out.pixels = Par.fill(n) { i in (a?[i] ?? 1) * (b?[i] ?? 1) }
             return out
         }
         let lo = Float(p.rangeMin), hi = Float(p.rangeMax), fe = Float(max(0, p.feather))
@@ -1123,7 +1136,7 @@ enum CurvesOp {
                 Par.ranges(n) { r in
                     for i in r {
                         let lum = mono ? s[i] : (s[i] + s[n + i] + s[2 * n + i]) / 3
-                        o[i] = CurvesOp.rangeMask(lum, lo, hi, fe) * (cw?[i] ?? 1)
+                        o[i] = CurvesOp.rangeMask(lum, lo, hi, fe) * (cw?[i] ?? 1) * (sel?[i] ?? 1)
                     }
                 }
             }
@@ -1190,12 +1203,14 @@ struct VectraParams: Equatable, Codable {
     var rangeMax = 1.0
     var feather = 0.25
     var colourRange = ColourRange()
+    /// Drawn selection: creates the mask, or restricts the colour-picker / automatic mask to the selected area.
+    var selection = SelectionMask()
 
     var isIdentity: Bool { hue.allSatisfy { $0 == 0 } && saturation.allSatisfy { $0 == 0 } }
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case hue, saturation, shadowAuthority, rangeEnabled, rangeMin, rangeMax, feather, colourRange
+        case hue, saturation, shadowAuthority, rangeEnabled, rangeMin, rangeMax, feather, colourRange, selection
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1210,6 +1225,7 @@ struct VectraParams: Equatable, Codable {
         rangeMax = (try? c.decodeIfPresent(Double.self, forKey: .rangeMax)) ?? d.rangeMax
         feather = (try? c.decodeIfPresent(Double.self, forKey: .feather)) ?? d.feather
         colourRange = (try? c.decodeIfPresent(ColourRange.self, forKey: .colourRange)) ?? d.colourRange
+        selection = (try? c.decodeIfPresent(SelectionMask.self, forKey: .selection)) ?? d.selection
     }
 }
 
@@ -1240,6 +1256,8 @@ enum VectraOp {
         let lo = Float(p.rangeMin), hi = Float(p.rangeMax), fe = Float(max(0, p.feather))
         let cw = p.colourRange.weights(img) ?? []
         let useColour = !cw.isEmpty
+        let sel = p.selection.weights(img) ?? []
+        let useSel = !sel.isEmpty
         let src = img.pixels
         let hues = p.hue.map { Float(min(60, max(-60, $0))) }
         let sats = p.saturation.map { Float(min(5, max(-1, $0 / 100))) }
@@ -1277,10 +1295,11 @@ enum VectraOp {
                     let fh = (hue + shift * mask) * degToRad
                     let fc = max(0, c * (1 + gain * mask))
                     let rgb = ColorMath.rgb(l, fc * cosf(fh), fc * sinf(fh), gamma: false)
-                    if useRange || useColour {
+                    if useRange || useColour || useSel {
                         let r0 = sp[i], g0 = sp[n + i], b0 = sp[2 * n + i]
                         var m: Float = useRange ? CurvesOp.rangeMask((r0 + g0 + b0) / 3, lo, hi, fe) : 1
                         if useColour { m *= cw[i] }
+                        if useSel { m *= sel[i] }
                         o[i] = r0 + (rgb.0 - r0) * m
                         o[n + i] = g0 + (rgb.1 - g0) * m
                         o[2 * n + i] = b0 + (rgb.2 - b0) * m
@@ -1308,6 +1327,7 @@ enum VectraOp {
         c.rangeMax = p.rangeMax
         c.feather = p.feather
         c.colourRange = p.colourRange
+        c.selection = p.selection
         return CurvesOp.mask(img, c)
     }
 
@@ -1407,8 +1427,26 @@ struct LCTParams: Equatable, Codable {
     /// 0…100: noise-floor gate (default 33).
     var shadowAuthority = 33.0
     var isolateStars = true
+    /// Drawn selection: only the selected area (within the Shadow Authority mask) is enhanced.
+    var selection = SelectionMask()
+    /// 0…1: contrast of very large structures (large dark nebulae, faint dust), over about a twentieth of
+    /// the image; fine detail and noise are left out.
+    var largeScale = 0.0
 
-    var isIdentity: Bool { texture == 0 && structure == 0 }
+    var isIdentity: Bool { texture == 0 && structure == 0 && largeScale == 0 }
+
+    init() {}
+    private enum CodingKeys: String, CodingKey { case texture, structure, shadowAuthority, isolateStars, selection, largeScale }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = LCTParams()
+        texture = (try? c.decodeIfPresent(Double.self, forKey: .texture)) ?? d.texture
+        structure = (try? c.decodeIfPresent(Double.self, forKey: .structure)) ?? d.structure
+        shadowAuthority = (try? c.decodeIfPresent(Double.self, forKey: .shadowAuthority)) ?? d.shadowAuthority
+        isolateStars = (try? c.decodeIfPresent(Bool.self, forKey: .isolateStars)) ?? d.isolateStars
+        selection = (try? c.decodeIfPresent(SelectionMask.self, forKey: .selection)) ?? d.selection
+        largeScale = (try? c.decodeIfPresent(Double.self, forKey: .largeScale)) ?? d.largeScale
+    }
 }
 
 enum LocalContrastOp {
@@ -1501,7 +1539,11 @@ enum LocalContrastOp {
         let w = img.width, h = img.height, n = img.planeSize
         let (L, A, B) = luminance(img)
         var (planes, residual) = decompose(L, width: w, height: h)
-        let (mTex, mStr) = masks(L, planes: planes, w, h, p)
+        var (mTex, mStr) = masks(L, planes: planes, w, h, p)
+        if let sel = p.selection.weights(img) {
+            Par.update(&mTex) { i, v in v * sel[i] }
+            Par.update(&mStr) { i, v in v * sel[i] }
+        }
         let tg = Float(1.5 * min(1, max(0, p.texture)))
         let sg = Float(min(1, max(0, p.structure)))
         for k in 0..<2 { Par.update(&planes[k]) { i, v in v * (1 + tg * mTex[i]) } }
@@ -1512,6 +1554,7 @@ enum LocalContrastOp {
             for k in 0..<pl.count { sum += pl[k][i] }
             return sum
         }
+        if p.largeScale > 0 { residual = largeScaleContrast(residual, w, h, strength: p.largeScale, selection: p.selection.weights(img)) }
         var out = img
         if img.channels < 3 {
             for i in 0..<n { out.pixels[i] = clamp01(residual[i] / 100) }
@@ -1529,6 +1572,29 @@ enum LocalContrastOp {
         return out
     }
 
+    /// Contrast of very large structures: the lightness smoothed a little (no noise, no fine detail)
+    /// minus a wide average (about a twentieth of the image across, three box passes ≈ Gaussian) is the
+    /// large-scale structure; it is added back, softly limited so big bright areas do not halo.
+    static func largeScaleContrast(_ L: [Float], _ w: Int, _ h: Int, strength: Double, selection: [Float]?) -> [Float] {
+        let r = max(6, Int(Double(min(w, h)) * 0.05))
+        func blur(_ x: [Float], _ radius: Int) -> [Float] {
+            var y = x
+            for _ in 0..<3 { y = Filters.boxBlur(y, width: w, height: h, radius: radius, weight: 1 / Float(2 * radius + 1)) }
+            return y
+        }
+        let fine = blur(L, max(1, r / 25))
+        let wide = blur(L, r)
+        let g = Float(2 * min(1, max(0, strength)))
+        var out = L
+        Par.update(&out) { i, v in
+            let d = (fine[i] - wide[i]) / 100
+            let limited: Float = 0.12 * tanhf(d / 0.12)
+            let s = selection.map { $0[i] } ?? 1
+            return min(100, max(0, v + 100 * g * limited * s))
+        }
+        return out
+    }
+
     /// The active protection mask (white = enhanced), as Revela's "Render Protection Mask".
     static func mask(_ img: AstroImage, _ p: LCTParams) -> AstroImage {
         let w = img.width, h = img.height
@@ -1536,7 +1602,8 @@ enum LocalContrastOp {
         let (planes, _) = decompose(L, width: w, height: h, scales: 4)
         let (tex, str) = masks(L, planes: planes, w, h, p)
         // Show the mask of the stronger enhancement.
-        let m = p.texture * 1.5 >= p.structure ? tex : str
+        var m = p.texture * 1.5 >= p.structure ? tex : str
+        if let sel = p.selection.weights(img) { Par.update(&m) { i, v in v * sel[i] } }
         return AstroImage(width: w, height: h, channels: 1, pixels: m)
     }
 }

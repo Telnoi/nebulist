@@ -102,8 +102,8 @@ enum AstroBinSearch {
     /// name) and HO or SHO as detected there.
     @MainActor static func terms(pipe: Pipeline, proc: Processor) -> (target: String, filters: String) {
         var header = proc.full?.header ?? []
-        if header.isEmpty, let u = pipe.combinedURL ?? pipe.hoURL ?? pipe.soURL { header = FITS.headerCards(u) }
-        let name = (pipe.combinedURL ?? pipe.hoURL ?? pipe.soURL)?.deletingPathExtension().lastPathComponent
+        if header.isEmpty, let u = pipe.combinedURL { header = FITS.headerCards(u) }
+        let name = pipe.combinedURL?.deletingPathExtension().lastPathComponent
         return defaultTerms(header: header, fileName: name, hoOnly: pipe.hoOnly)
     }
 
@@ -269,7 +269,7 @@ struct AstroBinBrowser: View {
     @State private var filledFor: String?
 
     private var stackKey: String {
-        "\((pipe.combinedURL ?? pipe.hoURL ?? pipe.soURL)?.path ?? "")|\(pipe.hoOnly)"
+        "\(pipe.combinedURL?.path ?? "")|\(pipe.paletteName)"
     }
 
     /// Fills the search with the object and HO / SHO of the stack in step 1 (again whenever the stack

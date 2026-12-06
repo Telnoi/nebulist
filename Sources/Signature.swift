@@ -13,7 +13,7 @@ import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 
-// MARK: - Signature builder (step 12)
+// MARK: - Signature builder (step 13)
 //
 // Adds a signature (name, optional second line, ornament) to the finished image. Designs come from a
 // prompt: on Macs with Apple Intelligence the on-device language model (Foundation Models) proposes them
@@ -66,6 +66,9 @@ struct SignatureSpec: Codable, Equatable, Identifiable {
     var glow = 0.3
     var glowColor = "#9FC8FF"
     var shadow = true
+    /// Size of the glow and of the shadow, relative to the standard size (1).
+    var glowSize = 1.0
+    var shadowSize = 1.0
     /// Letter spacing, em.
     var tracking = 0.02
     var position: SignaturePosition = .bottomRight
@@ -104,6 +107,7 @@ struct SignatureSpec: Codable, Equatable, Identifiable {
         case title, subtitle, font, subtitleFont, italic, uppercase, size, subtitleScale, color, opacity
         case glow, glowColor, shadow, tracking, position, margin, ornament, centerX, centerY
         case imagePath, imageWidth, imageBackground, inkThreshold, inkSoftness, recolour, rotation
+        case glowSize, shadowSize
     }
     init() {}
     /// Lenient decoding (the language model may leave things out or use other spellings).
@@ -134,7 +138,9 @@ struct SignatureSpec: Codable, Equatable, Identifiable {
         inkThreshold = min(0.95, max(0, v(.inkThreshold, d.inkThreshold)))
         inkSoftness = min(1, max(0.01, v(.inkSoftness, d.inkSoftness)))
         recolour = v(.recolour, d.recolour)
-        rotation = min(45, max(-45, v(.rotation, d.rotation)))
+        rotation = min(180, max(-180, v(.rotation, d.rotation)))
+        glowSize = min(3, max(0.2, v(.glowSize, d.glowSize)))
+        shadowSize = min(3, max(0.2, v(.shadowSize, d.shadowSize)))
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -152,6 +158,7 @@ struct SignatureSpec: Codable, Equatable, Identifiable {
         try c.encode(imageWidth, forKey: .imageWidth); try c.encode(imageBackground, forKey: .imageBackground)
         try c.encode(inkThreshold, forKey: .inkThreshold); try c.encode(inkSoftness, forKey: .inkSoftness)
         try c.encode(recolour, forKey: .recolour); try c.encode(rotation, forKey: .rotation)
+        try c.encode(glowSize, forKey: .glowSize); try c.encode(shadowSize, forKey: .shadowSize)
     }
 }
 
@@ -215,6 +222,16 @@ enum SignatureRenderer {
         draw(s, in: nil, width: W, height: H)
     }
 
+    /// The signature's centre (image pixels from the top left) and its size before turning, for the
+    /// preview's frame with handles.
+    static func frame(_ s: SignatureSpec, width W: CGFloat, height H: CGFloat) -> (center: CGPoint, size: CGSize) {
+        let r = blockRect(s, width: W, height: H)
+        var flat = s
+        flat.rotation = 0
+        let f = blockRect(flat, width: W, height: H)
+        return (CGPoint(x: r.midX, y: r.midY), f.size)
+    }
+
     /// The signature alone on a transparent image of the given size (the preview lays it over the image).
     static func overlay(_ s: SignatureSpec, width w: Int, height h: Int) -> CGImage? {
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
@@ -263,22 +280,19 @@ enum SignatureRenderer {
         let lineH: CGFloat = s.ornament == .line && !sub.isEmpty ? subSize * 0.5 : 0
         let blockW = max(mSize.width, sSize.width) + ornW
         let blockH = mSize.height + gap + lineH + sSize.height
-        let m = H * CGFloat(s.margin) / 100
-        var x: CGFloat, y: CGFloat   // bottom-left of the block (y up)
-        switch s.position {
-        case .bottomRight: x = W - m - blockW; y = m
-        case .bottomLeft: x = m; y = m
-        case .bottomCenter: x = (W - blockW) / 2; y = m
-        case .topRight: x = W - m - blockW; y = H - m - blockH
-        case .topLeft: x = m; y = H - m - blockH
-        }
-        if let cx = s.centerX, let cy = s.centerY {
-            // dragged: centre at the stored place, kept inside the image
-            x = min(max(0, CGFloat(cx) * W - blockW / 2), max(0, W - blockW))
-            y = min(max(0, H - CGFloat(cy) * H - blockH / 2), max(0, H - blockH))
-        }
-        let rect = CGRect(x: x, y: H - y - blockH, width: blockW, height: blockH)
+        // turned: its bounding box is placed (at `position`, or where it was dragged, inside the image)
+        let a = CGFloat(s.rotation) * .pi / 180
+        let bw = abs(blockW * cos(a)) + abs(blockH * sin(a)), bh = abs(blockW * sin(a)) + abs(blockH * cos(a))
+        let (bx, by) = place(s, blockW: bw, blockH: bh, width: W, height: H)
+        let rect = CGRect(x: bx, y: H - by - bh, width: bw, height: bh)
         guard let ctx else { return rect }
+        // draw in the block's own (turned) frame, bottom-left at 0,0
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: bx + bw / 2, y: by + bh / 2)
+        ctx.rotate(by: a)
+        ctx.translateBy(x: -blockW / 2, y: -blockH / 2)
+        let x: CGFloat = 0, y: CGFloat = 0
         let alignRight = s.position == .bottomRight || s.position == .topRight
         let textX = x + ornW
         let textW = blockW - ornW
@@ -303,14 +317,15 @@ enum SignatureRenderer {
         }
         if s.shadow {
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: mainSize * 0.03, height: -mainSize * 0.04), blur: mainSize * 0.12,
+            let k = CGFloat(s.shadowSize)
+            ctx.setShadow(offset: CGSize(width: mainSize * 0.03 * k, height: -mainSize * 0.04 * k), blur: mainSize * 0.12 * k,
                           color: NSColor.black.withAlphaComponent(0.65).cgColor)
             drawText()
             ctx.restoreGState()
         }
         if s.glow > 0.01 {
             ctx.saveGState()
-            ctx.setShadow(offset: .zero, blur: mainSize * CGFloat(0.15 + 0.6 * s.glow),
+            ctx.setShadow(offset: .zero, blur: mainSize * CGFloat((0.15 + 0.6 * s.glow) * s.glowSize),
                           color: NSColor(hex: s.glowColor, alpha: CGFloat(0.4 + 0.6 * s.glow)).cgColor)
             drawText()
             ctx.restoreGState()
@@ -359,14 +374,15 @@ enum SignatureRenderer {
         ctx.interpolationQuality = .high
         if s.shadow {
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: h * 0.02, height: -h * 0.03), blur: h * 0.08,
+            let k = CGFloat(s.shadowSize)
+            ctx.setShadow(offset: CGSize(width: h * 0.02 * k, height: -h * 0.03 * k), blur: h * 0.08 * k,
                           color: NSColor.black.withAlphaComponent(0.65).cgColor)
             paint()
             ctx.restoreGState()
         }
         if s.glow > 0.01 {
             ctx.saveGState()
-            ctx.setShadow(offset: .zero, blur: h * CGFloat(0.08 + 0.35 * s.glow),
+            ctx.setShadow(offset: .zero, blur: h * CGFloat((0.08 + 0.35 * s.glow) * s.glowSize),
                           color: NSColor(hex: s.glowColor, alpha: CGFloat(0.4 + 0.6 * s.glow)).cgColor)
             paint()
             ctx.restoreGState()
@@ -709,7 +725,7 @@ final class SignatureModel: ObservableObject {
     /// The signature and image choice the signed files were made with (to tell when they are outdated).
     private var signedWith: (spec: SignatureSpec, source: SignatureSource, base: String)?
 
-    /// A signature has been designed, loaded from a file or saved (so step 13 can post signed versions).
+    /// A signature has been designed, loaded from a file or saved (so step 14 can post signed versions).
     var hasDesign: Bool {
         saved || spec.usesImage || Self.savedDefault != nil || spec.title != SignatureSpec().title
     }
@@ -736,7 +752,7 @@ final class SignatureModel: ObservableObject {
     }
 
     /// Next step: saves the signed image(s) as 16-bit TIFF next to the final image (never over another
-    /// file) unless the saved ones are current, so step 13 gets them.
+    /// file) unless the saved ones are current, so step 14 gets them.
     func saveForNextStep(proc: Processor, comp: StarComposerModel, pipe: Pipeline) async -> Bool {
         if signedIsCurrent(proc: proc, comp: comp) { return true }
         guard sourceAvailable(source, proc: proc, comp: comp) else { return false }
@@ -975,8 +991,8 @@ struct SignatureView: View {
         HStack(spacing: 0) {
             SignaturePlacementView(sig: sig,
                         placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
-                            ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 11) first, or choose the starless image."
-                                                               : "Run Processing (step 10) first."))
+                            ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 12) first, or choose the starless image."
+                                                               : "Run Processing (step 11) first."))
             Divider()
             Form { controls }
                 .formStyle(.grouped)
@@ -1015,14 +1031,14 @@ struct SignatureView: View {
                                                  fileName: pipe.combinedURL?.deletingPathExtension().lastPathComponent,
                                                  hoOnly: pipe.hoOnly).target
         let year = Calendar.current.component(.year, from: Date())
-        return [target, pipe.hoOnly ? "HOO" : "SHO", String(year)].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [target, pipe.palette, String(year)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder private var controls: some View {
         Section {
             Button {
                 Task {
-                    // the signed version(s) go to step 13: saved now unless already saved as they are
+                    // the signed version(s) go to step 14: saved now unless already saved as they are
                     if sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
                         guard await sig.saveForNextStep(proc: proc, comp: comp, pipe: pipe) else { return }
                     }
@@ -1038,7 +1054,7 @@ struct SignatureView: View {
             .buttonStyle(.borderedProminent)
             .tint(sig.sourceAvailable(sig.source, proc: proc, comp: comp) ? Color.accentColor : Color.gray)
             .disabled(sig.busy != nil)
-            .info("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 13) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats.")
+            .info("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 14) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats.")
         }
         Section("Image") {
             IPicker("Sign", selection: $sig.source) {
@@ -1047,21 +1063,32 @@ struct SignatureView: View {
                 }
             }
             if !sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
-                Text(sig.source == .starless ? "No processed image yet (step 10)."
-                     : sig.source == .final || proc.full != nil ? "No final image yet: save it in Star composer (step 11)."
-                     : "Both need the final image (step 11) and the starless image (step 10).")
+                Text(sig.source == .starless ? "No processed image yet (step 11)."
+                     : sig.source == .final || proc.full != nil ? "No final image yet: save it in Star composer (step 12)."
+                     : "Both need the final image (step 12) and the starless image (step 11).")
                     .font(.caption).foregroundStyle(.orange)
             }
-            HStack {
-                Text("Signature file")
-                InfoButton(text: "Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back.")
-                Spacer()
+            // label and buttons on one line, the file name on its own line below (never squeezed)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Signature file")
+                        .lineLimit(1)
+                        .fixedSize()
+                    InfoButton(text: "Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back.")
+                    Spacer(minLength: 8)
+                    if sig.spec.imagePath != nil {
+                        Button("Remove") { sig.spec.imagePath = nil }
+                            .fixedSize()
+                    }
+                    Button(sig.spec.imagePath == nil ? "Load from file…" : "Replace…") { loadSignatureFile() }
+                        .fixedSize()
+                }
                 if let p = sig.spec.imagePath {
                     Text(URL(fileURLWithPath: p).lastPathComponent)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Button("Remove") { sig.spec.imagePath = nil }
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(p)
                 }
-                Button(sig.spec.imagePath == nil ? "Load from file…" : "Replace…") { loadSignatureFile() }
             }
             if let p = sig.spec.imagePath, !FileManager.default.fileExists(atPath: p) {
                 Text("The signature file was moved or deleted; load it again.").font(.caption).foregroundStyle(.orange)
@@ -1152,12 +1179,15 @@ struct SignatureView: View {
             ColorPicker("Colour", selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.color)) },
                 set: { sig.spec.color = NSColor($0).hexString }), supportsOpacity: false)
+            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -90...90, format: "%.0f")
             SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
             SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            SliderRow(label: "Glow size", value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
             ColorPicker("Glow colour", selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
                 set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
             IToggle("Shadow", isOn: $sig.spec.shadow)
+            SliderRow(label: "Shadow size", value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
             SliderRow(label: "Letter spacing", value: $sig.spec.tracking, range: 0...0.6, format: "%.2f")
             IPicker("Ornament", selection: $sig.spec.ornament) {
                 ForEach(SignatureOrnament.allCases) { Text($0.rawValue).tag($0) }
@@ -1191,15 +1221,17 @@ struct SignatureView: View {
             }
             SliderRow(label: "Size (% of width)", value: $sig.spec.imageWidth, range: 3...60, format: "%.0f",
                       info: "Width of the signature as a share of the image width, so it looks the same at any resolution.")
-            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -30...30, format: "%.0f",
+            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -90...90, format: "%.0f",
                       info: "Turns the signature, for example to level a scanned signature or give it a slight upward slant.")
             SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
             SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            SliderRow(label: "Glow size", value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
             ColorPicker("Glow colour", selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
                 set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
                 .info(key: "Glow colour")
             IToggle("Shadow", isOn: $sig.spec.shadow)
+            SliderRow(label: "Shadow size", value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
         } header: {
             Text("Signature image")
         }
@@ -1296,97 +1328,331 @@ struct SignatureView: View {
 
 // MARK: - Placement by dragging
 
-/// The image with the signature laid over it. Grab the signature (the hand cursor appears over it) and
-/// drag it anywhere; the position is kept as a share of the image, so the saved file matches.
+extension SignatureModel {
+    /// Glow size for the sliders: 0 switches the glow off; moving up from 0 switches it on again.
+    var glowSizeBinding: Binding<Double> {
+        Binding(get: { self.spec.glow < 0.01 ? 0 : self.spec.glowSize },
+                set: { v in
+                    if v < 0.02 { self.spec.glow = 0; return }
+                    self.spec.glowSize = min(3, max(0.2, v))
+                    if self.spec.glow < 0.05 { self.spec.glow = 0.3 }
+                })
+    }
+    /// Shadow size for the sliders: 0 switches the shadow off.
+    var shadowSizeBinding: Binding<Double> {
+        Binding(get: { self.spec.shadow ? self.spec.shadowSize : 0 },
+                set: { v in
+                    if v < 0.02 { self.spec.shadow = false; return }
+                    self.spec.shadowSize = min(3, max(0.2, v))
+                    self.spec.shadow = true
+                })
+    }
+}
+
+/// The image with the signature laid over it, in a frame with handles: drag inside the frame to move
+/// the signature, a corner to resize it, the round handle on top to turn it (⇧ snaps to 15°). A small
+/// panel under the frame, always level, sets opacity, glow size and shadow size. Everything is kept as
+/// shares of the image, so the saved file matches.
 struct SignaturePlacementView: View {
     @ObservedObject var sig: SignatureModel
     let placeholder: String
-    /// While dragging: how far the signature has moved (screen points).
-    @State private var drag: CGSize = .zero
-    /// After letting go: the old overlay stays shifted until the re-rendered one arrives (no jump back).
-    @State private var settle: CGSize = .zero
-    @State private var dragging = false
-    @State private var hovering = false
+
+    /// A move, resize or turn in progress (screen points, factor, screen degrees clockwise). After letting
+    /// go, the old overlay keeps it until the re-rendered one arrives (no jump back).
+    private struct Pending: Equatable {
+        var dx: CGFloat = 0, dy: CGFloat = 0
+        var scale: CGFloat = 1
+        var rot: Double = 0
+    }
+    @State private var t = Pending()
+    @State private var active = false
+    @State private var startDist: CGFloat = 0
+    @State private var startAngle: CGFloat = 0
+    @State private var settleID = 0
+
+    private static let space = "signatureCanvas"
+
+    /// Where everything sits on screen (worked out once per redraw, outside the view expressions).
+    private struct Layout {
+        var k: CGFloat = 1, iw: CGFloat = 1, ih: CGFloat = 1
+        var dw: CGFloat = 0, dh: CGFloat = 0, ox: CGFloat = 0, oy: CGFloat = 0
+        var f: (center: CGPoint, size: CGSize) = (.zero, .zero)
+        /// Centre of the frame before any gesture, and while one runs.
+        var c: CGPoint = .zero, bc: CGPoint = .zero
+        var bw: CGFloat = 0, bh: CGFloat = 0
+        var angle: Double = 0
+        var anchor: UnitPoint = .center
+        var panel: CGPoint = .zero
+    }
+
+    private static let panelSize = CGSize(width: 240, height: 86)
+
+    private func layout(_ base: CGImage, in size: CGSize) -> Layout {
+        var L = Layout()
+        L.iw = CGFloat(base.width); L.ih = CGFloat(base.height)
+        L.k = max(1e-6, min((size.width - 24) / L.iw, (size.height - 24) / L.ih))
+        L.dw = L.iw * L.k; L.dh = L.ih * L.k
+        L.ox = (size.width - L.dw) / 2; L.oy = (size.height - L.dh) / 2
+        L.f = SignatureRenderer.frame(sig.spec, width: L.iw, height: L.ih)
+        L.c = CGPoint(x: L.ox + L.f.center.x * L.k, y: L.oy + L.f.center.y * L.k)
+        let pad: CGFloat = 8
+        let live = active ? t : Pending()
+        L.bw = (L.f.size.width * L.k + 2 * pad) * live.scale
+        L.bh = (L.f.size.height * L.k + 2 * pad) * live.scale
+        L.angle = -sig.spec.rotation + live.rot
+        L.bc = CGPoint(x: L.c.x + live.dx, y: L.c.y + live.dy)
+        L.anchor = UnitPoint(x: L.f.center.x / L.iw, y: L.f.center.y / L.ih)
+        // the panel: below the (turned) frame, or above it when there is no room below
+        let a = CGFloat(L.angle * .pi / 180)
+        let half = (abs(L.bw * sin(a)) + abs(L.bh * cos(a))) / 2
+        let ph = Self.panelSize.height, pw = Self.panelSize.width
+        let below = L.bc.y + half + 14 + ph / 2
+        let y = below + ph / 2 <= size.height ? below : max(ph / 2, L.bc.y - half - 40 - ph / 2)
+        let x = min(max(pw / 2 + 4, L.bc.x), size.width - pw / 2 - 4)
+        L.panel = CGPoint(x: x, y: y)
+        return L
+    }
 
     var body: some View {
         GeometryReader { geo in
-            if let base = sig.preview {
-                let iw = CGFloat(base.width), ih = CGFloat(base.height)
-                let k = max(1e-6, min((geo.size.width - 24) / iw, (geo.size.height - 24) / ih))
-                let dw = iw * k, dh = ih * k
-                let ox = (geo.size.width - dw) / 2, oy = (geo.size.height - dh) / 2
-                let r = SignatureRenderer.blockRect(sig.spec, width: iw, height: ih)
-                let pad: CGFloat = 8
-                let box = CGRect(x: ox + r.minX * k - pad, y: oy + r.minY * k - pad,
-                                 width: r.width * k + 2 * pad, height: r.height * k + 2 * pad)
-                ZStack(alignment: .topLeading) {
-                    Color.black.opacity(0.0001)
-                    Image(decorative: base, scale: 1)
-                        .resizable()
-                        .frame(width: dw, height: dh)
-                        .offset(x: ox, y: oy)
-                    if let ov = sig.overlay {
-                        Image(decorative: ov, scale: 1)
-                            .resizable()
-                            .frame(width: dw, height: dh)
-                            .offset(x: ox + drag.width + settle.width, y: oy + drag.height + settle.height)
-                            .allowsHitTesting(false)
-                    }
-                    // the grab handle: the signature's area, outlined while hovering or dragging
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.white.opacity(0.001))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                                .foregroundStyle(Color.white.opacity(hovering || dragging ? 0.8 : 0))
-                        )
-                        .frame(width: box.width, height: box.height)
-                        .offset(x: box.minX + drag.width, y: box.minY + drag.height)
-                        .onHover { inside in
-                            hovering = inside
-                            if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
-                                .onChanged { v in
-                                    if !dragging { dragging = true; NSCursor.closedHand.push() }
-                                    drag = v.translation
-                                }
-                                .onEnded { v in
-                                    if dragging { NSCursor.pop() }
-                                    dragging = false
-                                    // new centre as a share of the image
-                                    let cx = (r.midX + v.translation.width / k) / iw
-                                    let cy = (r.midY + v.translation.height / k) / ih
-                                    settle = v.translation
-                                    drag = .zero
-                                    sig.spec.centerX = Double(min(1, max(0, cx)))
-                                    sig.spec.centerY = Double(min(1, max(0, cy)))
-                                }
-                        )
-                        .help("Drag to move the signature")
-                }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                .clipped()
-            } else {
-                Text(placeholder)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding()
-                    .frame(width: geo.size.width, height: geo.size.height)
-            }
+            content(size: geo.size)
         }
         .background(Color(nsColor: .underPageBackgroundColor))
-        .onChange(of: sig.overlayRevision) { _ in settle = .zero }
-        .overlay(alignment: .bottomLeading) {
-            if sig.preview != nil {
-                Text("Drag the signature to move it")
-                    .font(.caption)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(10)
-                    .allowsHitTesting(false)
+        .onChange(of: sig.overlayRevision) { _ in if !active { t = Pending() } }
+        .overlay(alignment: .bottomLeading) { hint }
+    }
+
+    @ViewBuilder private var hint: some View {
+        if sig.preview != nil {
+            Text("Drag to move · corners to resize · top handle to turn (⇧ snaps to 15°)")
+                .font(.caption)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private func content(size: CGSize) -> some View {
+        if let base = sig.preview {
+            canvas(base, layout(base, in: size), size: size)
+        } else {
+            Text(placeholder)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding()
+                .frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func canvas(_ base: CGImage, _ L: Layout, size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.0001)
+            Image(decorative: base, scale: 1)
+                .resizable()
+                .frame(width: L.dw, height: L.dh)
+                .offset(x: L.ox, y: L.oy)
+            overlayImage(L)
+            frameWithHandles(L)
+            if !active {
+                quickPanel
+                    .frame(width: Self.panelSize.width)
+                    .position(L.panel)
             }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .coordinateSpace(name: Self.space)
+        .clipped()
+    }
+
+    @ViewBuilder private func overlayImage(_ L: Layout) -> some View {
+        if let ov = sig.overlay {
+            Image(decorative: ov, scale: 1)
+                .resizable()
+                .frame(width: L.dw, height: L.dh)
+                .scaleEffect(t.scale, anchor: L.anchor)
+                .rotationEffect(.degrees(t.rot), anchor: L.anchor)
+                .offset(x: L.ox + t.dx, y: L.oy + t.dy)
+                .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: Frame and handles
+
+    private func frameWithHandles(_ L: Layout) -> some View {
+        ZStack {
+            moveArea(L)
+            ForEach(0..<4, id: \.self) { i in cornerHandle(i, L) }
+            turnHandle(L)
+        }
+        .frame(width: L.bw, height: L.bh)
+        .rotationEffect(.degrees(L.angle))
+        .position(L.bc)
+    }
+
+    /// The signature's area: drag to move.
+    private func moveArea(_ L: Layout) -> some View {
+        let outline = RoundedRectangle(cornerRadius: 4)
+            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            .foregroundStyle(Color.white.opacity(0.75))
+            .shadow(color: .black.opacity(0.6), radius: 1)
+        return RoundedRectangle(cornerRadius: 4)
+            .fill(Color.white.opacity(0.001))
+            .overlay(outline)
+            .hoverCursor(.openHand)
+            .gesture(moveGesture(L))
+            .help("Drag to move the signature")
+    }
+
+    /// Resize handle in corner `i` (0 top left, 1 top right, 2 bottom left, 3 bottom right).
+    private func cornerHandle(_ i: Int, _ L: Layout) -> some View {
+        let sx: CGFloat = i % 2 == 0 ? -1 : 1
+        let sy: CGFloat = i < 2 ? -1 : 1
+        let square = RoundedRectangle(cornerRadius: 2)
+        return square
+            .fill(Color.white)
+            .overlay(square.stroke(Color.accentColor, lineWidth: 1.5))
+            .frame(width: 10, height: 10)
+            .contentShape(Rectangle().inset(by: -5))
+            .offset(x: sx * L.bw / 2, y: sy * L.bh / 2)
+            .hoverCursor(.crosshair)
+            .gesture(scaleGesture(origin: L.c))
+            .help("Drag to make the signature larger or smaller")
+    }
+
+    /// Turn handle above the top edge, on a short stem.
+    private func turnHandle(_ L: Layout) -> some View {
+        let knob = Circle()
+            .fill(Color.white)
+            .overlay(Circle().stroke(Color.accentColor, lineWidth: 1.5))
+            .overlay(Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(Color.accentColor))
+            .frame(width: 14, height: 14)
+            .contentShape(Circle().inset(by: -5))
+        return ZStack {
+            Rectangle()
+                .fill(Color.white.opacity(0.8))
+                .frame(width: 1, height: 16)
+                .offset(y: -L.bh / 2 - 8)
+                .allowsHitTesting(false)
+            knob
+                .offset(y: -L.bh / 2 - 23)
+                .hoverCursor(.pointingHand)
+                .gesture(rotateGesture(origin: L.c))
+                .help("Drag to turn the signature (hold ⇧ for 15° steps)")
+        }
+    }
+
+    private func moveGesture(_ L: Layout) -> some Gesture {
+        let k = L.k, f = L.f, iw = L.iw, ih = L.ih
+        return DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .onChanged { v in
+                if !active { active = true; t = Pending() }
+                t.dx = v.translation.width
+                t.dy = v.translation.height
+            }
+            .onEnded { v in
+                let cx = (f.center.x + v.translation.width / k) / iw
+                let cy = (f.center.y + v.translation.height / k) / ih
+                sig.spec.centerX = Double(min(1, max(0, cx)))
+                sig.spec.centerY = Double(min(1, max(0, cy)))
+                finish()
+            }
+    }
+
+    private func scaleGesture(origin c: CGPoint) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .onChanged { v in
+                if !active {
+                    active = true; t = Pending()
+                    startDist = max(4, hypot(v.startLocation.x - c.x, v.startLocation.y - c.y))
+                }
+                t.scale = min(10, max(0.1, hypot(v.location.x - c.x, v.location.y - c.y) / startDist))
+            }
+            .onEnded { _ in
+                // within the size limits; the preview keeps the factor that was really applied
+                if sig.spec.usesImage {
+                    let old = sig.spec.imageWidth
+                    let new = min(80, max(2, old * Double(t.scale)))
+                    sig.spec.imageWidth = new
+                    t.scale = CGFloat(new / old)
+                } else {
+                    let old = sig.spec.size
+                    let new = min(12, max(1, old * Double(t.scale)))
+                    sig.spec.size = new
+                    t.scale = CGFloat(new / old)
+                }
+                finish()
+            }
+    }
+
+    private func rotateGesture(origin c: CGPoint) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .onChanged { v in
+                if !active {
+                    active = true; t = Pending()
+                    startAngle = atan2(v.startLocation.y - c.y, v.startLocation.x - c.x)
+                }
+                var d = Double(atan2(v.location.y - c.y, v.location.x - c.x) - startAngle) * 180 / .pi
+                if NSEvent.modifierFlags.contains(.shift) {
+                    // snap the resulting angle (not the change) to 15° steps
+                    let target = (sig.spec.rotation - d) / 15
+                    d = sig.spec.rotation - target.rounded() * 15
+                }
+                t.rot = d
+            }
+            .onEnded { _ in
+                var r = sig.spec.rotation - t.rot
+                while r > 180 { r -= 360 }
+                while r < -180 { r += 360 }
+                sig.spec.rotation = (r * 10).rounded() / 10
+                finish()
+            }
+    }
+
+    /// Gesture done: the overlay keeps its pending change until the re-rendered one arrives
+    /// (or a moment later, if nothing visible changed).
+    private func finish() {
+        active = false
+        settleID += 1
+        let id = settleID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if id == settleID && !active { t = Pending() }
+        }
+    }
+
+    // MARK: Quick settings under the frame
+
+    private var quickPanel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            quickSlider("Opacity", $sig.spec.opacity, 0.2...1)
+            quickSlider("Glow size", sig.glowSizeBinding, 0...3)
+            quickSlider("Shadow size", sig.shadowSizeBinding, 0...3)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+    }
+
+    private func quickSlider(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.caption).frame(width: 72, alignment: .leading)
+            Slider(value: value, in: range).controlSize(.mini)
+            Text(String(format: "%.2f", value.wrappedValue))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .trailing)
+        }
+        .help(HelpTexts.lookup(label) ?? label)
+    }
+}
+
+private extension View {
+    /// Shows `cursor` while the pointer is over the view.
+    func hoverCursor(_ cursor: NSCursor) -> some View {
+        onHover { inside in
+            if inside { cursor.push() } else { NSCursor.pop() }
         }
     }
 }

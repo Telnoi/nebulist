@@ -12,7 +12,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-// MARK: - Social media (step 13)
+// MARK: - Social media (step 14)
 //
 // Prepares the finished images for the usual astrophotography channels: a caption with the object and
 // the data from the FITS header (integration time, number of subs, date and time, equipment), images
@@ -74,7 +74,7 @@ enum SocialKind: String, Codable, CaseIterable, Identifiable {
     var help: String {
         switch self {
         case .facebook: return "Opens Facebook (or your page, if you enter its address). The caption is copied; paste it and drag the images in."
-        case .facebookGroups: return "The astrophotography groups you post in. Add each group's address (open the group in your browser and copy it from the address bar). Ticked groups are preselected in step 13. Facebook does not let apps post into groups, so each group opens in your browser with the caption copied."
+        case .facebookGroups: return "The astrophotography groups you post in. Add each group's address (open the group in your browser and copy it from the address bar). Ticked groups are preselected in step 14. Facebook does not let apps post into groups, so each group opens in your browser with the caption copied."
         case .instagram: return "Opens Instagram on the web, where you can create a post. The caption is copied."
         case .x: return "Opens a new post with the caption filled in (shortened to fit 280 characters). Drag the image in."
         case .threads: return "Opens a new Threads post with the caption filled in (shortened to fit)."
@@ -92,7 +92,7 @@ struct SocialTarget: Codable, Identifiable, Equatable {
     var name = ""
     /// Group address (Facebook) or subreddit name (Reddit).
     var address = ""
-    /// Preselected in step 13.
+    /// Preselected in step 14.
     var selected = true
 }
 
@@ -144,7 +144,7 @@ final class SocialStore: ObservableObject {
     }
 }
 
-// MARK: - Settings form (Settings window, and the setup sheet in step 13)
+// MARK: - Settings form (Settings window, and the setup sheet in step 14)
 
 struct SocialSettingsForm: View {
     @ObservedObject var store = SocialStore.shared
@@ -152,7 +152,7 @@ struct SocialSettingsForm: View {
     @AppStorage("socialUseAppBrowser") private var inAppBrowser = true
     @State private var pasteNote: String?
 
-    /// Opens a page in the Nebulist browser or in your default browser, as chosen in step 13.
+    /// Opens a page in the Nebulist browser or in your default browser, as chosen in step 14.
     private func show(_ u: URL) {
         if inAppBrowser {
             SocialWeb.shared.load(u)
@@ -236,7 +236,7 @@ struct SocialSettingsForm: View {
         Toggle("Equipment in the caption (telescope, focal length, gain, sensor temperature)", isOn: $store.settings.includeEquipment)
         Toggle("Coordinates in the caption (RA / Dec)", isOn: $store.settings.includeCoordinates)
         Toggle("Emoji in the caption", isOn: $store.settings.useEmoji)
-        Toggle("Mention “Processed with Nebulist”", isOn: $store.settings.mention)
+        Toggle("Mention “Processed with Nebulist” with its download link", isOn: $store.settings.mention)
     }
 
     @ViewBuilder private func targetsEditor(_ ch: Binding<SocialChannel>) -> some View {
@@ -245,7 +245,7 @@ struct SocialSettingsForm: View {
             ForEach(ch.targets) { $t in
                 HStack(spacing: 6) {
                     Toggle("", isOn: $t.selected).labelsHidden()
-                        .help("Preselected in step 13")
+                        .help("Preselected in step 14")
                     TextField(groups ? "Group name" : "Name", text: $t.name).textFieldStyle(.roundedBorder).frame(width: 150)
                     TextField(groups ? "https://www.facebook.com/groups/…" : "subreddit, e.g. astrophotography", text: $t.address)
                         .textFieldStyle(.roundedBorder)
@@ -274,7 +274,7 @@ struct SocialSettingsSection: View {
         Section {
             SocialSettingsForm()
         } header: {
-            Text("Social media (step 13)")
+            Text("Social media (step 14)")
         } footer: {
             Text("Choose where you post your results. Step 13 prepares the caption and images for each channel and opens the page to post on; you check and send every post yourself.")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -298,6 +298,8 @@ struct ImageFacts {
     var temperature: Double?
     var ra: Double?, dec: Double?
     var hoOnly = false
+    /// "SHO", "HOO", "Hα"… (the lines used).
+    var palette = "SHO"
 
     var frames: Int { layers.reduce(0) { $0 + $1.frames } }
     var seconds: Double { layers.reduce(0) { $0 + $1.seconds } }
@@ -306,8 +308,11 @@ struct ImageFacts {
     @MainActor static func read(pipe: Pipeline, proc: Processor) -> ImageFacts {
         var f = ImageFacts()
         f.hoOnly = pipe.hoOnly
+        f.palette = pipe.palette
         var hdus: [FITS.HDU] = []
-        for u in [pipe.combinedURL, pipe.soURL, pipe.hoURL].compactMap({ $0 }) {
+        var seenFiles = Set<URL>()
+        for u in pipe.activeSources.map(\.url) where !seenFiles.contains(u) {
+            seenFiles.insert(u)
             if let list = try? FITS.hdus(u) { hdus += list }
         }
         func value(_ hdu: FITS.HDU, _ k: String) -> String? {
@@ -318,7 +323,7 @@ struct ImageFacts {
         }
         // the object, as the AstroBin search finds it (Caldwell → NGC)
         let header = hdus.flatMap(\.cards) + (proc.full?.header ?? [])
-        let name = (pipe.combinedURL ?? pipe.hoURL ?? pipe.soURL)?.deletingPathExtension().lastPathComponent
+        let name = pipe.combinedURL?.deletingPathExtension().lastPathComponent
         f.object = AstroBinSearch.defaultTerms(header: header, fileName: name, hoOnly: pipe.hoOnly).target
         f.catalogue = hdus.compactMap { value($0, "OBJECT") }.first ?? ""
         f.commonName = commonNames[f.object.replacingOccurrences(of: " ", with: "").uppercased()]
@@ -409,7 +414,9 @@ enum SocialCaption {
         var title = f.object.isEmpty ? "Deep-sky object" : f.object
         if let c = f.commonName, c != f.object { title += " – \(c)" }
         lines.append(title)
-        let palette = f.hoOnly ? "HOO bicolour" : "SHO narrowband (Hubble palette)"
+        let palette = f.palette == "SHO" ? "SHO narrowband (Hubble palette)"
+            : f.palette == "HOO" ? "HOO bicolour"
+            : f.palette == "RGB" ? "broadband colour (RGB)" : "\(f.palette) narrowband"
         let which: String = {
             switch images {
             case .stars: return ""
@@ -449,11 +456,14 @@ enum SocialCaption {
         if s.includeCoordinates, let ra = f.ra, let dec = f.dec {
             lines.append((e ? "📍 " : "") + "RA \(hms(ra / 15)) · Dec \(dms(dec))")
         }
-        if s.mention { lines.append((e ? "🛠 " : "") + "Processed with Nebulist") }
+        if s.mention { lines.append((e ? "🛠 " : "") + "Processed with Nebulist, free for Mac: " + SocialCaption.downloadURL) }
         return lines.joined(separator: "\n")
     }
 
     /// The caption shortened for a channel's limit: detail lines go first, the title last.
+    /// Where people can download Nebulist (always the newest release).
+    static let downloadURL = "https://github.com/Telnoi/nebulist/releases/latest"
+
     static func fit(_ caption: String, limit: Int?) -> String {
         guard let limit, caption.count > limit else { return caption }
         var lines = caption.components(separatedBy: "\n")
@@ -475,7 +485,7 @@ enum SocialCaption {
     static func title(_ f: ImageFacts) -> String {
         var t = f.object.isEmpty ? "Deep-sky object" : f.object
         if let c = f.commonName, c != f.object { t += " – the \(c)" }
-        t += f.hoOnly ? " in HOO" : " in SHO"
+        t += " in \(f.palette)"
         var extra: [String] = []
         if f.seconds > 0 { extra.append(ImageFacts.duration(f.seconds)) }
         if !f.telescope.isEmpty { extra.append(f.telescope) }
@@ -508,12 +518,12 @@ enum SocialImages: String, CaseIterable, Identifiable {
 final class SocialModel: ObservableObject {
     static let shared = SocialModel()
     @Published var images: SocialImages = .stars
-    /// Post the signed versions from the Signature builder (step 12). Only counts once step 12 is completed
+    /// Post the signed versions from the Signature builder (step 13). Only counts once step 13 is completed
     /// (a signed version saved); see `signed`.
     @Published var withSignature = true
-    /// Posting with signature: chosen, and step 12 completed.
+    /// Posting with signature: chosen, and step 13 completed.
     var signed: Bool { withSignature && SignatureModel.shared.saved }
-    /// The toggle was set by you or by step 12's Next step (else it follows whether a signature exists).
+    /// The toggle was set by you or by step 13's Next step (else it follows whether a signature exists).
     var signatureChosen = false
     /// The signed versions are being made for posting.
     @Published var signing = false
@@ -581,7 +591,7 @@ final class SocialModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
         let base = (ImageFacts.read(pipe: pipe, proc: proc).object.replacingOccurrences(of: " ", with: "_"))
-        let stem = (base.isEmpty ? (name.isEmpty ? "SHO" : name) : base) + (pipe.hoOnly ? "_HOO" : "_SHO")
+        let stem = (base.isEmpty ? (name.isEmpty ? "SHO" : name) : base) + ("_" + pipe.palette.replacingOccurrences(of: "α", with: "a"))
         busy = "Preparing the images…"
         defer { busy = nil }
         // new names every time (no browser or site can hand on an older copy), the old ones removed
@@ -809,10 +819,10 @@ struct SocialView: View {
             Toggle("With signature", isOn: Binding(get: { model.signed },
                                                     set: { model.withSignature = $0; model.signatureChosen = true }))
                 .disabled(!sig.saved)
-                .info("On: the images are posted with your signature from the Signature builder (step 12). Available once step 12 is completed (a signed version saved, for example with its Next step); on by default then. If the signature changed since, or another image is chosen here, the signed version is made now and saved next to your final image. Off: the images are posted without signature.\n\nThe preview on the left always shows exactly what will be posted.")
+                .info("On: the images are posted with your signature from the Signature builder (step 13). Available once step 13 is completed (a signed version saved, for example with its Next step); on by default then. If the signature changed since, or another image is chosen here, the signed version is made now and saved next to your final image. Off: the images are posted without signature.\n\nThe preview on the left always shows exactly what will be posted.")
             if !sig.saved {
                 HStack {
-                    Text("The Signature builder (step 12) is not completed yet.").font(.caption).foregroundStyle(.secondary)
+                    Text("The Signature builder (step 13) is not completed yet.").font(.caption).foregroundStyle(.secondary)
                     Button("Open the Signature builder") {
                         pipe.selectedStage = .signature
                     }

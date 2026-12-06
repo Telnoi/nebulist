@@ -26,6 +26,7 @@ to Riccardo Paterniti.
 | Vector Color Grading | VeraLux **Vectra** (Vector Color Grading & Chromatic Surgery Engine) | `Sources/ProcessingOps.swift`, `Sources/Processing.swift` |
 | Local Contrast & Texture | VeraLux **Revela** (Photometric Local Contrast & Texture Engine) | `Sources/ProcessingOps.swift`, `Sources/Processing.swift` |
 | Star composer: star stretch (Log D, hardness, color grip, shadow convergence), reduction, optical healing, blending | VeraLux **StarComposer** (High-Fidelity Star Reconstruction Engine) | `Sources/StarComposer.swift` |
+| Stretch of broadband colour images: HyperMetric stretch (Ready-to-use and Scientific modes, sensor profiles, Log D, Protect b, star core recovery, colour strategy, linear expansion, adaptive anchor) | VeraLux **HyperMetric Stretch** | `Sources/ImageOps.swift`, `Sources/Pipeline.swift` |
 
 - Original: VeraLux scripts for Siril, © 2025 Riccardo Paterniti
 - Licence: **GNU GPL-3.0-or-later**
@@ -35,6 +36,23 @@ to Riccardo Paterniti.
 
 Because these parts are derived from GPL-3.0-or-later code, Nebulist as a whole is
 distributed under the same licence.
+
+### Generalised Hyperbolic Stretch (GHS) — Mike Cranfield and Dave Payne
+
+The highlight protection and Highlight ceiling of the stretch (step 8), and the Scientific
+mode of the HyperMetric stretch (stretch factor D = 10^Log D, highlight protection Protect b),
+use the generalised hyperbolic stretch equations. Written from the published equations; no
+code of the GHS script or process is included.
+
+- Website and documentation: <https://ghsastro.co.uk>
+
+### Siril — Free-Astro team
+
+- **Autostretch** — Display: Auto for linear images follows Siril's autostretch (shadows
+  2.8 σ below the median, background at 0.25).
+- **Background extraction** and **spectrophotometric colour calibration** — Nebulist's
+  built-in versions follow the same general methods. Written from scratch.
+- Siril: <https://siril.org> — source: <https://gitlab.com/free-astro/siril> (GPL-3.0-or-later)
 
 ### NarrowbandNormalization — Bill Blanshan and Mike Cranfield
 
@@ -66,6 +84,14 @@ method's description; no code of the script is included.
   colour relative to a white reference, with luminance preserved). Written from scratch.
 - **LRGBCombination** — the luminance/chrominance combination in CIE L\*a\*b\* follows the
   approach of this PixInsight process. Written from scratch.
+- **SpectrophotometricColorCalibration (SPCC)** — the Colour calibration step (step 5) for
+  broadband colour stacks, and the narrowband star colours, follow the idea of this process:
+  star fluxes measured in the image compared with fluxes computed from Gaia DR3 BP/RP spectra
+  through the filter bandpasses. Written from scratch.
+- **DynamicBackgroundExtraction / AutomaticBackgroundExtractor** — the built-in background
+  extraction (step 4) follows the sample-based approach of these processes. Written from scratch.
+- **SCNR** — Green Cast Removal (Processing, Colour calibration and Match Reference) uses the
+  average-neutral method of this process. Written from scratch.
 - **ScreenTransferFunction** — the stretch uses the standard midtones transfer function
   (MTF) used by PixInsight's STF and HistogramTransformation.
 - **XPSD Gaia database files** — Nebulist reads PixInsight's Gaia DR3 and DR3/SP database
@@ -129,9 +155,11 @@ programs; none of their code is included in or linked into Nebulist.
 
 | Program | Used for | Licence | Source |
 |---|---|---|---|
-| **GraXpert** | Background extraction (step 3) | GPL-3.0 | <https://graxpert.com>, <https://github.com/Steffenhir/GraXpert> |
+| **GraXpert** | AI background extraction (step 3), deconvolution (step 4), denoising (step 5) | GPL-3.0 | <https://graxpert.com>, <https://github.com/Steffenhir/GraXpert> |
 | **BlurXTerminator, NoiseXTerminator, StarXTerminator** (rc-astro command-line program) by Russell Croman, RC-Astro | Deconvolution, noise reduction, star removal | Commercial, own licence required | <https://www.rc-astro.com> |
-| **SyQon Starless** (SyQon's star-removal model, also offered for Siril) | Star removal (alternative) | See SyQon's terms | <https://syqon.eu>, Siril script announcement: <https://siril.org/2026/01/a-brand-new-star-removal-script-comes-to-siril-zenith/> |
+| **SyQon Studio** (syqon-cli: DeepGradient, Parallax, Prism, Axiom) by SyQon | Background extraction, deconvolution, noise reduction, star removal | SyQon's terms; some models free, others licensed | <https://syqon.eu>, CLI reference: <https://syqon.eu/develop> |
+| **SyQon Starless** (older stand-alone app) by SyQon | Star removal (alternative) | See SyQon's terms | <https://syqon.eu> |
+| **StarNet2** (and the older StarNet++ v2) by Mikita Misiura | Star removal (alternative) | Free; © Mikita Misiura, own terms | <https://starnetastro.com> |
 | **Siril** | Only as an install location of SyQon Starless | GPL-3.0-or-later | <https://siril.org> |
 
 ### Optional local AI model (Signature builder)

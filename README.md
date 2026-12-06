@@ -10,7 +10,7 @@ Signature builder → Social Media</em></p>
 
 ## Download
 
-**[⬇️ Download Nebulist 1.0.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.0.0/Nebulist-1.0.0-macOS-universal.tar.xz)**
+**[⬇️ Download Nebulist 1.1.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.1.0/Nebulist-1.1.0-macOS-universal.tar.xz)**
 (3.6 MB, universal: Apple Silicon and Intel, macOS 13 Ventura or later)
 
 All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
@@ -44,7 +44,11 @@ All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/
   - [GraXpert](https://graxpert.com) (free) — background extraction
   - [RC-Astro](https://www.rc-astro.com) BlurXTerminator, NoiseXTerminator, StarXTerminator
     (commercial) — deconvolution, noise reduction, star removal
-  - or [SyQon Starless](https://syqon.eu) — star removal (alternative)
+  - [SyQon Studio](https://syqon.eu) (free app; some models licensed) — DeepGradient, Parallax,
+    Prism and Axiom for background, deconvolution, noise and star removal
+  - [StarNet2](https://starnetastro.com) (free) — star removal
+
+  Each step lets you choose which of these to use; you need only one per step.
 
 Set their locations in **Nebulist → Settings → External tools**.
 

@@ -73,8 +73,8 @@ final class AutomationModel: ObservableObject {
         let r = Recipe(processing: proc.steps.map(\.op), starComposer: comp.params)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType.json]
-        let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
-        panel.nameFieldStringValue = "\(base.isEmpty ? "SHO" : base) recipe.json"
+        let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
+        panel.nameFieldStringValue = "\(base) recipe.json"
         panel.message = "Save the Processing actions and Star composer settings as a recipe"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
@@ -147,20 +147,22 @@ final class AutomationModel: ObservableObject {
             }
             if var p = recipe?.starComposer {
                 if comp.calibration == nil { p.whiteRef = .fieldAverage }
+                // broadband stars keep their true colours, whatever the recipe was made with
+                if pipe.colourWorkflow { p.colorMode = .keep }
                 comp.params = p
             }
             if comp.params.colorMode == .catalog { await comp.buildCatalogMap(pipe: pipe) }
             if stopped() { return }
             let folder = pipe.outputFolder ?? pipe.inputFolder ?? FileManager.default.temporaryDirectory
-            let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
-            let url = folder.appendingPathComponent("\(base.isEmpty ? "SHO" : base)_final_stars.fits")
+            let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
+            let url = folder.appendingPathComponent("\(base)_final_stars.fits")
             await comp.save(starless: starless, to: url, tiff: false, layerOnly: false, pipe: pipe)
             if stopped() { return }
             status = "Done. Final image: \(url.lastPathComponent)."
         } else if end >= .processing, proc.hasImage {
             let folder = pipe.outputFolder ?? pipe.inputFolder ?? FileManager.default.temporaryDirectory
-            let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
-            let url = folder.appendingPathComponent("\(base.isEmpty ? "SHO" : base)_processed.fits")
+            let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
+            let url = folder.appendingPathComponent("\(base)_processed.fits")
             await proc.save(to: url, tiff: false)
             if stopped() { return }
             status = "Done. Processed image: \(url.lastPathComponent)."
@@ -182,7 +184,7 @@ struct AutomationSection: View {
     var body: some View {
         Section("Automatic processing") {
             IPicker("Run through", selection: $auto.lastStage) {
-                ForEach(Stage.allCases.filter { $0 != .input && $0 != .signature && $0 != .social }) { s in
+                ForEach(Stage.allCases.filter { $0 != .input && $0 != .signature && $0 != .social && (!pipe.notApplicable($0) || $0 == auto.lastStage) }) { s in
                     Text("\(s.rawValue + 1). \(s.title)").tag(s)
                 }
             }

@@ -5,6 +5,23 @@
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
+### What's new in 1.1.0
+
+- **Any mix of stacks:** Draco dual-band files, separate S/H/O mono stacks, three-plane files,
+  broadband RGB and HaRGB; FITS and TIFF; drag several files in at once.
+- **14 steps:** Generate S, H, O right after Crop (still linear) and a new **Colour calibration**
+  step (Gaia SPCC, green cast removal, Hα into RGB). Steps that do not apply are greyed out and skipped.
+- **Built-in background extraction** with automatic, editable samples; GraXpert 4 and SyQon
+  DeepGradient as alternatives. More tools for deconvolution, noise and star removal (SyQon Studio, StarNet2).
+- **Stretch:** per-line settings, GHS-based highlight protection, and the **HyperMetric stretch**
+  (after VeraLux) for broadband colour images.
+- **Processing:** new Green Cast Removal tool, Large scale contrast, selections, reorderable tools.
+- **Match Reference:** broadband support and a much closer match in colour and contrast, with a
+  detailed log of what it tried.
+- Many interface fixes; projects from 1.0 open and are migrated automatically.
+
+The full list is in the app under **Settings → Version changelist**.
+
 ### Install
 
 1. Download **Nebulist-{VERSION}-macOS-universal.tar.xz** (link above, or under *Assets* below).

@@ -12,7 +12,7 @@ import AppKit
 
 /// The pages of the Settings window.
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case tools, storage, catalogue, ai, social, glossary, about
+    case tools, storage, catalogue, ai, social, glossary, changes, about
     var id: String { rawValue }
 
     var title: String {
@@ -23,6 +23,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .ai: return "Signature AI"
         case .social: return "Social media"
         case .glossary: return "Glossary"
+        case .changes: return "Version changelist"
         case .about: return "About & credits"
         }
     }
@@ -35,6 +36,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .ai: return "signature"
         case .social: return "square.and.arrow.up"
         case .glossary: return "book"
+        case .changes: return "clock.arrow.circlepath"
         case .about: return "info.circle"
         }
     }
@@ -43,15 +45,17 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var intro: String {
         switch self {
         case .tools:
-            return "Some workflow steps use separate programs made by others: GraXpert removes gradients, RC-Astro's tools sharpen (deconvolution), reduce noise and remove stars, and SyQon Starless is an alternative for star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found."
+            return "Some workflow steps use separate programs made by others: GraXpert, RC-Astro's tools, SyQon Studio and StarNet2. Each step lets you choose which one to use for background extraction, deconvolution, noise reduction and star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found."
         case .storage:
             return "Every workflow step saves its result as a work file. That is what lets you go back a step, compare before and after, and continue later without waiting again. They take a few GB per image; delete them when you are done."
         case .catalogue:
             return "To give stars their true colours, Star composer recognises which part of the sky your image shows (plate solving) and looks up each star in the Gaia catalogue. By default this uses the online Gaia service. If you have PixInsight's offline Gaia files, add their folder here to work without internet."
         case .ai:
-            return "An optional small AI model that runs on this Mac and turns a description such as “elegant gold handwriting” into signature designs in step 12. Without it, the Signature builder still works with its built-in designs."
+            return "An optional small AI model that runs on this Mac and turns a description such as “elegant gold handwriting” into signature designs in step 13. Without it, the Signature builder still works with its built-in designs."
         case .social:
-            return "Choose where you share your results. Step 13 writes the caption from your image's data, prepares the images and opens each channel's page. Nothing is ever posted automatically: you check and press Post yourself."
+            return "Choose where you share your results. Step 14 (Social Media) writes the caption from your image's data, prepares the images and opens each channel's page. Nothing is ever posted automatically: you check and press Post yourself."
+        case .changes:
+            return "What is new in each version of Nebulist, newest first. You are using version \(Credits.shortVersion)."
         case .about:
             return "Version, licence, and the people and projects Nebulist is based on, with links to their original sources."
         case .glossary:
@@ -135,6 +139,8 @@ struct SettingsView: View {
             Form { SocialSettingsSection() }.formStyle(.grouped)
         case .glossary:
             GlossaryView()
+        case .changes:
+            ChangelogView()
         case .about:
             AboutView()
         }
@@ -142,28 +148,42 @@ struct SettingsView: View {
 
     @ViewBuilder private var toolsSection: some View {
         Section {
-            ToolPathRow(label: "GraXpert", detail: "Background extraction (step 3)",
+            ToolPathRow(label: "GraXpert", detail: "Background (3), deconvolution (4), noise (5)",
                         path: $pipe.settings.tools.graxpert,
                         defaultPath: ToolPaths().graxpert)
         } footer: {
-            footnote("Removes light pollution and other gradients. Free, from graxpert.com.")
+            footnote("Free, from graxpert.com. Install it, open it once so macOS allows it, and let it download its AI models (background extraction, denoising, deconvolution). Nebulist uses its command line. Two background methods need no sample points: the AI model, and the Siril-style sample-free model, which needs GraXpert 4.0 “Charon” or newer.")
         }
         Section {
-            ToolPathRow(label: "rc-astro", detail: "BlurXTerminator, NoiseXTerminator, StarXTerminator",
+            ToolPathRow(label: "rc-astro", detail: "BlurXTerminator (4), NoiseXTerminator (5), StarXTerminator (7)",
                         path: $pipe.settings.tools.rcAstro,
                         defaultPath: ToolPaths().rcAstro)
         } footer: {
-            footnote("Deconvolution (step 4, sharper and rounder stars), noise reduction (step 5 and Processing) and star removal (step 7). Paid tools with their own licence, from rc-astro.com.")
+            footnote("Paid tools from rc-astro.com with their own licence. Install RC-Astro's command-line tools and activate your licence; Nebulist then reads each tool's settings from rc-astro and shows them in its step.")
         }
         Section {
-            ToolPathRow(label: "SyQon Starless", detail: "Star removal (step 7, alternative)",
+            ToolPathRow(label: "SyQon Studio", detail: "DeepGradient (3), Parallax (4), Prism (5), Axiom (7)",
+                        path: $pipe.settings.tools.syqonStudio,
+                        defaultPath: ToolPaths().syqonStudio)
+        } footer: {
+            footnote("Free app from syqon.eu that contains the command line (syqon-cli) for all SyQon models. Install it in Applications, open it once and sign in with your SyQon account: the command line uses that sign-in. Axiom Mini, Parallax Nano and DeepGradient are free; Axiom V4, Parallax and the Deep Prism models need a licence in your SyQon account.")
+        }
+        Section {
+            ToolPathRow(label: "StarNet2", detail: "Star removal (7)",
+                        path: $pipe.settings.tools.starnet,
+                        defaultPath: ToolPaths().starnet)
+        } footer: {
+            footnote("Free command-line tool by Mikita Misiura, from starnetastro.com (choose the Apple Silicon or Intel package). The installer puts starnet2 in /usr/local/bin. The older StarNet++ v2 command-line tool (starnet++) works too: after unzipping it, open it once from Finder (right-click → Open) so macOS allows it.")
+        }
+        Section {
+            ToolPathRow(label: "SyQon Starless", detail: "Star removal (7, older app)",
                         path: $pipe.settings.tools.syqon,
                         defaultPath: ToolPaths().syqon)
         } footer: {
-            footnote("Only needed if you choose SyQon Starless as the star removal method.")
+            footnote("Only needed for the older stand-alone SyQon Starless app. SyQon Studio's Axiom replaces it.")
         }
         Section {
-            Text("Paste or edit a path, or use Choose… to pick the program (choosing an .app finds the program inside it). Default puts back the usual install location.")
+            Text("Paste or edit a path, or use Choose… to pick the program (choosing an .app finds the program inside it). Default puts back the usual install location. Each step shows whether its program is found, with a link back here.")
                 .font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -311,7 +331,11 @@ struct ToolPathRow: View {
         panel.message = "Choose \(label)"
         if !path.isEmpty { panel.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
         if panel.runModal() == .OK, let url = panel.url {
-            if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL {
+            if url.pathExtension == "app",
+               case let cli = url.appendingPathComponent("Contents/MacOS/syqon-cli"),
+               FileManager.default.isExecutableFile(atPath: cli.path) {
+                path = cli.path   // SyQon Studio: its command line, not the app window
+            } else if url.pathExtension == "app", let exe = Bundle(url: url)?.executableURL {
                 path = exe.path
             } else {
                 path = url.path

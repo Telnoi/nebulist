@@ -14,21 +14,28 @@ import UniformTypeIdentifiers
 /// A saved project: a folder holding `project.json` and every image the workflow produced.
 ///
 ///     <Project>/project.json
-///     <Project>/Input/         the original Draco stack
+///     <Project>/Input/         the stacks that were loaded
 ///     <Project>/Workflow/      results of steps 1–9 (and the S, H, O lines)
 ///     <Project>/Processing/    the image Processing started from and every applied action's result
 ///     <Project>/Stars/         the last final image from the Star composer
 struct ProjectFile: Codable {
-    var version = 1
+    /// 2: stacks as a list of sources, lines separated right after Crop.
+    /// 3: Colour calibration became its own step (5), after Background extraction; later steps moved up one.
+    var version = 3
     var savedAt = Date()
     var app = "Nebulist"
     /// The Draco stack, copied into the project (relative path).
     var inputFile: String?
     /// Where the Draco stack originally was (absolute path), used if the copy is missing.
     var input: String?
+    /// Version 1 only (one Draco file with an SO and an HO image).
     var hoOnly = false
     var soLayer: Int?
     var hoLayer: Int?
+    /// The stacks (version 2), with where each file was copied in the project (relative paths).
+    var sources: [InputSource]?
+    var sourceFiles: [String]?
+    var inputStretched: Bool?
     var settings: PipelineSettings
     /// Step results: pipeline key ("stage|item") → path relative to the project folder.
     var outputs: [String: String] = [:]
@@ -89,10 +96,9 @@ final class ProjectManager: ObservableObject {
 
             let st = pipe.projectState()
             var file = ProjectFile(settings: st.settings)
-            file.input = st.input?.path
-            file.hoOnly = st.hoOnly
-            file.soLayer = st.soLayer
-            file.hoLayer = st.hoLayer
+            file.input = st.sources.first?.url.path
+            file.sources = st.sources
+            file.inputStretched = st.inputStretched
             file.done = st.done.map(\.rawValue)
             file.skipped = st.skipped.map(\.rawValue)
             file.selectedStage = st.selectedStage.rawValue
@@ -114,11 +120,18 @@ final class ProjectManager: ObservableObject {
                 return rel
             }
 
-            if let input = st.input, fm.fileExists(atPath: input.path) {
-                let inputDir = folder.appendingPathComponent("Input", isDirectory: true)
-                try fm.createDirectory(at: inputDir, withIntermediateDirectories: true)
-                file.inputFile = try await store(input, in: inputDir, sub: "Input")
+            let inputDir = folder.appendingPathComponent("Input", isDirectory: true)
+            var rels: [String] = []
+            for src in st.sources {
+                if fm.fileExists(atPath: src.url.path) {
+                    try fm.createDirectory(at: inputDir, withIntermediateDirectories: true)
+                    rels.append(try await store(src.url, in: inputDir, sub: "Input"))
+                } else {
+                    rels.append("")
+                }
             }
+            file.sourceFiles = rels
+            file.inputFile = rels.first(where: { !$0.isEmpty })
             for (key, url) in st.outputs where fm.fileExists(atPath: url.path) {
                 file.outputs[key] = try await store(url, in: workflow, sub: "Workflow")
             }
@@ -192,18 +205,60 @@ final class ProjectManager: ObservableObject {
             comp.reset()
             var outputs: [String: URL] = [:]
             for (k, rel) in file.outputs { outputs[k] = url(rel) }
-            // the copy inside the project first, else where the stack originally was
-            var input = file.inputFile.map(url)
-            if input.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true {
-                input = file.input.map { URL(fileURLWithPath: $0) }
+            var done = file.done, skipped = file.skipped, selected = file.selectedStage
+            if file.version == 2 {
+                // saved before Colour calibration was a step of its own: steps after Background extraction
+                // move up one, and the new step passes the background-extracted images on
+                let bg = Stage.background.rawValue
+                func shift(_ n: Int) -> Int { n > bg ? n + 1 : n }
+                var moved: [String: URL] = [:]
+                for (k, u) in outputs {
+                    let parts = k.split(separator: "|", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let n = Int(parts[0]) else { moved[k] = u; continue }
+                    moved["\(shift(n))|\(parts[1])"] = u
+                    if n == bg { moved["\(bg + 1)|\(parts[1])"] = u }
+                }
+                outputs = moved
+                let bgDone = done.contains(bg) || skipped.contains(bg)
+                done = done.map(shift)
+                skipped = skipped.map(shift) + (bgDone ? [bg + 1] : [])
+                selected = shift(selected)
             }
-            pipe.restoreProject(.init(input: input,
-                                      hoOnly: file.hoOnly, soLayer: file.soLayer, hoLayer: file.hoLayer,
-                                      settings: file.settings, outputs: outputs,
-                                      done: file.done.compactMap(Stage.init(rawValue:)),
-                                      skipped: file.skipped.compactMap(Stage.init(rawValue:)),
+            let fm = FileManager.default
+            var sources: [InputSource] = []
+            var legacy = false
+            if file.version >= 2, var list = file.sources {
+                // the copy inside the project first, else where the stack originally was
+                for i in list.indices {
+                    if let rels = file.sourceFiles, i < rels.count, !rels[i].isEmpty, fm.fileExists(atPath: url(rels[i]).path) {
+                        list[i].url = url(rels[i])
+                    }
+                }
+                sources = list
+            } else {
+                // version 1: one Draco file with SO and HO; its step results belong to the old order of steps
+                legacy = true
+                var input = file.inputFile.map(url)
+                if input.map({ !fm.fileExists(atPath: $0.path) }) ?? true { input = file.input.map { URL(fileURLWithPath: $0) } }
+                if let input, var found = try? SourceScanner.scan(input) {
+                    for i in found.indices {
+                        if found[i].hdu == file.hoLayer { found[i].kind = .ho }
+                        else if found[i].hdu == file.soLayer && !file.hoOnly { found[i].kind = .so }
+                        else if found.count > 1 { found[i].kind = .ignore }
+                        found[i].guessed = false
+                    }
+                    sources = found
+                }
+            }
+            pipe.restoreProject(.init(sources: sources, inputStretched: file.inputStretched ?? false,
+                                      settings: file.settings, outputs: legacy ? [:] : outputs,
+                                      done: legacy ? [] : done.compactMap(Stage.init(rawValue:)),
+                                      skipped: legacy ? [] : skipped.compactMap(Stage.init(rawValue:)),
                                       finalFile: file.finalFile.map(url),
-                                      selectedStage: Stage(rawValue: file.selectedStage) ?? .input))
+                                      selectedStage: legacy ? .input : (Stage(rawValue: selected) ?? .input)))
+            if legacy {
+                pipe.addLog("This project was saved by an older version, whose steps ran in a different order: its stacks and settings are loaded, the workflow has to run again. Processing and the Star composer are kept.")
+            }
             if let p = file.processing {
                 await proc.restoreProject(base: url(p.base), lines: p.lines?.map(url),
                                           steps: p.steps.map { ($0.op, url($0.file)) }, folder: folder)

@@ -70,6 +70,9 @@ final class Processor: ObservableObject {
     /// Changes only when a different image is loaded (the "original").
     private(set) var baseRevision = 0
     @Published private(set) var usesLineFiles = false
+    /// A broadband colour image (RGB, HaRGB): its channels are red, green and blue light, not lines, so
+    /// NarrowbandNormalization (which treats them as S, H, O) does not apply.
+    @Published private(set) var colourImage = false
     @Published private(set) var scopeRadius: Float = 20
 
     /// Last settings used in each dialog.
@@ -77,6 +80,7 @@ final class Processor: ObservableObject {
     var curves = CurvesParams()
     var vectra = VectraParams()
     var lct = LCTParams()
+    var scnr = SCNRParams()
 
     private(set) var full: AstroImage?
     private var baseURL: URL?
@@ -122,7 +126,8 @@ final class Processor: ObservableObject {
     var imageSize: CGSize? { full.map { CGSize(width: $0.width, height: $0.height) } }
 
     var lineSourceText: String {
-        usesLineFiles
+        if colourImage { return "Not for broadband colour: its channels are red, green and blue light, not S, H and O lines." }
+        return usesLineFiles
             ? "Uses the S, H and O images from “Generate S, H, O”."
             : "Uses the channels of the loaded image (R = S, G = H, B = O)."
     }
@@ -156,8 +161,17 @@ final class Processor: ObservableObject {
     /// Loads the result of the LRGB combination step.
     func loadCombined(from pipe: Pipeline) async {
         guard let url = pipe.output(.combine, "SHO") ?? pipe.finalFile else { return }
-        // HO only: there is no S line, so H stands in for it (palettes such as HOO do not use S).
-        let lines = (pipe.hoOnly ? ["H", "H", "O"] : ["S", "H", "O"]).compactMap { pipe.output(.extract, $0) }
+        colourImage = pipe.colourWorkflow
+        if colourImage {
+            await open(url, workDir: pipe.workDir, lines: nil)
+            return
+        }
+        // The starless, stretched lines. A missing line is stood in for by another (no S: H, as palettes
+        // such as HOO do not use S; mono: the one line for all three).
+        func line(_ l: String) -> URL? { pipe.output(.starRemoval, l) }
+        let lines = [line("S") ?? line("H") ?? line("O"),
+                     line("H") ?? line("S") ?? line("O"),
+                     line("O") ?? line("H") ?? line("S")].compactMap { $0 }
         await open(url, workDir: pipe.workDir, lines: lines.count == 3 ? lines : Self.findLines(in: pipe.workDir))
     }
 
@@ -165,13 +179,20 @@ final class Processor: ObservableObject {
     func openFile(_ url: URL, pipe: Pipeline) async {
         let local = url.deletingLastPathComponent().appendingPathComponent("DracoSHO work", isDirectory: true)
         let work = FileManager.default.fileExists(atPath: local.path) ? local : pipe.workDir
+        colourImage = false
         await open(url, workDir: work, lines: Self.findLines(in: work))
     }
 
     static func findLines(in work: URL?) -> [URL]? {
         guard let work else { return nil }
-        let urls = ["07_S.fits", "07_H.fits", "07_O.fits"].map { work.appendingPathComponent($0) }
-        return urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } ? urls : nil
+        // starless lines, else the stretched lines (stars kept), else the names of older versions
+        for names in [["07_starless_S.fits", "07_starless_H.fits", "07_starless_O.fits"],
+                      ["06_stretch_S.fits", "06_stretch_H.fits", "06_stretch_O.fits"],
+                      ["07_S.fits", "07_H.fits", "07_O.fits"]] {
+            let urls = names.map { work.appendingPathComponent($0) }
+            if urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) { return urls }
+        }
+        return nil
     }
 
     private func open(_ url: URL, workDir: URL?, lines: [URL]?) async {
@@ -244,6 +265,7 @@ final class Processor: ObservableObject {
 
     /// S, H and O at full resolution (read from disk only the first time).
     func linesFull() async -> NBNLines? {
+        if colourImage { return nil }
         if let f = fullLines { return f }
         guard let baseURL else { return nil }
         let urls = lineURLs
@@ -270,7 +292,7 @@ final class Processor: ObservableObject {
     }
 
     /// The image as loaded, full size (for the Original view while zoomed).
-    /// The image as it came from step 9 (before any Processing tool), at dialog-preview size.
+    /// The image as it came from step 10 (before any Processing tool), at dialog-preview size.
     /// Not cached here: the dialog that asks keeps it for as long as it is open.
     func originalDialogImage() async -> AstroImage? {
         guard let img = await originalFullImage() else { return nil }
@@ -305,6 +327,8 @@ final class Processor: ObservableObject {
             r = VectraOp.apply(cur, p)
         case .lct(let p):
             r = LocalContrastOp.apply(cur, p)
+        case .scnr(let p):
+            r = SCNROp.apply(cur, p)
         case .nxt(let args, let toolPath):
             r = try await NoiseReduction.run(cur, args: args, toolPath: toolPath)
         }
@@ -338,6 +362,7 @@ final class Processor: ObservableObject {
         curves = CurvesParams()
         vectra = VectraParams()
         lct = LCTParams()
+        scnr = SCNRParams()
     }
 
     private func remember(_ op: ToolOp) {
@@ -346,6 +371,7 @@ final class Processor: ObservableObject {
         case .curves(let p): curves = p
         case .vectra(let p): vectra = p
         case .lct(let p): lct = p
+        case .scnr(let p): scnr = p
         case .nxt: break
         }
     }
@@ -678,7 +704,7 @@ struct ReadyKey<P: Equatable>: Equatable {
 // MARK: - Processing step
 
 enum ProcDialog: String, Identifiable {
-    case nbn, curves, vectra, lct, nxt
+    case nbn, curves, vectra, lct, scnr, nxt
     var id: String { rawValue }
 
     var title: String {
@@ -687,6 +713,7 @@ enum ProcDialog: String, Identifiable {
         case .curves: return "Curves"
         case .vectra: return "Vector Color Grading"
         case .lct: return "Local Contrast & Texture"
+        case .scnr: return "Green Cast Removal"
         case .nxt: return "Noise Reduction"
         }
     }
@@ -700,6 +727,8 @@ enum ToolOp: Codable {
     case curves(CurvesParams)
     case vectra(VectraParams)
     case lct(LCTParams)
+    /// Green cast removal (SCNR).
+    case scnr(SCNRParams)
     /// NoiseXTerminator with its command-line options and the rc-astro path.
     case nxt([String], String)
 
@@ -709,6 +738,7 @@ enum ToolOp: Codable {
         case .curves: return .curves
         case .vectra: return .vectra
         case .lct: return .lct
+        case .scnr: return .scnr
         case .nxt: return .nxt
         }
     }
@@ -723,6 +753,7 @@ enum ToolOp: Codable {
             var text = changed.isEmpty ? "no curve change" : changed.joined(separator: ", ")
             if p.rangeEnabled { text += String(format: " (range %.2f–%.2f)", p.rangeMin, p.rangeMax) }
             if p.colourRange.enabled { text += " (" + p.colourRange.label + ")" }
+            if !p.selection.isEmpty { text += " (" + p.selection.label + ")" }
             return text
         case .vectra(let p):
             var parts: [String] = []
@@ -732,10 +763,15 @@ enum ToolOp: Codable {
             var text = parts.isEmpty ? "no change" : parts.joined(separator: ", ")
             if p.rangeEnabled { text += String(format: " (range %.2f–%.2f)", p.rangeMin, p.rangeMax) }
             if p.colourRange.enabled { text += " (" + p.colourRange.label + ")" }
+            if !p.selection.isEmpty { text += " (" + p.selection.label + ")" }
             return text
         case .lct(let p):
             return String(format: "texture %.2f, structure %.2f, shadow authority %.0f%@",
                           p.texture, p.structure, p.shadowAuthority, p.isolateStars ? "" : ", stars not isolated")
+                + (p.largeScale > 0 ? String(format: ", large scale %.2f", p.largeScale) : "")
+                + (p.selection.isEmpty ? "" : " (" + p.selection.label + ")")
+        case .scnr(let p):
+            return p.summary
         case .nxt(let args, _):
             return args.isEmpty ? "NoiseXTerminator, default settings" : "NoiseXTerminator " + args.joined(separator: " ")
         }
@@ -777,6 +813,14 @@ struct ProcessingCanvas: View {
     @State private var pinchScale: CGFloat = 1
     @State private var areaSize = CGSize(width: 800, height: 600)
     @State private var image: CGImage?
+    /// `image` is the full-resolution render (for the zoomable view), not the fitted preview.
+    @State private var imageIsFull = false
+    /// Where the pointer is over the fitted image (0…1); pinching out of Fit grows around it.
+    @State private var hoverPoint: UnitPoint?
+    @State private var zoomAnchor: UnitPoint = .center
+    /// After pinching out of Fit: on-screen size relative to the fitted size, kept until the full-resolution
+    /// image is there, so the change from the preview to the zoomable view is one smooth movement.
+    @State private var fromFitScale: CGFloat?
     @State private var scope: CGImage?
     @State private var loading = false
 
@@ -793,7 +837,8 @@ struct ProcessingCanvas: View {
             ZStack {
                 Color(nsColor: .underPageBackgroundColor)
                 if let image {
-                    if zoomFit {
+                    // until the full-resolution render is ready, the fitted preview stays, shown at the new zoom
+                    if zoomFit || !imageIsFull {
                         fitView(image)
                     } else {
                         ZoomableImage(image: image, magnification: $magnification, center: $center)
@@ -857,15 +902,17 @@ struct ProcessingCanvas: View {
             IPicker("Display", selection: $display) {
                 ForEach(DisplayStretch.allCases) { Text($0.rawValue).tag($0) }
             }
-            .frame(width: 210)
+            .frame(minWidth: 150, maxWidth: 210)
             Toggle(isOn: $showScope) {
                 Label("Vector scope", systemImage: "scope")
             }
             .toggleStyle(.button)
+            .fixedSize()
+            .layoutPriority(1)
             .info("Shows the colours of the image as a cloud on a colour wheel: the angle is the hue, the distance from the centre the saturation. Useful to see which colours dominate and how a tool moves them.")
             Spacer(minLength: 0)
             HStack(spacing: 4) {
-                Button("Fit") { zoomFit = true }
+                Button("Fit") { fromFitScale = nil; zoomFit = true }
                     .buttonStyle(.bordered)
                     .tint(zoomFit ? .accentColor : nil)
                 Button { setZoom(currentZoom / 2) } label: { Image(systemName: "minus.magnifyingglass") }
@@ -875,6 +922,8 @@ struct ProcessingCanvas: View {
                 Button { setZoom(currentZoom * 2) } label: { Image(systemName: "plus.magnifyingglass") }
                 Button("1:1") { setZoom(1) }
             }
+            .fixedSize()
+            .layoutPriority(1)
             .disabled(!proc.hasImage)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -883,8 +932,39 @@ struct ProcessingCanvas: View {
     private var currentZoom: CGFloat { zoomFit ? (fitMagnification() ?? 0.25) : magnification }
 
     private func setZoom(_ z: CGFloat) {
+        fromFitScale = nil
+        if zoomFit {
+            // leaving Fit with the buttons: zoom into the middle of the image
+            zoomAnchor = .center
+            center = CGPoint(x: 0.5, y: 0.5)
+        }
         magnification = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, z))
         zoomFit = false
+    }
+
+    /// Leaving Fit by pinching: the zoomable view opens at the same on-screen size, with the image point
+    /// under the pointer staying under the pointer.
+    private func zoomFromFit(by value: CGFloat, fitted: CGRect, panel: CGSize) {
+        guard let fit = fitMagnification(), fitted.width > 0, fitted.height > 0 else {
+            setZoom((fitMagnification() ?? 0.25) * value); return
+        }
+        let m = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, fit * value))
+        let scale = m / fit
+        let a = zoomAnchor
+        let px = fitted.minX + a.x * fitted.width, py = fitted.minY + a.y * fitted.height
+        let cx = a.x - (px - panel.width / 2) / (fitted.width * scale)
+        let cy = a.y - (py - panel.height / 2) / (fitted.height * scale)
+        center = CGPoint(x: min(1, max(0, cx)), y: min(1, max(0, cy)))
+        fromFitScale = scale
+        magnification = m
+        zoomFit = false
+    }
+
+    private func fitRect(_ size: CGSize, in box: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0, box.width > 0, box.height > 0 else { return .zero }
+        let f = min(box.width / size.width, box.height / size.height)
+        let w = size.width * f, h = size.height * f
+        return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
 
     private func fitMagnification() -> CGFloat? {
@@ -894,19 +974,38 @@ struct ProcessingCanvas: View {
 
     private func fitView(_ img: CGImage) -> some View {
         GeometryReader { geo in
+            let fitted = fitRect(CGSize(width: img.width, height: img.height), in: geo.size)
+            // while pinching, and while the full-resolution render loads after it, the preview is shown
+            // at the new zoom around the pointer
+            let scale: CGFloat = {
+                if !zoomFit, let f = fromFitScale { return max(1, f) }
+                if !zoomFit, let fit = fitMagnification(), fit > 0 { return max(1, magnification / fit) }
+                return max(1, pinchScale)
+            }()
             Image(decorative: img, scale: 1)
                 .resizable()
                 .interpolation(.medium)
-                .aspectRatio(contentMode: .fit)
+                .frame(width: fitted.width, height: fitted.height)
+                .scaleEffect(scale, anchor: zoomAnchor)
+                .position(x: fitted.midX, y: fitted.midY)
                 .frame(width: geo.size.width, height: geo.size.height)
-                .scaleEffect(max(1, pinchScale))
+                .clipped()
                 .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let p) = phase, fitted.width > 0, fitted.height > 0 {
+                        hoverPoint = UnitPoint(x: min(1, max(0, (p.x - fitted.minX) / fitted.width)),
+                                               y: min(1, max(0, (p.y - fitted.minY) / fitted.height)))
+                    }
+                }
                 .gesture(
                     MagnificationGesture()
-                        .onChanged { pinchScale = $0 }
+                        .onChanged { v in
+                            if pinchScale == 1 { zoomAnchor = hoverPoint ?? .center }
+                            pinchScale = v
+                        }
                         .onEnded { value in
+                            if value > 1.02 { zoomFromFit(by: value, fitted: fitted, panel: geo.size) }
                             pinchScale = 1
-                            if value > 1.02 { setZoom((fitMagnification() ?? 0.25) * value) }
                         }
                 )
         }
@@ -949,8 +1048,12 @@ struct ProcessingCanvas: View {
         let original = showOriginal
         if renderCache[cacheKey(original: original)] == nil { loading = true }
         defer { loading = false }
+        let full = !zoomFit
         guard let img = await render(original: original) else { return }
+        if Task.isCancelled { return }
         image = img
+        imageIsFull = full
+        if full { fromFitScale = nil }
         // prepare the other one for the space bar
         loading = false
         if !Task.isCancelled { _ = await render(original: !original) }
@@ -967,6 +1070,48 @@ struct ProcessingTools: View {
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @Environment(\.openWindow) private var openWindow
+    /// The order of the tools in the list (kept between launches).
+    @AppStorage("processingToolOrder") private var toolOrderText = ""
+
+    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "nxt", "match"]
+
+    /// The saved order, with tools added in a newer version appended and unknown ones dropped.
+    private var toolOrder: Binding<[String]> {
+        Binding<[String]>(
+            get: { () -> [String] in
+                var list = toolOrderText.split(separator: ",").map(String.init).filter { Self.toolIDs.contains($0) }
+                for id in Self.toolIDs where !list.contains(id) { list.append(id) }
+                return list
+            },
+            set: { (v: [String]) in toolOrderText = v.joined(separator: ",") })
+    }
+
+    @ViewBuilder private func toolRow(_ id: String) -> some View {
+        switch id {
+        case "nbn":
+            ToolButton(title: "NarrowbandNormalization", detail: proc.colourImage ? "Not for broadband colour (no S, H, O lines)" : "Palette, channel balance and adjustments",
+                       icon: "slider.horizontal.3") { openWindow(id: ProcDialog.nbn.rawValue) }
+                .disabled(proc.colourImage)
+        case "curves":
+            ToolButton(title: "Curves", detail: "Spline curves for RGB, channels, luminance, chroma and saturation",
+                       icon: "point.topleft.down.curvedto.point.bottomright.up") { openWindow(id: ProcDialog.curves.rawValue) }
+        case "vectra":
+            ToolButton(title: "Vector Color Grading", detail: "Hue and saturation per color vector, with vector scope",
+                       icon: "dial.min") { openWindow(id: ProcDialog.vectra.rawValue) }
+        case "lct":
+            ToolButton(title: "Local Contrast & Texture", detail: "Multiscale local contrast for fine texture and structure",
+                       icon: "circle.grid.cross") { openWindow(id: ProcDialog.lct.rawValue) }
+        case "scnr":
+            ToolButton(title: "Green Cast Removal", detail: "SCNR: takes out a green tint, keeps the other colours",
+                       icon: "leaf") { openWindow(id: ProcDialog.scnr.rawValue) }
+        case "nxt":
+            ToolButton(title: "Noise Reduction", detail: "NoiseXTerminator on the current image; repeat as often as needed",
+                       icon: "wand.and.stars") { openWindow(id: ProcDialog.nxt.rawValue) }
+        default:
+            ToolButton(title: "Match Reference…", detail: "Find settings for the tools above that give your image the look of a reference image",
+                       icon: "sparkle.magnifyingglass") { openWindow(id: "match") }
+        }
+    }
 
     var body: some View {
         Form {
@@ -1000,22 +1145,16 @@ struct ProcessingTools: View {
             } header: {
                 Text("Image")
             } footer: {
-                if proc.hasImage { Text("NarrowbandNormalization: " + proc.lineSourceText) }
+                // for broadband colour the greyed-out tool says it under its name
+                if proc.hasImage && !proc.colourImage { Text("NarrowbandNormalization: " + proc.lineSourceText) }
             }
 
-            Section("Tools") {
-                ToolButton(title: "NarrowbandNormalization", detail: "Palette, channel balance and adjustments",
-                           icon: "slider.horizontal.3") { openWindow(id: ProcDialog.nbn.rawValue) }
-                ToolButton(title: "Curves", detail: "Spline curves for RGB, channels, luminance, chroma and saturation",
-                           icon: "point.topleft.down.curvedto.point.bottomright.up") { openWindow(id: ProcDialog.curves.rawValue) }
-                ToolButton(title: "Vector Color Grading", detail: "Hue and saturation per color vector, with vector scope",
-                           icon: "dial.min") { openWindow(id: ProcDialog.vectra.rawValue) }
-                ToolButton(title: "Local Contrast & Texture", detail: "Multiscale local contrast for fine texture and structure",
-                           icon: "circle.grid.cross") { openWindow(id: ProcDialog.lct.rawValue) }
-                ToolButton(title: "Noise Reduction", detail: "NoiseXTerminator on the current image; repeat as often as needed",
-                           icon: "wand.and.stars") { openWindow(id: ProcDialog.nxt.rawValue) }
-                ToolButton(title: "Match Reference…", detail: "Find settings for the tools above that give your image the look of a reference image",
-                           icon: "sparkle.magnifyingglass") { openWindow(id: "match") }
+            Section {
+                ReorderableList(order: toolOrder, ids: Self.toolIDs) { (id: String) in toolRow(id) }
+            } header: {
+                Text("Tools")
+            } footer: {
+                Text("Drag a tool by its handle (≡) to change the order; the order is kept.")
             }
             .disabled(!proc.hasImage || proc.busy != nil)
 
@@ -1046,8 +1185,8 @@ struct ProcessingTools: View {
         let panel = NSSavePanel()
         let ext = tiff ? "tif" : "fits"
         if let t = UTType(filenameExtension: ext) { panel.allowedContentTypes = [t] }
-        let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
-        panel.nameFieldStringValue = "\(base.isEmpty ? "SHO" : base)_processed.\(ext)"
+        let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
+        panel.nameFieldStringValue = "\(base)_processed.\(ext)"
         if let dir = proc.sourceURL?.deletingLastPathComponent() { panel.directoryURL = dir }
         if panel.runModal() == .OK, let url = panel.url {
             Task { await proc.save(to: url, tiff: tiff) }
@@ -1073,7 +1212,9 @@ struct ToolButton: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "ellipsis.rectangle").foregroundStyle(.secondary)
+                // opens in its own window
+                Image(systemName: "macwindow.on.rectangle").foregroundStyle(.secondary)
+                    .help("Opens in its own window")
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
@@ -1111,6 +1252,24 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     @State private var center = CGPoint(x: 0.5, y: 0.5)
     @State private var pinchScale: CGFloat = 1
     @State private var areaSize = CGSize(width: 800, height: 600)
+    /// Where the pointer is over the fitted image (0…1); pinching out of Fit grows around it.
+    @State private var hoverPoint: UnitPoint?
+    @State private var zoomAnchor: UnitPoint = .center
+    /// Selection toolbar (Curves, Vector Color Grading, Local Contrast & Texture): the tool's selection and
+    /// the image it is worked out on.
+    var selection: Binding<SelectionMask>? = nil
+    var selectionImage: AstroImage? = nil
+    @State private var selTool: SelectionTool = .none
+    /// The outline being drawn (image proportions).
+    @State private var draft: [CGPoint] = []
+    @State private var selPreview: SelectionPreview?
+    @State private var selStart = CGPoint.zero
+    /// How visible the image stays outside the selection (the toolbar's "Outside", shared and remembered).
+    @AppStorage(SelectionToolbar.visibilityKey) private var outsideVisibility = 0.45
+    /// Magic Fill dragging: where the last spot was added (screen points).
+    @State private var lastSeed: CGPoint?
+    @State private var fitDragging = false
+    @State private var fitCaptured = false
 
     /// Preview pixels per full-resolution image pixel.
     private var pixelScale: CGFloat {
@@ -1126,8 +1285,30 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     private var currentZoom: CGFloat { zoomFit ? fitMagnification : magnification }
 
     private func setZoom(_ z: CGFloat) {
+        if zoomFit { center = CGPoint(x: 0.5, y: 0.5) }   // buttons: zoom into the middle
         magnification = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, z))
         zoomFit = false
+    }
+
+    /// Leaving Fit by pinching: the zoomed view continues from the pinched picture, with the image point
+    /// under the pointer staying under the pointer (the fitted image sits inside an 8-point margin).
+    private func zoomFromFit(by value: CGFloat, fitted: CGRect) {
+        let m = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, fitMagnification * value))
+        let scale = m / max(fitMagnification, 0.0001)
+        let a = zoomAnchor
+        let px = 8 + fitted.minX + a.x * fitted.width, py = 8 + fitted.minY + a.y * fitted.height
+        let cx = a.x - (px - areaSize.width / 2) / (fitted.width * scale)
+        let cy = a.y - (py - areaSize.height / 2) / (fitted.height * scale)
+        center = CGPoint(x: min(1, max(0, cx)), y: min(1, max(0, cy)))
+        magnification = m
+        zoomFit = false
+    }
+
+    private static func fitRect(_ size: CGSize, in box: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0, box.width > 0, box.height > 0 else { return .zero }
+        let f = min(box.width / size.width, box.height / size.height)
+        let w = size.width * f, h = size.height * f
+        return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
 
     /// Click-to-pick on the preview (`active` switches it on; the spot goes to `handler`).
@@ -1136,6 +1317,328 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
         c.pickActive = active
         c.onPick = handler
         return c
+    }
+
+    /// Adds the selection toolbar; the selection is worked out on `image` (the tool's preview image).
+    func selecting(_ binding: Binding<SelectionMask>, image: AstroImage?) -> Self {
+        var c = self
+        c.selection = binding
+        c.selectionImage = image
+        return c
+    }
+
+    private var hasSelection: Bool { !(selection?.wrappedValue.isEmpty ?? true) }
+
+    /// A point held to the image (proportions).
+    private static func clampUnit(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(1, max(0, p.x)), y: min(1, max(0, p.y)))
+    }
+
+    /// The outline of the selection (or of the one being drawn), for an image occupying `r`.
+    private func outlinePath(_ r: CGRect) -> Path {
+        var path = Path()
+        let drawing = !draft.isEmpty
+        let shape = drawing ? selTool.shape : selection?.wrappedValue.shape
+        let pts = drawing ? draft : (selection?.wrappedValue.points ?? [])
+        guard let shape, pts.count >= 2 else { return path }
+        let v = pts.map { CGPoint(x: r.minX + $0.x * r.width, y: r.minY + $0.y * r.height) }
+        switch shape {
+        case .rectangle, .ellipse:
+            let a = v[0], b = v[v.count - 1]
+            let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            if shape == .rectangle { path.addRect(box) } else { path.addEllipse(in: box) }
+        case .lasso:
+            path.addLines(v)
+            if !drawing { path.closeSubpath() }
+        case .magicFill:
+            break
+        }
+        if !drawing, shape == .magicFill, let loops = selPreview?.outline {
+            for loop in loops where loop.count >= 3 {
+                path.addLines(loop.map { CGPoint(x: r.minX + $0.x * r.width, y: r.minY + $0.y * r.height) })
+                path.closeSubpath()
+            }
+        }
+        return path
+    }
+
+    /// Fit view: dims what is not selected and outlines the selection (inside the image's own frame, so
+    /// it scales with the pinch).
+    private func fitSelection(_ size: CGSize) -> some View {
+        let r = CGRect(origin: .zero, size: size)
+        return ZStack {
+            if draft.isEmpty, let cg = selPreview?.image {
+                Image(decorative: cg, scale: 1).resizable().interpolation(.medium)
+                    .opacity(1 - outsideVisibility)
+            }
+            outlinePath(r).stroke(Color.black.opacity(0.75), lineWidth: 1.5)
+            outlinePath(r).stroke(Color.white, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+    }
+
+    /// Zoomed view: the same, drawn by the zoom view above the image (it follows zoom and scrolling).
+    /// `outline` is in image proportions (0…1).
+    static func drawSelection(_ r: CGRect, outline: CGPath, dim: CGImage?, fraction: CGFloat) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if let cg = dim {
+            NSImage(cgImage: cg, size: r.size).draw(in: r, from: .zero, operation: .sourceOver,
+                                                    fraction: fraction, respectFlipped: true, hints: nil)
+        }
+        var t = CGAffineTransform(translationX: r.minX, y: r.minY).scaledBy(x: r.width, y: r.height)
+        guard let path = outline.copy(using: &t) else { return }
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineDash(phase: 0, lengths: [5, 4])
+        ctx.addPath(path)
+        ctx.strokePath()
+    }
+
+    /// Whether the preview needs the mouse (selection, or the colour picker).
+    private var wantsMouse: Bool { selection != nil || pickActive }
+
+    private var drawsByDragging: Bool { selTool == .rectangle || selTool == .ellipse || selTool == .lasso }
+
+    private var mouseCursor: NSCursor {
+        drawsByDragging || selTool == .magicFill || (pickActive && selTool == .none) ? .crosshair : .openHand
+    }
+
+    /// The mouse on the preview, zoomed (from the zoom view) or fitted (from the drag gesture).
+    /// Returns true when the tool takes the drag; otherwise the zoomed view pans.
+    private func mouse(_ e: ZoomMouse) -> Bool {
+        switch e.phase {
+        case .down:
+            selStart = Self.clampUnit(e.point)
+            draft = []
+            lastSeed = nil
+            return drawsByDragging || selTool == .magicFill
+        case .drag:
+            if selTool == .magicFill {
+                // dragging across areas adds each of them (a spot every few screen points)
+                guard e.moved else { return true }
+                let screen = CGPoint(x: e.point.x * e.pointsPerUnit.width, y: e.point.y * e.pointsPerUnit.height)
+                if lastSeed == nil {
+                    addSeed(selStart)
+                    lastSeed = CGPoint(x: selStart.x * e.pointsPerUnit.width, y: selStart.y * e.pointsPerUnit.height)
+                }
+                if let l = lastSeed, hypot(screen.x - l.x, screen.y - l.y) >= 12 {
+                    addSeed(e.point)
+                    lastSeed = screen
+                }
+                return true
+            }
+            if e.moved { extendDraft(to: Self.clampUnit(e.point)) }
+            return true
+        case .up:
+            if selTool == .magicFill {
+                if !e.moved { click(at: e.point) }
+                lastSeed = nil
+                return true
+            }
+            if e.moved { finishDraft() } else { draft = []; click(at: e.point) }
+            return true
+        case .click:
+            click(at: e.point)
+            return true
+        case .secondary:
+            return false
+        }
+    }
+
+    private func extendDraft(to p: CGPoint) {
+        switch selTool {
+        case .rectangle, .ellipse:
+            draft = [selStart, p]
+        case .lasso:
+            if draft.isEmpty { draft = [selStart] }
+            draft.append(p)
+        case .none, .magicFill:
+            break
+        }
+    }
+
+    private func finishDraft() {
+        let drawn = draft
+        draft = []
+        guard let selection else { return }
+        var s = selection.wrappedValue
+        s.invert = false
+        switch selTool {
+        case .rectangle, .ellipse:
+            guard drawn.count >= 2 else { return }
+            let a = drawn[0], b = drawn[drawn.count - 1]
+            guard abs(a.x - b.x) > 0.002, abs(a.y - b.y) > 0.002 else { return }
+            s.shape = selTool.shape
+            s.points = [a, b]
+        case .lasso:
+            guard drawn.count >= 3 else { return }
+            let iw = CGFloat(selectionImage?.width ?? before?.width ?? 1)
+            let ih = CGFloat(max(1, selectionImage?.height ?? before?.height ?? 1))
+            s.shape = .lasso
+            s.points = SelectionMask.closedSpline(drawn, aspect: iw / ih)
+        case .none, .magicFill:
+            return
+        }
+        selection.wrappedValue = s
+    }
+
+    /// A click: Magic Fill selects from that spot, the colour picker picks it; otherwise a click outside
+    /// the selection removes the selection.
+    private func click(at p: CGPoint) {
+        let inside = p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
+        if selTool == .magicFill {
+            if inside { addSeed(p) }
+            return
+        }
+        if selTool == .none, pickActive, inside {
+            onPick?(p)
+            return
+        }
+        guard let selection, hasSelection else { return }
+        if inside && selection.wrappedValue.contains(p, preview: selPreview) { return }
+        selection.wrappedValue.clear()
+    }
+
+    /// Magic Fill: adds the area connected to this spot (a new Magic Fill replaces another kind of selection).
+    private func addSeed(_ p: CGPoint) {
+        guard let selection, p.x >= 0, p.x <= 1, p.y >= 0, p.y <= 1 else { return }
+        var s = selection.wrappedValue
+        if s.shape != .magicFill {
+            s.shape = .magicFill
+            s.points = []
+            s.invert = false
+        }
+        s.points.append(p)
+        selection.wrappedValue = s
+    }
+
+    /// Fit view: a drag gesture feeding the same mouse handling (`fitted` = the image's rect in the view).
+    private func fitDrag(_ fitted: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { g in
+                let ppu = CGSize(width: fitted.width, height: fitted.height)
+                let p = CGPoint(x: (g.location.x - fitted.minX) / max(1, fitted.width),
+                                y: (g.location.y - fitted.minY) / max(1, fitted.height))
+                let moved = hypot(g.translation.width, g.translation.height) >= 3
+                if !fitDragging {
+                    fitDragging = true
+                    let s = CGPoint(x: (g.startLocation.x - fitted.minX) / max(1, fitted.width),
+                                    y: (g.startLocation.y - fitted.minY) / max(1, fitted.height))
+                    fitCaptured = mouse(ZoomMouse(phase: .down, point: s, moved: false, option: false, pointsPerUnit: ppu))
+                }
+                if fitCaptured && moved {
+                    _ = mouse(ZoomMouse(phase: .drag, point: p, moved: true, option: false, pointsPerUnit: ppu))
+                }
+            }
+            .onEnded { g in
+                let ppu = CGSize(width: fitted.width, height: fitted.height)
+                let p = CGPoint(x: (g.location.x - fitted.minX) / max(1, fitted.width),
+                                y: (g.location.y - fitted.minY) / max(1, fitted.height))
+                let moved = hypot(g.translation.width, g.translation.height) >= 3
+                if fitCaptured {
+                    _ = mouse(ZoomMouse(phase: .up, point: p, moved: moved, option: false, pointsPerUnit: ppu))
+                } else if !moved {
+                    _ = mouse(ZoomMouse(phase: .click, point: p, moved: false, option: false, pointsPerUnit: ppu))
+                }
+                fitDragging = false
+                fitCaptured = false
+            }
+    }
+
+    /// The fitted preview (with the selection drawn in the image's own frame).
+    private func fitView(_ img: CGImage) -> some View {
+        GeometryReader { geo in
+            let fitted = Self.fitRect(CGSize(width: img.width, height: img.height), in: geo.size)
+            ZStack {
+                Image(decorative: img, scale: 1)
+                    .resizable()
+                    .interpolation(.medium)
+                if selection != nil, !showBefore { fitSelection(fitted.size) }
+            }
+            .frame(width: fitted.width, height: fitted.height)
+            .scaleEffect(max(1, pinchScale), anchor: zoomAnchor)
+            .position(x: fitted.midX, y: fitted.midY)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active(let p) = phase, fitted.width > 0, fitted.height > 0 {
+                    hoverPoint = UnitPoint(x: min(1, max(0, (p.x - fitted.minX) / fitted.width)),
+                                           y: min(1, max(0, (p.y - fitted.minY) / fitted.height)))
+                    if wantsMouse { mouseCursor.set() }
+                }
+            }
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { v in
+                        if pinchScale == 1 { zoomAnchor = hoverPoint ?? .center }
+                        pinchScale = v
+                    }
+                    .onEnded { value in
+                        if value > 1.02 { zoomFromFit(by: value, fitted: fitted) }
+                        pinchScale = 1
+                    }
+            )
+            .simultaneousGesture(fitDrag(fitted), including: wantsMouse ? .all : .subviews)
+        }
+        .padding(8)
+    }
+
+    /// The zoomed preview; selection and clicks go through the zoom view, so zooming keeps working.
+    private func zoomView(_ img: CGImage) -> some View {
+        var draw: ((CGRect) -> Void)? = nil
+        if selection != nil && !showBefore {
+            // plain copies: the drawing runs in AppKit and must not read SwiftUI state
+            let unit = outlinePath(CGRect(x: 0, y: 0, width: 1, height: 1)).cgPath
+            let dim = draft.isEmpty ? selPreview?.image : nil
+            let fraction = CGFloat(1 - outsideVisibility)
+            draw = { r in Self.drawSelection(r, outline: unit, dim: dim, fraction: fraction) }
+        }
+        var input: ZoomInput? = nil
+        if wantsMouse { input = ZoomInput(cursor: mouseCursor, handler: { e in self.mouse(e) }) }
+        return ZoomableImage(image: img, magnification: $magnification, center: $center, overlay: draw, input: input)
+    }
+
+    private struct SelectionKey: Equatable {
+        var selection: SelectionMask?
+        var width: Int
+        var height: Int
+        var signature: Float
+    }
+
+    /// Changes when the selection or the image it is worked out on changes (a few sampled pixels stand
+    /// for the image, so an applied edit is noticed).
+    private var selectionKey: SelectionKey {
+        var sig: Float = 0
+        if let px = selectionImage?.pixels, !px.isEmpty {
+            for k in 0..<64 { sig += px[(k &* 7919) % px.count] }
+        }
+        return SelectionKey(selection: selection?.wrappedValue, width: selectionImage?.width ?? 0,
+                            height: selectionImage?.height ?? 0, signature: sig)
+    }
+
+    private func refreshSelection() async {
+        guard let s = selection?.wrappedValue, !s.isEmpty, let img = selectionImage else {
+            selPreview = nil
+            return
+        }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        if Task.isCancelled { return }
+        let pv = await Task.detached { SelectionPreview.make(s, for: img) }.value
+        if Task.isCancelled { return }
+        selPreview = pv
+    }
+
+    @ViewBuilder private var selectionBar: some View {
+        if let selection {
+            SelectionToolbar(selection: selection, tool: $selTool)
+            Divider()
+        }
     }
 
     /// A spot on the preview as a fraction of the image (nil outside it), for Fit and for the zoomed view.
@@ -1211,31 +1714,15 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
+            selectionBar
             HStack(spacing: 0) {
                 ZStack {
                     Color(nsColor: .underPageBackgroundColor)
                     if let img = (showBefore ? before : after) ?? before {
                         if zoomFit {
-                            GeometryReader { geo in
-                                Image(decorative: img, scale: 1)
-                                    .resizable()
-                                    .interpolation(.medium)
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .scaleEffect(max(1, pinchScale))
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        MagnificationGesture()
-                                            .onChanged { pinchScale = $0 }
-                                            .onEnded { value in
-                                                pinchScale = 1
-                                                if value > 1.02 { setZoom(fitMagnification * value) }
-                                            }
-                                    )
-                            }
-                            .padding(8)
+                            fitView(img)
                         } else {
-                            ZoomableImage(image: img, magnification: $magnification, center: $center)
+                            zoomView(img)
                         }
                     } else {
                         ProgressView()
@@ -1247,17 +1734,6 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                     }
                     .allowsHitTesting(false)
                     if !showBefore { overlay }
-                    if pickActive, let img = (showBefore ? before : after) ?? before {
-                        GeometryReader { geo in
-                            Color.white.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .onHover { inside in if inside { NSCursor.crosshair.push() } else { NSCursor.pop() } }
-                                .onDisappear { NSCursor.arrow.set() }
-                                .onTapGesture(coordinateSpace: .local) { loc in
-                                    if let pt = imagePoint(loc, in: geo.size, image: img) { onPick?(pt) }
-                                }
-                        }
-                    }
                     VStack {
                         HStack {
                             Text(showBefore ? "Original" : afterLabel)
@@ -1333,6 +1809,12 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
         }
         .frame(minWidth: 980, maxWidth: .infinity, minHeight: 620, maxHeight: .infinity)
         .holdSpace { showBefore = $0 }   // hold space: original, release: preview
+        // Esc removes the selection first (the Close button's Esc is taken only while there is one)
+        .onKey("\u{1b}", enabled: hasSelection || !draft.isEmpty) {
+            draft = []
+            if let selection { selection.wrappedValue.clear() }
+        }
+        .task(id: selectionKey) { await refreshSelection() }
         .onAppear { proc.beginSession(tool) }
         .onDisappear {
             // The window closing ends this round of edits: its actions can no longer be undone here;
@@ -1600,7 +2082,7 @@ struct NBNDialog: View {
 
     private func loadBase() async {
         original = await proc.dialogImage()
-        // "Original" for NarrowbandNormalization is always the LRGB combination from step 9,
+        // "Original" for NarrowbandNormalization is always the LRGB combination from step 10,
         // also after Apply; it is kept while this window is open.
         if before == nil { before = await renderPlain(await proc.originalDialogImage()) }
         baseRev += 1
@@ -1705,16 +2187,18 @@ struct CurvesDialog: View {
                 ValueRow(label: "Feather", value: $p.feather, range: 0...1, labelWidth: 80)
                 IToggle("Show mask (M)", isOn: $showMask)
                     .help("Show the range mask in the preview: white = curves fully applied, black = untouched. Shortcut: M")
-                    .onKey("m", enabled: p.rangeEnabled || p.colourRange.enabled) { showMask.toggle() }
+                    .onKey("m", enabled: p.rangeEnabled || p.colourRange.enabled || !p.selection.isEmpty) { showMask.toggle() }
             }
             .disabled(!p.rangeEnabled)
 
             SectionTitle("Colour Range")
             ColourRangeEditor(range: $p.colourRange, showMask: $showMask, what: "curves")
         }
+        .selecting($p.selection, image: base)
         .onAppear {
             var start = proc.curves
             start.curves = [:]
+            start.selection.clear()
             p = start
         }
         .onChange(of: domain) { _ in selected = nil }
@@ -1722,7 +2206,7 @@ struct CurvesDialog: View {
         .task { await loadBase() }
         .onChange(of: p.rangeEnabled) { on in if !on && !p.colourRange.enabled { showMask = false } }
         .onChange(of: p.colourRange.enabled) { on in if !on && !p.rangeEnabled { showMask = false } }
-        .task(id: RevKey(params: MaskKey(on: showMask, min: p.rangeMin, max: p.rangeMax, feather: p.feather, colour: p.colourRange), rev: baseRev)) {
+        .task(id: RevKey(params: MaskKey(on: showMask, min: p.rangeMin, max: p.rangeMax, feather: p.feather, colour: p.colourRange, selection: p.selection), rev: baseRev)) {
             guard showMask, let b = base else { return }
             let params = p
             let m = await Task.detached { CurvesOp.mask(b, params) }.value
@@ -1803,6 +2287,7 @@ struct MaskKey: Equatable {
     var max: Double
     var feather: Double
     var colour = ColourRange()
+    var selection = SelectionMask()
 }
 
 /// Controls for a colour range mask (Curves, Vector Color Grading).
@@ -2072,15 +2557,18 @@ struct VectraDialog: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(picking ? Color.accentColor : Color.gray)
+                .fixedSize()
                 .info("Click this, then click a spot in the preview, for example the orange gas. The colour there (averaged over a few pixels of your image) decides which vector controls it: that vector is highlighted and its tab (Primary or Secondary) opens. With Automatic masking, the brightness of the area around the spot also sets Range Limiting.")
-                IToggle("Automatic masking", isOn: $autoMask,
-                        info: "With this on, picking a spot also measures how bright the area around it is (about 3 % of the image around the spot) and switches on Range Limiting (Luminance Range, further down) for exactly that brightness. Click a dark nebula and only the dark nebula is graded; click the bright gas and only the bright gas is. Turn on Show mask to check: white is graded.")
                 if let pk = picked {
                     RoundedRectangle(cornerRadius: 3).fill(pk.color).frame(width: 18, height: 18)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.secondary.opacity(0.5)))
                     Text("\(VectraParams.names[pk.vector]) (hue \(Int(pk.hue.rounded()))°)").font(.caption)
+                        .lineLimit(1).fixedSize()
                 }
+                Spacer(minLength: 0)
             }
+            IToggle("Automatic masking", isOn: $autoMask,
+                    info: "With this on, picking a spot also measures how bright the area around it is (about 3 % of the image around the spot) and switches on Range Limiting (Luminance Range, further down) for exactly that brightness. Click a dark nebula and only the dark nebula is graded; click the bright gas and only the bright gas is. Turn on Show mask to check: white is graded.")
             if let note = pickNote {
                 Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -2130,7 +2618,7 @@ struct VectraDialog: View {
                     ValueRow(label: "Feather", value: $p.feather, range: 0...1, labelWidth: 80)
                     IToggle("Show mask (M)", isOn: $showMask)
                         .help("Show the range mask in the preview: white = grading fully applied, black = untouched. Shortcut: M")
-                        .onKey("m", enabled: p.rangeEnabled || p.colourRange.enabled) { showMask.toggle() }
+                        .onKey("m", enabled: p.rangeEnabled || p.colourRange.enabled || !p.selection.isEmpty) { showMask.toggle() }
                 }
                 .disabled(!p.rangeEnabled)
             }
@@ -2148,8 +2636,10 @@ struct VectraDialog: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .picking(picking) { pt in pick(at: pt) }
+        .selecting($p.selection, image: base)
         .onAppear {
             p = proc.vectra
+            p.selection.clear()
             clearVectors()
         }
         .onDisappear { before = nil; after = nil; quick = nil }   // release the kept images when the tool closes
@@ -2172,7 +2662,7 @@ struct VectraDialog: View {
             }
         }
         .onChange(of: p.colourRange.enabled) { on in if !on && !p.rangeEnabled { showMask = false } }
-        .task(id: RevKey(params: MaskKey(on: showMask, min: p.rangeMin, max: p.rangeMax, feather: p.feather, colour: p.colourRange), rev: baseRev)) {
+        .task(id: RevKey(params: MaskKey(on: showMask, min: p.rangeMin, max: p.rangeMax, feather: p.feather, colour: p.colourRange, selection: p.selection), rev: baseRev)) {
             guard showMask, let b = base else { return }
             let params = p
             let m = await Task.detached { VectraOp.mask(b, params) }.value
@@ -2503,7 +2993,7 @@ struct LCTDialog: View {
                         tool: .lct, applying: applying,
                         onUndo: { history { await proc.undo(.lct); return true } },
                         onRedo: { history { await proc.redo(.lct); return true } },
-                        onReset: { p.texture = 0; p.structure = 0 },
+                        onReset: { p.texture = 0; p.structure = 0; p.largeScale = 0 },
                         onApply: {
                             let params = p
                             let q = quick?.key == RevKey(params: p, rev: baseRev) ? quick?.image : nil
@@ -2514,26 +3004,32 @@ struct LCTDialog: View {
             SectionTitle("Enhancement")
             ValueRow(label: "Texture", value: $p.texture, range: 0...1, digits: 2, labelWidth: 80)
             ValueRow(label: "Structure", value: $p.structure, range: 0...1, digits: 2, labelWidth: 80)
+            ValueRow(label: "Large scale", value: $p.largeScale, range: 0...1, digits: 2, labelWidth: 80,
+                     help: "Contrast of very large structures: large dark nebulae and faint dust that barely stand out from the sky. It works over about a twentieth of the image, so fine detail and noise are not boosted, and is softly limited so big bright areas do not get halos.\n\nBefore → after: dark clouds that barely lift from the background → clearly shaped dark nebulae. Use it after good noise reduction; too much makes the background blotchy.\n\nShadow Authority does not limit it: it works on heavily smoothed lightness, so there is no noise to protect, and darkening the dark nebulae in the faint areas is its purpose. A selection does limit it.")
             SectionTitle("Protection")
-            ValueRow(label: "Shadow Authority", value: $p.shadowAuthority, range: 0...100, digits: 0, labelWidth: 80)
+            ValueRow(label: "Shadow Authority", value: $p.shadowAuthority, range: 0...100, digits: 0, labelWidth: 80,
+                     help: "Keeps Texture and Structure away from the faint, noisy background, so its noise is not sharpened. Higher: only clear signal is enhanced. Lower: the faintest gas is enhanced too, noise included.\n\nIt does not apply to Large scale, which works on smoothed lightness and is meant to shape the dark nebulae in the faint areas.")
             IToggle("Isolate Stars", isOn: $p.isolateStars)
                 .help("Detects high-energy stellar profiles and excludes them from sharpening.")
             IToggle("Show protection mask (M)", isOn: $showMask)
                 .help("Shows the active enhancement mask instead of the enhanced image. Shortcut: M")
                 .onKey("m") { showMask.toggle() }
-            Text("The luminance is split into wavelet scales: Texture boosts the two finest, Structure the next three. Colour is kept; only lightness detail changes.")
+            Text("The luminance is split into wavelet scales: Texture boosts the two finest, Structure the next three, Large scale the very large structures (dark nebulae, faint dust). Colour is kept; only lightness detail changes.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .selecting($p.selection, image: base)
         .onAppear {
             p = proc.lct
+            p.selection.clear()
             p.texture = 0
             p.structure = 0
+            p.largeScale = 0
         }
         .onDisappear { before = nil; after = nil; quick = nil }   // release the kept images when the tool closes
         .task { await loadBase() }
-        .task(id: RevKey(params: LCTMaskKey(on: showMask, authority: p.shadowAuthority, stars: p.isolateStars,
+        .task(id: RevKey(params: LCTMaskKey(on: showMask, selection: p.selection, authority: p.shadowAuthority, stars: p.isolateStars,
                                              textureFirst: p.texture * 1.5 >= p.structure), rev: baseRev)) {
             guard showMask, let b = base else { return }
             let params = p
@@ -2578,7 +3074,253 @@ struct LCTDialog: View {
 
 struct LCTMaskKey: Equatable {
     var on: Bool
+    var selection = SelectionMask()
     var authority: Double
     var stars: Bool
     var textureFirst: Bool
+}
+
+
+// MARK: - Green Cast Removal (SCNR)
+
+/// How green is limited.
+enum SCNRMethod: String, CaseIterable, Identifiable, Codable {
+    case averageNeutral = "Average neutral"
+    case maximumNeutral = "Maximum neutral"
+    var id: String { rawValue }
+}
+
+struct SCNRParams: Codable, Equatable, Hashable {
+    /// 0 … 1: how much of the excess green is removed.
+    var amount: Double = 1.0
+    var method: SCNRMethod = .averageNeutral
+    /// Keeps each pixel's brightness: what green loses is given back evenly to all three channels.
+    var preserveLightness = true
+
+    var summary: String {
+        String(format: "Green cast removal: %@, amount %.2f", method.rawValue.lowercased(), amount)
+            + (preserveLightness ? ", lightness kept" : "")
+    }
+}
+
+enum SCNROp {
+    /// SCNR (subtractive chromatic noise reduction): green is held to the average (or the larger) of red
+    /// and blue, so a green cast goes while real colours keep their hue. Optionally the brightness green
+    /// loses is given back, so the image does not get darker where the cast was.
+    static func apply(_ img: AstroImage, _ p: SCNRParams) -> AstroImage {
+        guard img.channels >= 3, p.amount > 0 else { return img }
+        var out = img
+        let n = img.planeSize
+        let k = Float(max(0, min(1, p.amount)))
+        let maxMode = p.method == .maximumNeutral, keep = p.preserveLightness
+        out.pixels.withUnsafeMutableBufferPointer { b in
+            guard let px = b.baseAddress else { return }
+            Par.ranges(n) { r in
+                for i in r {
+                    let R = px[i], G = px[n + i], B = px[2 * n + i]
+                    let m = maxMode ? max(R, B) : (R + B) / 2
+                    guard G > m else { continue }
+                    let g = G - k * (G - m)
+                    px[n + i] = g
+                    if keep {
+                        // Rec. 709 lightness lost by green, given back to all three
+                        let lost = 0.7152 * (G - g)
+                        px[i] = min(1, R + lost); px[n + i] = min(1, g + lost); px[2 * n + i] = min(1, B + lost)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// How much greener the image is than red and blue (0 = no cast), as a share of the brightness.
+    static func cast(_ img: AstroImage) -> Float { ColourTools.greenExcess(img) }
+}
+
+struct SCNRDialog: View {
+    @EnvironmentObject var proc: Processor
+    @State private var p = SCNRParams()
+    @State private var base: AstroImage?
+    @State private var before: CGImage?
+    @State private var after: CGImage?
+    @State private var computing = false
+    @State private var applying = false
+    @State private var baseRev = 0
+    @State private var castText = ""
+    @State private var quick: (key: RevKey<SCNRParams>, image: AstroImage)?
+
+    var body: some View {
+        ToolDialogFrame(title: "Green Cast Removal", subtitle: "SCNR: green held to the average of red and blue",
+                        before: before, after: after, computing: computing,
+                        afterLabel: "Preview",
+                        tool: .scnr, applying: applying,
+                        onUndo: { history { await proc.undo(.scnr); return true } },
+                        onRedo: { history { await proc.redo(.scnr); return true } },
+                        onReset: { p = SCNRParams() },
+                        onApply: {
+                            let params = p
+                            let q = quick?.key == RevKey(params: p, rev: baseRev) ? quick?.image : nil
+                            history { await proc.apply(.scnr(params), preview: q) }
+                        }) {
+            EmptyView()
+        } controls: {
+            SectionTitle("Green cast")
+            ValueRow(label: "Amount", value: $p.amount, range: 0...1, digits: 2, labelWidth: 80,
+                     help: "How much of the excess green is removed: 1 holds green fully to the limit of the method, 0.5 removes half of the excess. Use less when some green is real (for example an SHO palette that should stay greenish).")
+            Picker("Method", selection: $p.method) {
+                ForEach(SCNRMethod.allCases) { (m: SCNRMethod) in Text(m.rawValue).tag(m) }
+            }
+            .info("Average neutral: green may be at most the average of red and blue (the usual choice, gentle on real colours). Maximum neutral: green may be at most the larger of red and blue (stronger; also takes the green out of cyan and teal).")
+            IToggle("Preserve lightness", isOn: $p.preserveLightness,
+                    info: "What green loses is given back evenly to red, green and blue, so areas that had a cast do not turn darker.")
+            if !castText.isEmpty {
+                Text(castText).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Almost nothing in deep sky is truly green, so a green tint is a cast: from the colour camera (twice as many green pixels), light pollution or a palette. Average neutral holds green to the average of red and blue (the usual choice); Maximum neutral to the larger of the two (stronger, it also takes green out of cyan).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { p = proc.scnr }
+        .onDisappear { before = nil; after = nil; quick = nil }
+        .task { await loadBase() }
+        .task(id: RevKey(params: p, rev: baseRev)) {
+            guard let b = base else { return }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if Task.isCancelled { return }
+            computing = true
+            let params = p, rev = baseRev
+            let img = await Task.detached { SCNROp.apply(b, params) }.value
+            if Task.isCancelled { return }
+            quick = (RevKey(params: params, rev: rev), img)
+            after = await renderPlain(img)
+            computing = false
+        }
+    }
+
+    private func loadBase() async {
+        base = await proc.dialogImage()
+        if before == nil { before = await renderPlain(base) }
+        if let b = base {
+            let c = await Task.detached { SCNROp.cast(b) }.value
+            castText = c > 0.02 ? String(format: "Measured green cast: %.0f %% of the brightness.", c * 100) : "No noticeable green cast measured."
+        }
+        baseRev += 1
+    }
+
+    private func history(_ action: @escaping () async -> Bool) {
+        applying = true
+        Task {
+            _ = await action()
+            await loadBase()
+            applying = false
+        }
+    }
+}
+
+
+// MARK: - Reorderable list
+
+/// Heights of the rows of a `ReorderableList`.
+private struct ReorderRowHeights: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// A vertical list whose rows can be dragged up and down by their handle (≡). The dragged row follows
+/// the pointer vertically only; the others slide aside to make room, and the new order is stored when
+/// the row is dropped.
+struct ReorderableList<Row: View>: View {
+    @Binding var order: [String]
+    let ids: [String]
+    let row: (String) -> Row
+
+    @State private var dragging: String?
+    @State private var dragOffset: CGFloat = 0
+    @State private var heights: [String: CGFloat] = [:]
+    private let spacing: CGFloat = 6
+
+    init(order: Binding<[String]>, ids: [String], @ViewBuilder row: @escaping (String) -> Row) {
+        self._order = order; self.ids = ids; self.row = row
+    }
+
+    private func height(_ id: String) -> CGFloat { (heights[id] ?? 44) + spacing }
+
+    /// Where the dragged row would land.
+    private var target: Int {
+        guard let d = dragging, let from = order.firstIndex(of: d) else { return 0 }
+        var t = from, acc: CGFloat = 0
+        if dragOffset > 0 {
+            var k = from + 1
+            while k < order.count {
+                let h = height(order[k])
+                if dragOffset > acc + h / 2 { acc += h; t = k; k += 1 } else { break }
+            }
+        } else {
+            var k = from - 1
+            while k >= 0 {
+                let h = height(order[k])
+                if -dragOffset > acc + h / 2 { acc += h; t = k; k -= 1 } else { break }
+            }
+        }
+        return t
+    }
+
+    private func offset(_ id: String) -> CGFloat {
+        guard let d = dragging, let from = order.firstIndex(of: d), let i = order.firstIndex(of: id) else { return 0 }
+        if id == d { return dragOffset }
+        let to = target, h = height(d)
+        if from < to && i > from && i <= to { return -h }
+        if from > to && i >= to && i < from { return h }
+        return 0
+    }
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            ForEach(order, id: \.self) { (id: String) in
+                HStack(spacing: 6) {
+                    Image(systemName: "line.3.horizontal")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 30)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                .onChanged { (v: DragGesture.Value) in
+                                    if dragging == nil { dragging = id }
+                                    dragOffset = v.translation.height   // vertical only
+                                }
+                                .onEnded { (_: DragGesture.Value) in
+                                    if let d = dragging, let from = order.firstIndex(of: d) {
+                                        let to = target
+                                        var list = order
+                                        list.remove(at: from)
+                                        list.insert(d, at: to)
+                                        order = list
+                                    }
+                                    dragging = nil
+                                    dragOffset = 0
+                                })
+                        .onHover { (inside: Bool) in
+                            if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+                        }
+                        .help("Drag up or down to move this tool")
+                    row(id)
+                }
+                .background(GeometryReader { (g: GeometryProxy) in
+                    Color.clear.preference(key: ReorderRowHeights.self, value: [id: g.size.height])
+                })
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.accentColor.opacity(dragging == id ? 0.12 : 0))
+                )
+                .shadow(color: .black.opacity(dragging == id ? 0.25 : 0), radius: 6, y: 2)
+                .offset(y: offset(id))
+                .zIndex(dragging == id ? 1 : 0)
+                .animation(dragging == id ? nil : .easeInOut(duration: 0.15), value: offset(id))
+            }
+        }
+        .onPreferenceChange(ReorderRowHeights.self) { (h: [String: CGFloat]) in heights = h }
+    }
 }

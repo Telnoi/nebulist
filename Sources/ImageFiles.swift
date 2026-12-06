@@ -352,7 +352,85 @@ enum FITS {
 
 // MARK: - TIFF (for SyQon Starless, which reads TIFF/PNG)
 
+/// File types that can be loaded as stacks.
+enum StackFile {
+    static let fitsExtensions: Set<String> = ["fits", "fit", "fts"]
+    static let tiffExtensions: Set<String> = ["tif", "tiff"]
+    static var extensions: Set<String> { fitsExtensions.union(tiffExtensions) }
+
+    static func isStack(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
+    static func isTIFF(_ url: URL) -> Bool { tiffExtensions.contains(url.pathExtension.lowercased()) }
+
+    /// For open panels.
+    static var contentTypes: [UTType] { extensions.sorted().compactMap { UTType(filenameExtension: $0) } }
+}
+
 enum TIFF {
+    /// Size and number of planes of a TIFF, from its properties (without decoding the pixels).
+    static func info(_ url: URL) -> (width: Int, height: Int, planes: Int, bits: Int, float: Bool)? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let model = p[kCGImagePropertyColorModel] as? String
+        let planes = model == (kCGImagePropertyColorModelGray as String) ? 1 : 3
+        let bits = p[kCGImagePropertyDepth] as? Int ?? 16
+        let isFloat = (p[kCGImagePropertyIsFloat] as? Bool) ?? false
+        return (w, h, planes, bits, isFloat)
+    }
+
+    /// A stack saved as TIFF (8/16/32-bit integer or 32-bit float, grey or RGB), read at full precision:
+    /// grey stays one plane, values 0…1. TIFFs carry no FITS header (no filter, exposure or position).
+    static func readStack(_ url: URL) throws -> AstroImage {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw ImageFileError.io("Cannot read \(url.lastPathComponent)")
+        }
+        let w = cg.width, h = cg.height, n = w * h
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let floatInfo = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        if cg.colorSpace?.model == .monochrome {
+            // drawn in the image's own grey space: no conversion
+            let space = cg.colorSpace ?? CGColorSpaceCreateDeviceGray()
+            var buf = [Float](repeating: 0, count: n)
+            let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+                guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 32,
+                                          bytesPerRow: w * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue | floatInfo) else { return false }
+                ctx.interpolationQuality = .none
+                ctx.draw(cg, in: rect)
+                return true
+            }
+            if ok { return AstroImage(width: w, height: h, channels: 1, pixels: buf) }
+        }
+        let space = (cg.colorSpace?.model == .rgb ? cg.colorSpace : nil) ?? CGColorSpaceCreateDeviceRGB()
+        var buf = [Float](repeating: 0, count: n * 4)
+        var drawn = false
+        for alpha in [CGImageAlphaInfo.noneSkipLast, .premultipliedLast] where !drawn {
+            drawn = buf.withUnsafeMutableBytes { raw -> Bool in
+                guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 32,
+                                          bytesPerRow: w * 16, space: space, bitmapInfo: alpha.rawValue | floatInfo) else { return false }
+                ctx.interpolationQuality = .none
+                ctx.draw(cg, in: rect)
+                return true
+            }
+        }
+        guard drawn else { return try read(url) }   // 16-bit fallback
+        let grey = cg.colorSpace?.model == .monochrome
+        var out = AstroImage(width: w, height: h, channels: grey ? 1 : 3)
+        out.pixels.withUnsafeMutableBufferPointer { dst in
+            for i in 0..<n {
+                if grey {
+                    dst[i] = buf[i * 4]
+                } else {
+                    dst[i] = buf[i * 4]
+                    dst[n + i] = buf[i * 4 + 1]
+                    dst[2 * n + i] = buf[i * 4 + 2]
+                }
+            }
+        }
+        return out
+    }
+
     /// Baseline uncompressed 16-bit TIFF (RGB or grayscale), little endian, one strip.
     static func write16(_ img: AstroImage, to url: URL) throws {
         let spp = img.channels == 1 ? 1 : 3

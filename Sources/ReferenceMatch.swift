@@ -298,6 +298,8 @@ struct MatchProposal {
     var boosted: [String] = []
     var scoreBefore: Float = 0
     var scoreAfter: Float = 0
+    /// What the match tried and why steps were kept or rejected (score breakdown), for the log.
+    var diagnostics: [String] = []
     /// Pixel-aligned with the reference (same stars found), and how.
     var alignment: Alignment?
     /// Average colour difference ΔE (aligned matches only).
@@ -337,6 +339,9 @@ struct MatchProposal {
             l.texture *= k
             l.structure *= k
             return .lct(l)
+        case .scnr(var g):
+            g.amount *= k
+            return .scnr(g)
         case .nxt: return op
         }
     }
@@ -403,6 +408,8 @@ struct MatchProposal {
                 s.append(n + "Vector Color Grading: " + parts.joined(separator: "; ") + maskTxt)
             case .lct(let l):
                 s.append(n + String(format: "Local Contrast & Texture: texture %.2f, structure %.2f", l.texture, l.structure))
+            case .scnr(let g):
+                s.append(n + g.summary)
             case .nxt: break
             }
         }
@@ -417,6 +424,8 @@ struct MatchTools: Equatable {
     var curves = true
     var vectra = true
     var lct = true
+    /// Green cast removal (SCNR), with the amount that brings the image closest.
+    var scnr = true
     /// Correct the colour balance per tone with red, green and blue curves (aligned matching only).
     var colourCurves = true
     /// How many correction passes at most.
@@ -1105,7 +1114,7 @@ enum PixelMatch {
             guard c > 2 else { continue }
             var h = atan2f(b, a) * 180 / .pi
             if h < 0 { h += 360 }
-            share[min(11, Int(h / 30))] += c
+            share[min(11, Int(h / 30))] += c * (mask?[i] ?? 1)
         }
         let t = max(1e-6, share.reduce(0, +))
         return share.map { $0 / t }
@@ -1554,6 +1563,48 @@ enum PixelMatch {
         return out.count >= 3 ? out : nil
     }
 
+    /// A tone curve that gives the image the reference's distribution of brightness (quantile mapping):
+    /// the darkest 0.5 %, 5 %, 20 % … of the image land where the reference has them. Unlike averaging
+    /// the reference at each brightness, this keeps the reference's contrast: a dark sky and dark dust
+    /// lanes stay dark instead of being pulled toward the mean, and the black point can move.
+    static func quantileCurve(_ xs: [Float], _ ys: [Float], _ w: [Float], maxSlope: Double = 3.0) -> [CurvePoint]? {
+        var a: [Float] = [], b: [Float] = []
+        a.reserveCapacity(xs.count); b.reserveCapacity(xs.count)
+        for i in 0..<min(xs.count, ys.count) where w[i] > 0 { a.append(xs[i]); b.append(ys[i]) }
+        guard a.count > 500 else { return nil }
+        a.sort(); b.sort()
+        func q(_ v: [Float], _ f: Double) -> Double { Double(v[min(v.count - 1, max(0, Int(f * Double(v.count - 1))))]) }
+        var pts = [CurvePoint(x: 0, y: 0)]
+        for f in [0.005, 0.05, 0.2, 0.4, 0.6, 0.8, 0.95, 0.995] {
+            let x = q(a, f), y = q(b, f)
+            guard x > pts.last!.x + 0.025, x < 0.985 else { continue }
+            let last = pts.last!
+            let yy = min(0.995, max(last.y, min(last.y + maxSlope * (x - last.x), y)))
+            pts.append(CurvePoint(x: x, y: yy))
+        }
+        pts.append(CurvePoint(x: 1, y: 1))
+        return pts.count >= 4 ? pts : nil
+    }
+
+    static func quantileLuminanceCurve(_ img: AstroImage, _ ref: LabImage, _ w: [Float]) -> CurvesParams? {
+        let lab = LabImage(img)
+        guard let pts = quantileCurve(lab.L.map { $0 / 100 }, ref.L.map { $0 / 100 }, w) else { return nil }
+        var c = CurvesParams()
+        c.curves[.luminance] = pts
+        return c.isIdentity ? nil : c
+    }
+
+    /// Colour per tone from the reference's distribution of red, green and blue: every channel gets the
+    /// reference's spread, so a green-grey sky becomes the reference's brown and a grey core its blue.
+    static func quantileColourCurves(_ img: AstroImage, _ ref: AstroImage, _ w: [Float]) -> CurvesParams? {
+        guard img.channels >= 3, ref.channels >= 3 else { return nil }
+        var c = CurvesParams()
+        for (k, d) in [CurveDomain.red, .green, .blue].enumerated() {
+            if let pts = quantileCurve(img.plane(k), ref.plane(k), w, maxSlope: 2.5) { c.curves[d] = pts }
+        }
+        return c.isIdentity ? nil : c
+    }
+
     static func luminanceCurve(_ img: AstroImage, _ ref: LabImage, _ w: [Float]) -> CurvesParams? {
         let lab = LabImage(img)
         // gentle: a tone curve steeper than 1.8 posterises and one flatter than 0.7 crushes dark nebulae
@@ -1845,11 +1896,23 @@ enum Matcher {
         func detail(_ img: AstroImage) -> [Float] {
             let n = img.planeSize, wd = img.width, ht = img.height
             let ch = min(3, img.channels), px = img.pixels, wt = aligned.weight
-            let L = Par.fill(n) { i in
+            let L0 = Par.fill(n) { i in
                 var v: Float = 0
                 for c in 0..<ch { v += px[c * n + i] }
                 return v / Float(ch)
             }
+            // Measured on brightness ranks (the image's own cumulative histogram), not on brightness: any
+            // tone curve that keeps tones apart leaves the ranks unchanged, so darkening the dark lanes the
+            // way the reference does costs nothing; a curve that runs flat (tones merged, crushed to black)
+            // or smearing does lower it.
+            let bins = 4096
+            var hist = [Int](repeating: 0, count: bins)
+            for i in 0..<n where wt[i] > 0 { hist[min(bins - 1, max(0, Int(L0[i] * Float(bins - 1))))] += 1 }
+            var cdf = [Float](repeating: 0, count: bins)
+            let total = Float(max(1, hist.reduce(0, +)))
+            var run = 0
+            for b in 0..<bins { cdf[b] = (Float(run) + 0.5 * Float(hist[b])) / total; run += hist[b] }
+            let L = Par.fill(n) { i in cdf[min(bins - 1, max(0, Int(L0[i] * Float(bins - 1))))] }
             let k = [Float](repeating: 0.2, count: 5)
             let B = Filters.convolve(L, width: wd, height: ht, kernel: k)
             // dark and bright half separately (split at the brightness median of the image before
@@ -1858,7 +1921,11 @@ enum Matcher {
             let (sb, tb) = Par.sum2(n) { i -> (Double, Double) in wt[i] > 0 && !darkHalf[i] ? (Double(abs(L[i] - B[i])), 1) : (0, 0) }
             return [td > 0 ? Float(sd / td) : 0, tb > 0 ? Float(sb / tb) : 0]
         }
-        let detail0 = detail(current).map { max(1e-6, $0) }
+        // never ask for more detail than the reference itself shows (it is usually noise-reduced harder)
+        let detailRef = detail(aligned.ref)
+        let detail0 = zip(detail(current), detailRef).map { (pair: (Float, Float)) -> Float in
+            max(1e-6, pair.1 > 0 ? min(pair.0, 1.1 * pair.1) : pair.0)
+        }
         func detailPenalty(_ img: AstroImage) -> Float {
             let d = detail(img)
             return 25 * (max(0, 0.9 - d[0] / detail0[0]) + max(0, 0.9 - d[1] / detail0[1]))
@@ -1885,18 +1952,41 @@ enum Matcher {
         // result, not step 9): SII and OIII are noisier than Hα, so a palette that uses them has more colour
         // speckle by nature, and comparing with step 9 would push the match to HOO and grey colours.
         var speckleBase = max(1e-4, speckle(current))
+        // the reference's own grain: a step may raise the speckle up to what the reference shows
+        // (contrast that the reference has always brings some), not only 30 % over the start
+        let refSpeckle = speckle(ref)
+        func noisePenalty(_ sp: Float, _ sb: Float) -> Float {
+            let allowed = max(1.3 * sb, 1.1 * refSpeckle)
+            return 20 * max(0, sp / allowed - 1)
+        }
         // Outside the reference's overlap nothing is compared pixel by pixel, so colours there could end
         // up anywhere (e.g. pink SII-rich gas the reference never shows). There the result's colour
         // distribution (chroma-weighted hue shares) is held to the reference's as a whole.
         let refShares = PixelMatch.hueShares(fullReference, mask: nil)
-        let outside: [Float] = aligned.weight.map { $0 > 0 ? 0 : 1 }
-        let outsideShare = Float(outside.reduce(0, +)) / Float(max(1, outside.count))
+        // Outside pixels count by brightness: the faint background there (a large share of the area,
+        // barely coloured in either image) counts a quarter, the nebula itself fully, so a step that
+        // neutralises the background is not held back by it.
+        let outside: [Float] = {
+            let n = current.planeSize, ch = min(3, current.channels), px = current.pixels
+            let L = (0..<n).map { i -> Float in var v: Float = 0; for c in 0..<ch { v += px[c * n + i] }; return v / Float(ch) }
+            var vals: [Float] = []
+            for i in 0..<n where aligned.weight[i] <= 0 { vals.append(L[i]) }
+            guard vals.count > 100 else { return aligned.weight.map { $0 > 0 ? 0 : 1 } }
+            vals.sort()
+            let lo = vals[Int(0.4 * Float(vals.count - 1))], hi = max(lo + 1e-4, vals[Int(0.85 * Float(vals.count - 1))])
+            return (0..<n).map { i -> Float in
+                guard aligned.weight[i] <= 0 else { return 0 }
+                let t = min(1, max(0, (L[i] - lo) / (hi - lo)))
+                return 0.25 + 0.75 * t * t * (3 - 2 * t)
+            }
+        }()
+        let outsideShare = Float(aligned.weight.filter { $0 <= 0 }.count) / Float(max(1, aligned.weight.count))
         func outsidePenalty(_ img: AstroImage) -> Float {
             guard outsideShare > 0.1, img.channels >= 3 else { return 0 }
             let s = PixelMatch.hueShares(img, mask: outside)
             var d: Float = 0
             for k in 0..<s.count { d += abs(s[k] - refShares[k]) }
-            return 12 * outsideShare * d
+            return 8 * outsideShare * d
         }
         // Dark nebulae: crushing them to black with a hard edge barely moves the colour average, so the
         // reference's darker third is checked on its own: (1) not darker than the reference by more than
@@ -1948,9 +2038,24 @@ enum Matcher {
             var crush: Double = 0, n = 0.0
             for i in 0..<L.count where darkMask[i] { crush += Double(max(0, refLab.L[i] - L[i] - 4)); n += 1 }
             let c = n > 0 ? Float(crush / n) : 0
+            // the other way round too: dark nebulae lifted to grey (the reference keeps them near black)
+            var lift: Double = 0, tint: Double = 0
+            for i in 0..<L.count where darkMask[i] {
+                lift += Double(max(0, L[i] - refLab.L[i] - 3))
+                // colour in the dark nebulae beyond the reference's: brown or teal haze in lanes the
+                // reference keeps neutral makes them look lifted even at the same lightness
+                let c = (lab.a[i] * lab.a[i] + lab.b[i] * lab.b[i]).squareRoot()
+                let cr = (refLab.a[i] * refLab.a[i] + refLab.b[i] * refLab.b[i]).squareRoot()
+                tint += Double(max(0, c - cr - 1))
+            }
+            let l = n > 0 ? Float(lift / n) : 0
+            let tn = n > 0 ? Float(tint / n) : 0
             let flat = max(0, 0.7 - spread(L) / refSpread)
-            let e = refEdge > 0 ? max(0, edgeSteepness(L, wd, ht) / refEdge - 1.4) : 0
-            return 0.6 * c + 20 * flat + 10 * e
+            let steep = refEdge > 0 ? edgeSteepness(L, wd, ht) / refEdge : 1
+            // edges far harsher than the reference's, or far softer (dark lanes melting into the gas)
+            let e = max(0, steep - 1.4) + max(0, 0.75 - steep)
+            _ = tn   // shown in the log only: as a score it pushed the palette to brown and lost the blue
+            return 0.6 * c + 0.5 * l + 20 * flat + 10 * e
         }
         // Harsh colour transitions: a colour that switches on abruptly (e.g. a thin saturated red outline
         // along a bright front where the reference's red fills the whole front and fades out) is measured
@@ -1980,17 +2085,67 @@ enum Matcher {
             let e = colourEdge(lab, wd, ht)
             return 10 * max(0, e / refColourEdge - 1.3)
         }
-        /// Colour difference plus all checks. The image is blurred and converted to Lab once, and the
-        /// comparison and the shadow and colour-edge checks share that (they each did it on their own).
-        func err(_ img: AstroImage, _ sb: Float) -> Float {
+        // Tone and colour distribution: per-pixel ΔE rewards an average, milky result (every pixel halfway
+        // between dark lanes and bright gas scores well). The spread of lightness and chroma over the
+        // overlap (19 quantiles each) is compared with the reference's as a whole, so contrast and
+        // colour strength count too.
+        let qLevels: [Float] = (1...19).map { Float($0) * 0.05 }
+        func distribution(_ lab: LabImage) -> (L: [Float], C: [Float]) {
+            let n = lab.L.count, step = max(1, n / 60000)
+            var Ls: [Float] = [], Cs: [Float] = []
+            Ls.reserveCapacity(n / step + 1); Cs.reserveCapacity(n / step + 1)
+            var i = 0
+            while i < n {
+                if aligned.weight[i] > 0 {
+                    Ls.append(lab.L[i]); Cs.append((lab.a[i] * lab.a[i] + lab.b[i] * lab.b[i]).squareRoot())
+                }
+                i += step
+            }
+            guard Ls.count > 200 else { return ([], []) }
+            Ls.sort(); Cs.sort()
+            let m = Float(Ls.count - 1)
+            return (qLevels.map { Ls[Int($0 * m)] }, qLevels.map { Cs[Int($0 * m)] })
+        }
+        let refDist = distribution(refLab)
+        func distributionPenalty(_ lab: LabImage) -> Float {
+            guard !refDist.L.isEmpty else { return 0 }
+            let d = distribution(lab)
+            guard d.L.count == refDist.L.count else { return 0 }
+            var sL: Float = 0, sC: Float = 0
+            for k in 0..<d.L.count { sL += abs(d.L[k] - refDist.L[k]); sC += abs(d.C[k] - refDist.C[k]) }
+            return 0.5 * (sL + sC) / Float(d.L.count)
+        }
+        // Saturation cap from the reference: how much stronger its vivid colours (90th percentile chroma)
+        // are than the image's; a vivid reference may be approached further than the usual ×1.6.
+        func chroma90(_ lab: LabImage) -> Float {
+            let d = distribution(lab)
+            return d.C.count > 17 ? d.C[17] : 0
+        }
+        let refChroma90 = chroma90(refLab)
+        func capFor(_ img: AstroImage) -> Double {
+            let c = chroma90(LabImage(PixelMatch.smooth(img)))
+            guard c > 1, refChroma90 > 1 else { return 1.6 }
+            return min(3.0, max(1.6, 1.25 * Double(refChroma90 / c)))
+        }
+        var satCap = capFor(current)
+        /// Colour difference plus all checks, part by part. The image is blurred and converted to Lab once,
+        /// and the comparison and the shadow and colour-edge checks share that.
+        func terms(_ img: AstroImage, _ sb: Float) -> MatchTerms {
             let t0 = CFAbsoluteTimeGetCurrent()
             let smLab = LabImage(PixelMatch.smooth(img))
-            let e = PixelMatch.deltaE(lab: smLab, refLab, w) + clipPenalty(img) + detailPenalty(img)
-                + 15 * max(0, speckle(img) / sb - 1.3) + outsidePenalty(img)
-                + shadowPenalty(lab: smLab, img.width, img.height) + colourEdgePenalty(lab: smLab, img.width, img.height)
+            var t = MatchTerms()
+            t.colour = PixelMatch.deltaE(lab: smLab, refLab, w)
+            t.distribution = distributionPenalty(smLab)
+            t.clip = clipPenalty(img)
+            t.detail = detailPenalty(img)
+            t.noise = noisePenalty(speckle(img), sb)
+            t.outside = outsidePenalty(img)
+            t.shadows = shadowPenalty(lab: smLab, img.width, img.height)
+            t.edges = colourEdgePenalty(lab: smLab, img.width, img.height)
             prof.score(CFAbsoluteTimeGetCurrent() - t0)
-            return e
+            return t
         }
+        func err(_ img: AstroImage, _ sb: Float) -> Float { terms(img, sb).total }
         func err(_ img: AstroImage) -> Float { err(img, speckleBase) }
         // Saturation adds up over several Vector Color Grading steps; past about +80 % in total per colour
         // the gas posterises, so steps that would go beyond are not taken.
@@ -2001,7 +2156,7 @@ enum Matcher {
         }
         func satOK(_ ops: [ToolOp], _ v: VectraParams) -> Bool {
             let f = satTotals(ops)
-            for k in 0..<6 { let t = f[k] * (1 + v.saturation[k] / 100); if t > 1.6 || t < 0.15 { return false } }
+            for k in 0..<6 { let t = f[k] * (1 + v.saturation[k] / 100); if t > satCap || t < 0.15 { return false } }
             return true
         }
         /// A NarrowbandNormalization candidate as the corrections will leave it: red, green and blue curves
@@ -2018,15 +2173,62 @@ enum Matcher {
             if tools.curves, let c = PixelMatch.luminanceCurve(PixelMatch.smooth(out), refLab, w) { out = CurvesOp.apply(out, c) }
             return out
         }
+        // Brightness by the reference's own tone thirds (its dark lanes, its grey gas, its bright gas):
+        // the reference's average lightness there against the image's, for the log.
+        let thirds: [Int] = {
+            var vals: [Float] = []
+            for i in 0..<refLab.L.count where aligned.weight[i] > 0 { vals.append(refLab.L[i]) }
+            guard vals.count > 300 else { return [Int](repeating: -1, count: refLab.L.count) }
+            vals.sort()
+            let a = vals[vals.count / 3], b = vals[2 * vals.count / 3]
+            return (0..<refLab.L.count).map { i in aligned.weight[i] > 0 ? (refLab.L[i] < a ? 0 : (refLab.L[i] < b ? 1 : 2)) : -1 }
+        }()
+        func thirdsText(_ img: AstroImage) -> String {
+            let lab = LabImage(PixelMatch.smooth(img))
+            var sr = [Double](repeating: 0, count: 3), si = [Double](repeating: 0, count: 3), n = [Double](repeating: 0, count: 3)
+            var cr = [Double](repeating: 0, count: 3), ci = [Double](repeating: 0, count: 3)
+            for i in 0..<thirds.count where thirds[i] >= 0 {
+                let k = thirds[i]
+                sr[k] += Double(refLab.L[i]); si[k] += Double(lab.L[i]); n[k] += 1
+                cr[k] += Double((refLab.a[i] * refLab.a[i] + refLab.b[i] * refLab.b[i]).squareRoot())
+                ci[k] += Double((lab.a[i] * lab.a[i] + lab.b[i] * lab.b[i]).squareRoot())
+            }
+            let names = ["dark lanes", "grey gas", "bright gas"]
+            var parts: [String] = []
+            for k in 0..<3 where n[k] > 0 {
+                parts.append(names[k] + String(format: " L %.0f vs ref %.0f, chroma %.0f vs %.0f", si[k] / n[k], sr[k] / n[k], ci[k] / n[k], cr[k] / n[k]))
+            }
+            return parts.joined(separator: "; ")
+        }
         var p = MatchProposal()
         p.alignment = aligned.alignment
+        p.diagnostics.append("Tones before: " + thirdsText(current))
         p.deltaEBefore = err(current)
+        p.diagnostics.append("Before: " + terms(current, speckleBase).text)
+        p.diagnostics.append(String(format: "Reference: vivid chroma %.1f (image %.1f) → saturation cap ×%.2f; grain %.3f (image %.3f)",
+                                    refChroma90, chroma90(LabImage(PixelMatch.smooth(current))), satCap, refSpeckle, speckleBase))
 
         /// Correction passes from a start image: each step is kept only when it brings the image closer.
-        func refine(_ start: AstroImage, passes: Int) -> (ops: [ToolOp], img: AstroImage, err: Float) {
+        func refine(_ start: AstroImage, passes: Int, diag: MatchDiag? = nil,
+                    label: String = "") -> (ops: [ToolOp], img: AstroImage, err: Float) {
             let sb = max(1e-4, speckle(start))
-            func errR(_ x: AstroImage) -> Float { err(x, sb) }
-            var img = start, e = errR(start), ops: [ToolOp] = []
+            func termsR(_ x: AstroImage) -> MatchTerms { terms(x, sb) }
+            var cur = termsR(start)
+            var img = start, e = cur.total, ops: [ToolOp] = []
+            diag?.add("\(label)start \(cur.text)")
+            func name(_ op: ToolOp) -> String {
+                switch op {
+                case .curves: return "Curves"
+                case .vectra(let v): return v.rangeEnabled ? "Vector Color Grading (masked)" : "Vector Color Grading"
+                case .scnr(let g): return String(format: "Green Cast Removal %.2f", g.amount)
+                default: return op.tool.title
+                }
+            }
+            func note(_ op: ToolOp, _ t: MatchTerms, kept: Bool, why: String? = nil) {
+                guard let diag else { return }
+                let verdict = kept ? "✓ kept" : "✗ rejected: " + (why ?? t.worse(than: cur))
+                diag.add("\(label)  \(name(op)): \(t.text) — \(verdict)")
+            }
             for pass in 0..<max(1, passes) {
                 let before = e
                 func tryStep(_ op: ToolOp?) {
@@ -2036,18 +2238,62 @@ enum Matcher {
                     switch op {
                     case .curves(let c): out = CurvesOp.apply(img, c)
                     case .vectra(let v):
-                        guard satOK(ops, v) else { return }
+                        guard satOK(ops, v) else {
+                            diag?.add("\(label)  \(name(op)): ✗ rejected: saturation beyond ×" + String(format: "%.2f", satCap))
+                            return
+                        }
                         out = VectraOp.apply(img, v)
+                    case .scnr(let g): out = SCNROp.apply(img, g)
                     default: return
                     }
                     prof.add("Correction steps (apply)", CFAbsoluteTimeGetCurrent() - ta)
-                    let d = errR(out)
-                    if d < e * 0.98 && ops.count < 6 { ops.append(op); img = out; e = d }
+                    let t = termsR(out), d = t.total
+                    if d < e * 0.99 && ops.count < 7 {
+                        note(op, t, kept: true); ops.append(op); img = out; e = d; cur = t
+                    } else {
+                        note(op, t, kept: false, why: ops.count >= 7 ? "step limit" : nil)
+                    }
+                }
+                /// The best of several alternatives for the same job (only one of them is taken).
+                func tryBest(_ cands: [ToolOp?]) {
+                    var best: (ToolOp, AstroImage, MatchTerms)?
+                    for case let op? in cands {
+                        let out: AstroImage
+                        switch op {
+                        case .curves(let c): out = CurvesOp.apply(img, c)
+                        case .scnr(let g): out = SCNROp.apply(img, g)
+                        default: continue
+                        }
+                        let t = termsR(out)
+                        if best == nil || t.total < best!.2.total { best = (op, out, t) }
+                    }
+                    guard let b = best else { return }
+                    if b.2.total < e * 0.99 && ops.count < 7 {
+                        note(b.0, b.2, kept: true); ops.append(b.0); img = b.1; e = b.2.total; cur = b.2
+                    } else {
+                        note(b.0, b.2, kept: false, why: ops.count >= 7 ? "step limit" : nil)
+                    }
+                }
+                // green cast first (before the colours are fitted), as much as helps
+                if tools.scnr && pass == 0 && img.channels >= 3 {
+                    tryBest([0.35, 0.65, 1.0].map { (a: Double) -> ToolOp? in
+                        var g = SCNRParams(); g.amount = a; return .scnr(g)
+                    })
                 }
                 if tools.vectra { tryStep(PixelMatch.vectra(PixelMatch.smooth(img), refLabV, w).map { .vectra($0) }) }
-                if tools.curves && pass == 0 { tryStep(PixelMatch.luminanceCurve(PixelMatch.smooth(img), refLab, w).map { .curves($0) }) }   // one tone curve: stacked ones posterise
-                if tools.curves && tools.colourCurves && pass == 0 {   // one per-channel curve: stacked ones shift hues and crush the shadows
-                    tryStep(PixelMatch.colourCurves(PixelMatch.smooth(img), refS, w).map { .curves($0) })
+                // one tone curve (stacked ones posterise): the reference's brightness distribution (keeps its
+                // contrast and black point) or the average at each brightness, whichever is closer
+                if tools.curves && pass == 0 {
+                    let sm = PixelMatch.smooth(img)
+                    tryBest([PixelMatch.quantileLuminanceCurve(sm, refLab, w).map { .curves($0) },
+                             PixelMatch.luminanceCurve(sm, refLab, w).map { .curves($0) }])
+                }
+                // one per-channel curve (stacked ones shift hues and crush the shadows): colour per tone from
+                // the reference's distribution of red, green and blue, or from the average per level
+                if tools.curves && tools.colourCurves && pass == 0 {
+                    let sm = PixelMatch.smooth(img)
+                    tryBest([PixelMatch.quantileColourCurves(sm, refS, w).map { .curves($0) },
+                             PixelMatch.colourCurves(sm, refS, w).map { .curves($0) }])
                 }
                 if tools.vectra { tryStep(PixelMatch.vectra(PixelMatch.smooth(img), refLabV, w).map { .vectra($0) }) }
                 // Masked corrections: the same tools limited to shadows, midtones or highlights (luminance
@@ -2075,8 +2321,10 @@ enum Matcher {
 
         // With the lines at hand NarrowbandNormalization is the right tool for the palette; matching
         // without it only works by bending the colours of step 9 piece by piece, which looks patchy.
+        let firstDiag = MatchDiag()
+        var bestDiag = firstDiag
         var best: (ops: [ToolOp], img: AstroImage, err: Float) =
-            (tools.nbn && lines != nil) ? ([], current, .infinity) : refine(current, passes: tools.passes)
+            (tools.nbn && lines != nil) ? ([], current, .infinity) : refine(current, passes: tools.passes, diag: firstDiag)
         if tools.nbn, let lines {
             setProgress(0.08)
             progress("Trying palettes…")
@@ -2199,6 +2447,7 @@ enum Matcher {
             setProgress(0.35)
             progress("Refining \(shortlist.count) candidates…")
             let perCandidate = 0.35 / Double(max(1, shortlist.count))
+            let boxes = shortlist.map { _ in MatchDiag() }
             let refined = Par.map(shortlist.count) { k -> (ops: [ToolOp], img: AstroImage, err: Float) in
                 // fine-tune in small steps (coordinate descent; every move of a sweep is tried at once):
                 // SII boost, OIII boost, SCNR (removes the green that Hα gives in SHO), shadow point (how much
@@ -2213,16 +2462,31 @@ enum Matcher {
                     if let i = errs.indices.min(by: { errs[$0] < errs[$1] }), errs[i] < qe * 0.995 { q = modes[i]; qe = errs[i] }
                 }
                 let start = NBNOp.apply(lines, original: current, q)
-                let r = refine(start, passes: tools.passes)
+                let r = refine(start, passes: tools.passes, diag: boxes[k],
+                               label: "")
+                boxes[k].add("  → \(q.palette) S×" + String(format: "%.1f", q.siiBoost) + " O×" + String(format: "%.1f", q.oiiiBoost)
+                             + ", lightness \(q.lightness): " + String(format: "%.2f", r.err))
                 addProgress(perCandidate, cap: 0.7)
                 return ([.nbn(q)] + r.ops, r.img, r.err)
             }
-            for r in refined where r.err < best.err { best = r }
+            for (k, r) in refined.enumerated() where r.err < best.err { best = r; bestDiag = boxes[k] }
+            let ranked = refined.indices.sorted { refined[$0].err < refined[$1].err }
+            p.diagnostics.append("Palette candidates (score after refining, lower is closer):")
+            for k in ranked {
+                if case .nbn(let q)? = refined[k].ops.first {
+                    p.diagnostics.append("  \(k == ranked.first ? "★" : "·") \(q.palette), S×" + String(format: "%.1f", q.siiBoost)
+                        + " O×" + String(format: "%.1f", q.oiiiBoost) + ", lightness \(q.lightness): " + String(format: "%.2f", refined[k].err))
+                }
+            }
         }
+        p.diagnostics.append("Correction steps of the chosen start:")
+        p.diagnostics += bestDiag.lines
         var img = best.img
         p.ops = best.ops
         if case .nbn(let q)? = best.ops.first, let lines {
-            speckleBase = max(1e-4, speckle(NBNOp.apply(lines, original: current, q)))
+            let nbnStart = NBNOp.apply(lines, original: current, q)
+            speckleBase = max(1e-4, speckle(nbnStart))
+            satCap = capFor(nbnStart)
         }
         var e = err(img)
 
@@ -2387,8 +2651,11 @@ enum Matcher {
             (q, _) = Matcher.descend(q, err: quick2(q), step: 0.4, minStep: 0.1, accept: 0.998, eval: quick2,
                                      moves: Matcher.nbnMoves)
             let start = NBNOp.apply(lines, original: base1, q)
-            let r = refine(start, passes: tools.passes)
+            let d2 = MatchDiag()
+            let r = refine(start, passes: tools.passes, diag: d2)
             let re = err(r.img)
+            p.diagnostics.append("Second round (" + String(format: "%.2f → %.2f", e, re) + (re < e * 0.98 ? ", kept):" : ", not kept):"))
+            p.diagnostics += d2.lines
             if re < e * 0.98 {
                 p.ops += [.nbn(q)] + r.ops
                 img = r.img; e = re
@@ -2415,7 +2682,7 @@ enum Matcher {
                     let f = satTotals(ops)
                     for k in 0..<6 {
                         let t = f[k] * (1 + u.saturation[k] / 100)
-                        if t < 0.15 || t > (sources.contains(k) ? 6.0 : 1.6) { return false }
+                        if t < 0.15 || t > (sources.contains(k) ? 6.0 : satCap) { return false }
                     }
                     return true
                 }
@@ -2481,8 +2748,8 @@ enum Matcher {
             var bestL: (LCTParams, Float)?
             let base = LookMatch.detailDistance(LookMatch.measure(img), refLook)
             var trials: [LCTParams] = []
-            for t in [0.15, 0.3, 0.5] {
-                for st in [0.0, 0.15, 0.3, 0.5] { var l = LCTParams(); l.texture = t; l.structure = st; trials.append(l) }
+            for t in [0.15, 0.3, 0.5, 0.7, 0.9] {
+                for st in [0.0, 0.15, 0.3, 0.5, 0.7, 0.9] { var l = LCTParams(); l.texture = t; l.structure = st; trials.append(l) }
             }
             let imgL = img
             let dists = Par.map(trials.count) { LookMatch.detailDistance(LookMatch.measure(LocalContrastOp.apply(imgL, trials[$0])), refLook) }
@@ -2490,10 +2757,87 @@ enum Matcher {
             if let bestL, bestL.1 < base * 0.9 {
                 let out = LocalContrastOp.apply(img, bestL.0)
                 let d = err(out)
+                p.diagnostics.append(String(format: "Detail (texture %.2f, structure %.2f): detail distance %.3f → %.3f; ",
+                                            bestL.0.texture, bestL.0.structure, base, bestL.1)
+                                     + terms(out, speckleBase).text + (d < e * 1.02 ? " — ✓ kept" : " — ✗ rejected"))
                 if d < e * 1.02 { p.ops.append(.lct(bestL.0)); img = out; e = d }
+            } else {
+                p.diagnostics.append(String(format: "Detail: no setting got the fine detail ≥10 %% closer (distance %.3f, best %.3f)",
+                                            base, bestL?.1 ?? base))
+            }
+            // Large-scale contrast: dark nebulae that sit on grey gas of almost the same brightness, which
+            // no tone curve can separate; kept when the whole score (dark lanes included) gets closer.
+            let larges: [Double] = [0.1, 0.15, 0.2, 0.25, 0.35]
+            let imgLS = img
+            let lsOut = Par.map(larges.count) { k -> AstroImage in
+                var l = LCTParams(); l.largeScale = larges[k]; return LocalContrastOp.apply(imgLS, l)
+            }
+            // The score works on reduced, slightly blurred images and sees a gentle large-scale boost as
+            // neutral even where the dark nebulae clearly separate from the gas by eye: the strongest
+            // setting that costs at most 1.5 % is taken.
+            var bestLS: (Int, Float)?
+            for k in 0..<larges.count {
+                let d = err(lsOut[k])
+                let ok = d <= e * 1.015
+                p.diagnostics.append(String(format: "Large-scale contrast %.2f: ", larges[k]) + terms(lsOut[k], speckleBase).text
+                                     + (ok ? " — within 1.5 %" : ""))
+                if ok { bestLS = (k, d) }
+            }
+            if let b = bestLS {
+                var l = LCTParams(); l.largeScale = larges[b.0]
+                p.ops.append(.lct(l)); img = lsOut[b.0]; e = b.1
+            }
+        }
+        // Neutral dark lanes: the reference keeps its dark nebulae nearly colourless; brown or teal haze in
+        // them makes them look lifted. Done last, on the shadows only (luminance range mask), so palette
+        // and gas colours stay as found; kept when the lanes get closer and the whole at most 1 % worse.
+        if tools.vectra && tools.masks && img.channels >= 3 {
+            func laneChroma(_ x: AstroImage) -> Float {
+                let lab = LabImage(PixelMatch.smooth(x))
+                var s: Double = 0, n = 0.0
+                for i in 0..<lab.L.count where darkMask[i] {
+                    s += Double((lab.a[i] * lab.a[i] + lab.b[i] * lab.b[i]).squareRoot()); n += 1
+                }
+                return n > 0 ? Float(s / n) : 0
+            }
+            var refLane: Double = 0, nl = 0.0
+            for i in 0..<refLab.L.count where darkMask[i] {
+                refLane += Double((refLab.a[i] * refLab.a[i] + refLab.b[i] * refLab.b[i]).squareRoot()); nl += 1
+            }
+            let target = nl > 0 ? Float(refLane / nl) : 0
+            let c0 = laneChroma(img)
+            if c0 > target + 0.7 {
+                let n = img.planeSize, ch = min(3, img.channels), px = img.pixels
+                var Ls = (0..<n).map { i -> Float in var v: Float = 0; for c in 0..<ch { v += px[c * n + i] }; return v / Float(ch) }
+                Ls.sort()
+                let hi = Double(Ls[Int(0.3 * Float(n - 1))])
+                let amounts: [Double] = [-25, -45, -65]
+                let imgN = img
+                let outs = Par.map(amounts.count) { k -> AstroImage in
+                    var v = VectraParams()
+                    v.saturation = [Double](repeating: amounts[k], count: 6)
+                    v.rangeEnabled = true; v.rangeMin = 0; v.rangeMax = hi; v.feather = 0.25; v.shadowAuthority = 0
+                    return VectraOp.apply(imgN, v)
+                }
+                var pick: (Int, Float, Float)?
+                for k in 0..<amounts.count {
+                    let d = err(outs[k]), lc = laneChroma(outs[k])
+                    let ok = d <= e * 1.01 && lc < c0 - 0.1
+                    p.diagnostics.append(String(format: "Neutral dark lanes %.0f %%: lane chroma %.1f → %.1f (reference %.1f); score %.2f → %.2f",
+                                                amounts[k], c0, lc, target, e, d) + (ok ? "" : " — ✗"))
+                    if ok, abs(lc - target) < abs((pick?.2 ?? c0) - target) { pick = (k, d, lc) }
+                }
+                if let pk = pick {
+                    var v = VectraParams()
+                    v.saturation = [Double](repeating: amounts[pk.0], count: 6)
+                    v.rangeEnabled = true; v.rangeMin = 0; v.rangeMax = hi; v.feather = 0.25; v.shadowAuthority = 0
+                    p.ops.append(.vectra(v)); img = outs[pk.0]; e = pk.1
+                }
             }
         }
         p.deltaEAfter = e
+        p.diagnostics.append("Final: " + terms(img, speckleBase).text)
+        p.diagnostics.append("Tones after: " + thirdsText(img))
         p.scoreBefore = p.deltaEBefore
         p.scoreAfter = e
 
@@ -2592,6 +2936,7 @@ enum Matcher {
             case .curves(let c): img = CurvesOp.apply(img, c)
             case .vectra(let v): img = VectraOp.apply(img, v)
             case .lct(let l): img = LocalContrastOp.apply(img, l)
+            case .scnr(let g): img = SCNROp.apply(img, g)
             case .nxt: continue
             }
             out.append((op, img))
@@ -2789,10 +3134,13 @@ final class MatchModel: ObservableObject {
         // The stretched image still has its stars (same framing as the processed one): used to align.
         // Prefer the star layer from Star removal (stars only), else the stretched image; also look in the
         // work folder, so earlier runs can be used.
-        var candidates: [URL] = [pipe.output(.starRemoval, "HO stars"), pipe.output(.starRemoval, "SO stars"),
-                                 pipe.output(.stretch, "HO"), pipe.output(.stretch, "SO")].compactMap { $0 }
+        // (a broadband colour image has one item, "RGB", instead of the lines)
+        var candidates: [URL] = (["RGB stars", "H stars", "O stars", "S stars"].map { pipe.output(.starRemoval, $0) }
+                                 + ["RGB", "H", "O", "S"].map { pipe.output(.stretch, $0) }).compactMap { $0 }
         if let dir = pipe.workDir {
-            for f in ["06_stars_HO.fits", "06_stars_SO.fits", "05_stretch_HO.fits", "05_stretch_SO.fits"] {
+            for f in ["07_stars_RGB.fits", "06_stretch_RGB.fits",
+                      "07_stars_H.fits", "07_stars_O.fits", "07_stars_S.fits", "06_stretch_H.fits", "06_stretch_O.fits",
+                      "06_stars_HO.fits", "06_stars_SO.fits", "05_stretch_HO.fits", "05_stretch_SO.fits"] {
                 candidates.append(dir.appendingPathComponent(f))
             }
         }
@@ -2916,6 +3264,10 @@ final class MatchModel: ObservableObject {
         lines.append("  Preview of the proposal: \(f(show))")
         let cores = ProcessInfo.processInfo.activeProcessorCount
         lines.append("  (\(cores) cores; working size \(LookMatch.workSide) px)")
+        if !p.diagnostics.isEmpty {
+            lines.append("🔎 Match Reference diagnostics:")
+            lines += p.diagnostics.map { "  " + $0 }
+        }
         for l in lines { pipe.addLog(l) }
     }
 
@@ -3265,10 +3617,14 @@ struct MatchDialog: View {
 
             SectionTitle("Tools the match may use")
             IToggle("NarrowbandNormalization (palette and line balance)", isOn: $model.tools.nbn)
+                .disabled(proc.colourImage)
+                .help(proc.colourImage ? "Not used for broadband colour: its channels are red, green and blue light, not S, H and O lines." : "")
                 .help("Chooses the palette and the OIII / SII boosts. It rebuilds the colours from the S, H and O images, so it can also undo an earlier colour treatment.")
             IToggle("Curves (tone)", isOn: $model.tools.curves)
             IToggle("Vector Color Grading (hue and saturation)", isOn: $model.tools.vectra)
             IToggle("Local Contrast & Texture (detail)", isOn: $model.tools.lct)
+            IToggle("Green cast removal", isOn: $model.tools.scnr)
+                .help("Takes a green tint out (SCNR), as much as brings the image closer to the reference")
             IToggle("Colour balance per tone (red, green, blue curves)", isOn: $model.tools.colourCurves)
                 .disabled(!model.tools.curves)
             IToggle("Masked corrections (shadows / midtones / highlights)", isOn: $model.tools.masks)
@@ -3392,6 +3748,9 @@ struct ComparePreview: View {
         return min((paneW - 16) / CGFloat(img.width), (areaSize.height - 16) / CGFloat(img.height))
     }
     private func setZoom(_ z: CGFloat) {
+        // leaving Fit (which grows around the middle while pinching): continue from the middle, not from
+        // wherever the zoomed view was last, so the picture does not jump
+        if zoomFit { center = CGPoint(x: 0.5, y: 0.5); centerRight = CGPoint(x: 0.5, y: 0.5) }
         let m = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, z))
         magnification = m
         magnificationRight = m
@@ -3516,6 +3875,40 @@ struct ComparePreview: View {
     }
 }
 
+
+/// The parts of Match Reference's score for one image (lower is closer to the reference).
+struct MatchTerms {
+    var colour: Float = 0, distribution: Float = 0, noise: Float = 0, clip: Float = 0
+    var detail: Float = 0, outside: Float = 0, shadows: Float = 0, edges: Float = 0
+    var total: Float { colour + distribution + noise + clip + detail + outside + shadows + edges }
+    var parts: [(String, Float)] {
+        [("ΔE", colour), ("tones/chroma", distribution), ("noise", noise), ("clipping", clip),
+         ("detail", detail), ("outside", outside), ("shadows", shadows), ("colour edges", edges)]
+    }
+    var text: String {
+        let shown: [(String, Float)] = parts.filter { (x: (String, Float)) -> Bool in x.0 == "ΔE" || x.1 > 0.005 }
+        let items: [String] = shown.map { (x: (String, Float)) -> String in x.0 + " " + String(format: "%.2f", x.1) }
+        return String(format: "%.2f", total) + " (" + items.joined(separator: ", ") + ")"
+    }
+    /// The parts that got worse against another score, largest first (why a step was rejected).
+    func worse(than o: MatchTerms) -> String {
+        let mine = parts, theirs = o.parts
+        var d: [(String, Float)] = []
+        for k in 0..<mine.count where mine[k].1 - theirs[k].1 > 0.05 { d.append((mine[k].0, mine[k].1 - theirs[k].1)) }
+        d.sort { (x: (String, Float), y: (String, Float)) -> Bool in x.1 > y.1 }
+        if d.isEmpty { return "too little gain" }
+        let items: [String] = d.map { (x: (String, Float)) -> String in x.0 + " +" + String(format: "%.2f", x.1) }
+        return items.joined(separator: ", ")
+    }
+}
+
+/// Diagnostic lines collected from parallel work.
+final class MatchDiag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var lines: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
 
 /// Where Match Reference spends its time: the stages (marked by its progress messages) and the scoring
 /// of candidates (summed over all cores, so it can exceed the wall-clock time).

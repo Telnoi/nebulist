@@ -8,6 +8,8 @@
 #
 #   bash build.sh             universal app (Apple Silicon + Intel)
 #   bash build.sh --native    only for the processor of this Mac (faster, for testing)
+#   bash build.sh --dev       fastest rebuild for testing on this Mac: this processor only, the compiler's
+#                             module cache kept between builds, optimisation spread over all cores
 #   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.tar.xz / .zip (+ .sha256)
 #
 # Needs Xcode or the Command Line Tools (xcode-select --install).
@@ -24,19 +26,27 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$MODE" = "--native" ]; then
+EXTRA=()
+if [ "$MODE" = "--native" ] || [ "$MODE" = "--dev" ]; then
   ARCHS="$(uname -m)"
 else
   ARCHS="arm64 x86_64"
 fi
 
-rm -rf build
+if [ "$MODE" = "--dev" ]; then
+  # keep build/obj (the module cache: SwiftUI and AppKit are not prepared again every time)
+  rm -rf "$APP"
+  # one optimisation pass over the whole program, its code generation on every core
+  EXTRA=(-wmo -num-threads "$(sysctl -n hw.ncpu)")
+else
+  rm -rf build
+fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/obj
 
 SLICES=()
 for ARCH in $ARCHS; do
   echo "Compiling for ${ARCH} (macOS ${MIN_MACOS} and later)..."
-  swiftc -O -swift-version 5 -parse-as-library \
+  swiftc -O ${EXTRA[@]+"${EXTRA[@]}"} -swift-version 5 -parse-as-library \
     -target "${ARCH}-apple-macos${MIN_MACOS}" \
     -module-cache-path "build/obj/cache-${ARCH}" \
     -framework SwiftUI -framework AppKit -framework Accelerate -framework ImageIO -framework CoreGraphics -lcompression \

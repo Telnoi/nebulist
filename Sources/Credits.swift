@@ -23,8 +23,11 @@ struct CreditEntry: Identifiable {
 }
 
 enum Credits {
+    /// The version number alone (e.g. "1.1.0").
+    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+
     static let version: String = {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return b.isEmpty ? v : "\(v) (\(b))"
     }()
@@ -34,10 +37,18 @@ enum Credits {
          "These tools are Swift re-implementations. All credit for the original methods belongs to their authors.",
          [
             CreditEntry(name: "VeraLux", by: "Riccardo Paterniti",
-                        usedFor: "NarrowbandNormalization's line normalisation (Alchemy), Curves (Curves), Vector Color Grading (Vectra), Local Contrast & Texture (Revela) and Star composer's star stretch and blending (StarComposer). Because these parts derive from GPL code, Nebulist uses the same licence.",
+                        usedFor: "NarrowbandNormalization's line normalisation (Alchemy), Curves (Curves), Vector Color Grading (Vectra), Local Contrast & Texture (Revela), Star composer's star stretch and blending (StarComposer), and the HyperMetric stretch for broadband colour images with its modes, sensor profiles and settings (HyperMetric Stretch). Because these parts derive from GPL code, Nebulist uses the same licence.",
                         licence: "GPL-3.0-or-later, © 2025 Riccardo Paterniti",
                         links: [("Source (siril-scripts, folder VeraLux)", "https://gitlab.com/free-astro/siril-scripts"),
                                 ("Siril script list", "https://siril.readthedocs.io/en/stable/scripts/python-scripts-list.html")]),
+            CreditEntry(name: "Generalised Hyperbolic Stretch (GHS)", by: "Mike Cranfield and Dave Payne",
+                        usedFor: "The highlight protection and Highlight ceiling of the stretch (step 8) and the Scientific mode of the HyperMetric stretch (Log D, Protect b). Written from the published equations.",
+                        licence: "No code included",
+                        links: [("GHS", "https://ghsastro.co.uk")]),
+            CreditEntry(name: "Siril", by: "Free-Astro team",
+                        usedFor: "The display autostretch for linear images (Display: Auto), ideas of the background extraction and of spectrophotometric colour calibration. Written from scratch; Siril is also where the VeraLux scripts live.",
+                        licence: "GPL-3.0-or-later; no code included",
+                        links: [("siril.org", "https://siril.org"), ("Source", "https://gitlab.com/free-astro/siril")]),
             CreditEntry(name: "NarrowbandNormalization", by: "Bill Blanshan and Mike Cranfield (Cosmic Photons)",
                         usedFor: "The controls and palettes of the NarrowbandNormalization tool (written from scratch from the published behaviour).",
                         licence: "Free PixInsight process; no code included",
@@ -48,7 +59,7 @@ enum Credits {
                         licence: "No code included",
                         links: [("PSCM", "https://drraupach.github.io/PSCM/")]),
             CreditEntry(name: "PixInsight", by: "Pleiades Astrophoto",
-                        usedFor: "Ideas of CatalogStarColor, LRGBCombination and the midtones transfer function; the XPSD Gaia database format as defined in the open-source PixInsight Class Library (PCL). Written from scratch; no PCL code included.",
+                        usedFor: "Ideas of CatalogStarColor, LRGBCombination, SpectrophotometricColorCalibration (colour calibration, step 5), DynamicBackgroundExtraction (built-in background extraction), SCNR (Green Cast Removal) and the midtones transfer function; the XPSD Gaia database format as defined in the open-source PixInsight Class Library (PCL). Written from scratch; no PCL code included.",
                         licence: "PCL: PixInsight Class Library License",
                         links: [("PixInsight", "https://pixinsight.com"), ("PCL source", "https://gitlab.com/pixinsight/PCL")]),
          ]),
@@ -78,14 +89,18 @@ enum Credits {
          "Run as separate programs; none of their code is included in Nebulist.",
          [
             CreditEntry(name: "GraXpert", by: "Steffen Hirtle and contributors",
-                        usedFor: "Background extraction (step 3).", licence: "GPL-3.0",
+                        usedFor: "AI background extraction (step 4), deconvolution (step 6) and denoising (step 7).", licence: "GPL-3.0",
                         links: [("graxpert.com", "https://graxpert.com"), ("Source", "https://github.com/Steffenhir/GraXpert")]),
             CreditEntry(name: "BlurXTerminator, NoiseXTerminator, StarXTerminator", by: "Russell Croman, RC-Astro",
                         usedFor: "Deconvolution, noise reduction and star removal.", licence: "Commercial; own licence required",
                         links: [("rc-astro.com", "https://www.rc-astro.com")]),
-            CreditEntry(name: "SyQon Starless", by: "SyQon",
-                        usedFor: "Star removal (alternative).", licence: "See SyQon's terms",
-                        links: [("syqon.eu", "https://syqon.eu")]),
+            CreditEntry(name: "SyQon Studio (Axiom, Prism, Parallax, DeepGradient) and SyQon Starless", by: "SyQon",
+                        usedFor: "Background extraction (DeepGradient), deconvolution (Parallax), noise reduction (Prism) and star removal (Axiom, Starless), through SyQon Studio's syqon-cli.",
+                        licence: "SyQon's terms; free and licensed models",
+                        links: [("syqon.eu", "https://syqon.eu"), ("CLI reference", "https://syqon.eu/develop")]),
+            CreditEntry(name: "StarNet2", by: "Mikita Misiura",
+                        usedFor: "Star removal (alternative).", licence: "Free; © Mikita Misiura, own terms",
+                        links: [("starnetastro.com", "https://starnetastro.com")]),
             CreditEntry(name: "llama.cpp", by: "The ggml-org authors",
                         usedFor: "Runs the optional local AI model of the Signature builder (downloaded on request).", licence: "MIT",
                         links: [("Source", "https://github.com/ggml-org/llama.cpp")]),
