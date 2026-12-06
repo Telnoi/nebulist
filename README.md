@@ -47,8 +47,13 @@ All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/
   **Background contrast** slider.
 - **Green Cast Removal (SCNR)**: a new Processing tool with a live preview.
 - **Large scale** contrast in Local Contrast & Texture, to shape big, faint dark nebulae.
-- **Selections** (rectangle, ellipse, custom outline, Magic Fill) that limit Curves, Vector
-  Color Grading and Local Contrast & Texture to part of the image.
+- **Selection tools** for Curves, Vector Color Grading and Local Contrast & Texture:
+  rectangle, ellipse, custom outline (closes itself with a smooth curve) and Magic Fill
+  (click or drag across areas of similar colour, with a tolerance), with feather, invert and
+  an Outside dimmer while you work. A selection combines with each tool's own masks: Range
+  Limiting and Colour Range in Curves, the picked colour or automatic mask in Vector Color
+  Grading, and Shadow Authority and Large scale in Local Contrast & Texture. Show mask (M)
+  shows the combined result.
 - **More external tools**: GraXpert deconvolution and denoising, SyQon Studio (Parallax,
   Prism, Axiom) and StarNet2, next to RC-Astro's tools and SyQon Starless.
 - **Crop** also removes the coloured fringes where the stacked frames do not overlap.
