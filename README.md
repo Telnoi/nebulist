@@ -1,28 +1,85 @@
 # Nebulist
 
-**Nebulist** is a free macOS app that takes narrowband stacks from a DWARFLAB Draco / Dwarf
-smart telescope (SHO dual duo-band edition) all the way to a finished, signed image ready to
-share, in 13 guided steps.
+**Nebulist** is a free macOS app that takes astrophotography stacks all the way to a finished,
+signed image ready to share, in 14 guided steps. It was made for the DWARFLAB Draco / Dwarf
+smart telescopes (SHO dual duo-band edition) and, since version 1.1, works with **any mix of
+narrowband and broadband stacks**: dual-band colour files, separate monochrome line stacks,
+three-plane S/H/O files, RGB colour stacks and HaRGB.
 
-<p align="center"><em>Load stacks → Crop → Background extraction → Deconvolution → Noise reduction →
-Stretch → Star removal → Generate S, H, O → LRGB combination → Processing → Star composer →
-Signature builder → Social Media</em></p>
+<p align="center"><em>Load stacks → Crop → Generate S, H, O → Background extraction →
+Colour calibration → Deconvolution → Noise reduction → Stretch → Star removal →
+LRGB combination → Processing → Star composer → Signature builder → Social Media</em></p>
 
 ## Download
 
 **[⬇️ Download Nebulist 1.1.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.1.0/Nebulist-1.1.0-macOS-universal.tar.xz)**
-(3.6 MB, universal: Apple Silicon and Intel, macOS 13 Ventura or later)
+(universal: Apple Silicon and Intel, macOS 13 Ventura or later)
 
 All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
 
+## What's new in 1.1
+
+### More kinds of data
+
+- **Monochrome stacks**: load S, H and O as separate mono files (from any camera or
+  telescope); each line is recognised from its file name (`- H`, `_OIII`, `/SII` …).
+- **Three-plane files** with S, H and O in one file.
+- **Broadband colour (RGB)** stacks, with their own colour-preserving workflow.
+- **HaRGB**: an Hα stack blended into the red of an RGB image.
+- **TIFF** as well as FITS, at full float precision; mono files stay mono.
+- **Drag and drop several files** at once; they are added to what is already loaded.
+- Steps that do not apply to your data are greyed out (with a note why) and skipped
+  automatically, e.g. Generate S, H, O for separate mono lines or colour calibration for
+  narrowband.
+
+### New tools and steps
+
+- **Colour calibration (new step 5)**: spectrophotometric colour calibration (SPCC) of
+  broadband stacks against Gaia DR3, green cast removal before the stretch, and Hα into RGB.
+- **Built-in background extraction**: automatic, editable samples on empty sky, with S, H and
+  O labels showing where a sample sits on nebulosity; GraXpert 4 (sample-free) and SyQon
+  DeepGradient as alternatives.
+- **HyperMetric stretch** for broadband colour (after VeraLux HyperMetric Stretch):
+  Ready-to-use and Scientific modes, sensor profiles, Log D with automatic calculation,
+  Protect b, star core recovery, colour strategy, linear expansion and adaptive anchor.
+- **Per-line stretch** (S, H, O each their own settings, or linked) with **highlight
+  protection** based on the Generalised Hyperbolic Stretch and a Highlight ceiling, plus a
+  **Background contrast** slider.
+- **Green Cast Removal (SCNR)**: a new Processing tool with a live preview.
+- **Large scale** contrast in Local Contrast & Texture, to shape big, faint dark nebulae.
+- **Selections** (rectangle, ellipse, custom outline, Magic Fill) that limit Curves, Vector
+  Color Grading and Local Contrast & Texture to part of the image.
+- **More external tools**: GraXpert deconvolution and denoising, SyQon Studio (Parallax,
+  Prism, Axiom) and StarNet2, next to RC-Astro's tools and SyQon Starless.
+- **Crop** also removes the coloured fringes where the stacked frames do not overlap.
+
+### Better results and a smoother interface
+
+- **Match Reference** now works for broadband images and gets much closer in colour and
+  contrast: curves fitted to the reference's tone and colour distribution, a score that
+  compares contrast and colour strength (not only the average colour), noise judged against
+  the reference's own grain, darker and better-defined dark nebulae, and a detailed log of
+  every step it tried.
+- **Live LRGB combination**, a **Before/After** view for star removal, and Processing tools
+  you can **reorder by dragging**.
+- **Display** switches to None by itself once the data is stretched; **Live stretch**
+  (space bar) previews the stretch on earlier steps.
+- Overlay scrollbars, so zooming in from Fit no longer makes the image jump.
+- Help that follows the step and tool you are working on, more ⓘ explanations, and text that
+  no longer gets cut off.
+- Projects from 1.0 open and are migrated automatically.
+
+The full list is in the app under **Settings → Version changelist**.
+
 ## Features
 
-- **Guided 13-step workflow**: every step shows before/after, can be re-run, and keeps its
+- **Guided 14-step workflow**: every step shows before/after, can be re-run, and keeps its
   result so you can go back without waiting again. Press Esc to stop anything.
-- **SHO and HOO**: full three-line images from the SII+OIII and Hα+OIII stacks, or bicolour
-  from the Hα+OIII stack only.
+- **Narrowband and broadband**: SHO and HOO from dual-band, mono or three-plane stacks,
+  bicolour from Hα+OIII alone, natural-colour RGB and HaRGB.
 - **Processing tools**: NarrowbandNormalization (palettes and line balance), Curves,
-  Vector Color Grading, Local Contrast & Texture, Noise Reduction, each step undoable.
+  Vector Color Grading, Local Contrast & Texture, Green Cast Removal, Noise Reduction, each
+  step undoable, with selections and a vector scope.
 - **Match Reference**: picks tool settings that give your image the look of a reference
   image of the same object (for example from AstroBin).
 - **Star composer**: plate solving against Gaia DR3, true star colours (Gaia catalogue or
@@ -39,9 +96,10 @@ All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/
 ## Requirements
 
 - macOS 13 Ventura or later, on Apple Silicon or Intel (universal app)
-- For some steps, separately installed programs (not included, see
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
-  - [GraXpert](https://graxpert.com) (free) — background extraction
+- Optional, for some steps: separately installed programs (not included, see
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Background extraction also works with
+  Nebulist's built-in tool.
+  - [GraXpert](https://graxpert.com) (free) — background extraction, deconvolution, noise reduction
   - [RC-Astro](https://www.rc-astro.com) BlurXTerminator, NoiseXTerminator, StarXTerminator
     (commercial) — deconvolution, noise reduction, star removal
   - [SyQon Studio](https://syqon.eu) (free app; some models licensed) — DeepGradient, Parallax,
@@ -75,27 +133,29 @@ bash build.sh            # universal app (Apple Silicon + Intel) in build/Nebuli
 open build/Nebulist.app
 ```
 
-`bash build.sh --native` builds only for the Mac you are on (faster).
+`bash build.sh --native` builds only for the Mac you are on (faster); `bash build.sh --dev` is
+the fastest rebuild for testing on your own Mac.
 `bash build.sh --release` also makes the release downloads (`.tar.xz` and `.zip`) in `dist/`.
 
 ## Privacy
 
 Your images stay on your computer. Nebulist only goes online for:
 
-- Gaia DR3 star queries for plate solving and star colours (ESA Gaia Archive, CDS VizieR or
+- Gaia DR3 star queries for plate solving, star colours and colour calibration (ESA Gaia Archive, CDS VizieR or
   the GAVO Data Center), unless you use a local PixInsight Gaia database;
 - AstroBin searches in Match Reference, when you use them;
 - the optional one-time download of the local AI model (from GitHub and Hugging Face);
-- the social media sites you open in step 13, where you sign in yourself. Nebulist never
+- the social media sites you open in step 14, where you sign in yourself. Nebulist never
   sees your passwords.
 
 ## Credits
 
 Nebulist re-implements several tools of the **VeraLux** suite by **Riccardo Paterniti**
-(Alchemy, Curves, Vectra, Revela, StarComposer; GPL-3.0-or-later,
+(Alchemy, Curves, Vectra, Revela, StarComposer, HyperMetric Stretch; GPL-3.0-or-later,
 <https://gitlab.com/free-astro/siril-scripts>). It also follows methods from
-NarrowbandNormalization by Bill Blanshan and Mike Cranfield, Planck Star Color Mapping by
-DrRaupach, and PixInsight, and uses Gaia DR3 data from ESA. The complete list, with sources,
+NarrowbandNormalization by Bill Blanshan and Mike Cranfield, the Generalised Hyperbolic
+Stretch by Mike Cranfield and Dave Payne, Planck Star Color Mapping by DrRaupach, Siril and
+PixInsight, and uses Gaia DR3 data from ESA. The complete list, with sources,
 licences and the required acknowledgements, is in
 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** and in the app under
 **Settings → About & credits**.
