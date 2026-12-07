@@ -11,9 +11,15 @@ on:
 permissions:
   contents: write
 
+# a newer push stops a run that is still going
+concurrency:
+  group: windows-engine
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-2022
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Prepare the log
@@ -90,7 +96,12 @@ jobs:
                 foreach ($s in @(@{ n = "app-step1.png"; h = "step=0" }, @{ n = "app-step8.png"; h = "step=7" }, @{ n = "app-step4.png"; h = "step=3" })) {
                   $out = "$root\logs\$($s.n)"
                   $p = Start-Process -FilePath $edge -ArgumentList "--headless=new", "--disable-gpu", "--hide-scrollbars",
-                         "--window-size=1500,950", "--virtual-time-budget=6000", "--screenshot=$out", "$base/#$($s.h)" -PassThru -Wait
+                         "--no-first-run", "--user-data-dir=$env:RUNNER_TEMP\edge-shot", "--window-size=1500,950",
+                         "--virtual-time-budget=6000", "--screenshot=$out", "$base/#$($s.h)" -PassThru
+                  # Edge's helper processes outlive it: wait for the picture, not for them
+                  for ($k = 0; $k -lt 60 -and -not (Test-Path $out); $k++) { Start-Sleep -Milliseconds 500 }
+                  Start-Sleep -Milliseconds 500
+                  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
                   "screenshot $($s.n): $(Test-Path $out)" | Tee-Object -FilePath $log -Append
                 }
                 if (($st.stages | Where-Object { $_.id -le 7 -and $_.state -eq "failed" }).Count -gt 0) { $code = 6 }
