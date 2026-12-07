@@ -1,0 +1,3 @@
+.build/
+Core/Engine/
+*.resolved

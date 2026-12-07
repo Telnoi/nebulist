@@ -70,7 +70,12 @@ enum Changelog {
                 ("Processing (step 11)", [
                     "New tool: Green Cast Removal (SCNR), with a live preview.",
                     "Local Contrast & Texture: new Large scale setting that shapes large, faint dark nebulae.",
-                    "Selections (rectangle, ellipse, custom outline, Magic Fill) limit Curves, Vector Color Grading and Local Contrast & Texture to part of the image.",
+                    "Vector Color Grading: linked vectors. Picking a colour links the vectors that carry the colours around the spot (for example Blue and Magenta in a dark nebula); they act as one colour band with one set of sliders, one Spread, an automatic limit to the picked colour's family (so other colours such as orange gas stay untouched) and an optional saturation match. Link or unlink by hand with the chain button; the vector scope shows the band, its spread and its limits.",
+                    "Vector Color Grading: Spread, Brightness and Contrast per colour.",
+                    "Vector Color Grading: Tone protection (Shadows and Highlights) keeps Brightness and Contrast from crushing to black or burning to white, and Show clipping (C) marks the pixels that would.",
+                    "Vector Color Grading: the vector scope floats over the preview; drag it by its bar and resize it by its corners.",
+                    "Selection tools for Curves, Vector Color Grading and Local Contrast & Texture: rectangle, ellipse, custom outline (closes itself with a smooth curve) and Magic Fill (click or drag across areas of similar colour, with a tolerance), with feather, invert and an Outside dimmer while you work.",
+                    "A selection combines with each tool's own masks: Range Limiting and Colour Range in Curves, the picked colour or automatic mask in Vector Color Grading, and Shadow Authority and Large scale in Local Contrast & Texture. Show mask (M) shows the combined result.",
                     "Drag the tools by their ≡ handle to put them in the order you like; the order is remembered.",
                     "More info buttons, among them Green Cast Removal, Large scale and Shadow Authority (and how the two relate).",
                 ]),
@@ -109,23 +114,23 @@ struct ChangelogView: View {
                 ForEach(Changelog.releases) { r in
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Version \(r.version)").font(.title3.weight(.semibold))
+                            Text(LS("Version {0}", r.version)).font(.title3.weight(.semibold))
                             Text(r.date).foregroundStyle(.secondary)
                             if r.version == Credits.shortVersion {
-                                Text("this version")
+                                Text(LS("this version"))
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(Capsule().fill(Color.accentColor.opacity(0.2)))
                             }
                         }
-                        Text(r.summary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(LS(r.summary)).font(.callout).fixedSize(horizontal: false, vertical: true)
                         ForEach(r.groups, id: \.title) { g in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(g.title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Text(LS(g.title).uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 ForEach(g.items, id: \.self) { item in
                                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                                         Text("•").foregroundStyle(.secondary)
-                                        Text(item).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                        Text(LS(item)).font(.callout).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }

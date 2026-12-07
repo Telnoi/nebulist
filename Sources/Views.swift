@@ -20,13 +20,13 @@ struct ContentView: View {
         workflow
             .alert(rerunTitle, isPresented: Binding(get: { pipe.rerunRequest != nil },
                                                     set: { if !$0 { pipe.rerunRequest = nil } })) {
-                Button((pipe.rerunRequest?.later.isEmpty ?? true) ? "Process again" : "Process again and delete later results",
+                Button((pipe.rerunRequest?.later.isEmpty ?? true) ? LS("Process again") : LS("Process again and delete later results"),
                        role: (pipe.rerunRequest?.later.isEmpty ?? true) ? nil : .destructive) {
                     let action = pipe.rerunRequest?.action
                     pipe.rerunRequest = nil
                     action?()
                 }
-                Button("Cancel", role: .cancel) { pipe.rerunRequest = nil }
+                Button(LS("Cancel"), role: .cancel) { pipe.rerunRequest = nil }
             } message: {
                 Text(rerunMessage)
             }
@@ -51,26 +51,26 @@ struct ContentView: View {
 
     private var rerunTitle: String {
         guard let r = pipe.rerunRequest else { return "" }
-        if r.steps.isEmpty { return "Later steps have results" }
-        if r.steps.count == 1 { return "“\(r.steps[0])” has already been processed" }
-        return "\(r.steps.count) steps have already been processed: " + r.steps.joined(separator: ", ")
+        if r.steps.isEmpty { return LS("Later steps have results") }
+        if r.steps.count == 1 { return LS("“{0}” has already been processed", r.steps[0]) }
+        return LS("{0} steps have already been processed: ", r.steps.count) + r.steps.joined(separator: ", ")
     }
 
     private var rerunMessage: String {
         guard let r = pipe.rerunRequest else { return "" }
-        var t = r.steps.isEmpty ? "" : "Its result will be replaced. "
+        var t = r.steps.isEmpty ? "" : LS("Its result will be replaced. ")
         if !r.later.isEmpty {
             t += "This also deletes the results of the later workflow step\(r.later.count == 1 ? "" : "s"): "
                 + r.later.joined(separator: ", ")
                 + ". They are made from this step's result, so they must be processed again; their files in the work folder go to the Trash. Images you saved yourself are kept."
         }
-        return t + "\n\nPress Process again to continue, or Cancel to keep everything."
+        return t + LS("\n\nPress Process again to continue, or Cancel to keep everything.")
     }
 
     private var workflow: some View {
         NavigationSplitView {
             Sidebar()
-                .navigationSplitViewColumnWidth(min: 250, ideal: 280)
+                .navigationSplitViewColumnWidth(min: StageRow.minSidebarWidth, ideal: max(280, StageRow.minSidebarWidth))
         } detail: {
             if pipe.selectedStage == .processing {
                 ProcessingView()
@@ -92,6 +92,18 @@ struct ContentView: View {
                 }
             }
         }
+        .navigationTitle("")
+        .toolbar {
+            // the app's name, then the language switch and the bug tracker (the window's own title is hidden)
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 10) {
+                    Text("Nebulist").font(.system(size: 15, weight: .bold)).fixedSize()
+                    LanguageMenu()
+                    BugTrackerButton()
+                }
+            }
+            ToolbarItem(placement: .primaryAction) { HeaderMark(step: pipe.selectedStage.rawValue) }
+        }
     }
 
     /// The middle of the window follows the step and, in Background extraction, the method: the built-in
@@ -103,11 +115,11 @@ struct ContentView: View {
 
 
     static func backgroundBanner(_ pipe: Pipeline) -> String {
-        guard pipe.settings.backgroundEnabled else { return "Background extraction is off: " + (pipe.colourWorkflow ? "the colour image goes on unchanged." : "the lines go on unchanged.") }
+        guard pipe.settings.backgroundEnabled else { return LS("Background extraction is off: ") + (pipe.colourWorkflow ? "the colour image goes on unchanged." : LS("the lines go on unchanged.")) }
         switch pipe.settings.backgroundMethod {
-        case .graxpert: return "GraXpert (AI) finds the background by itself, no samples needed. Run the step, then compare Before, After and the removed Background."
-        case .graxpertSampleFree: return "GraXpert (sample-free) models the background without samples. Run the step, then compare Before, After and the removed Background."
-        case .deepGradient: return "SyQon DeepGradient removes the gradient by itself, no samples needed. Run the step, then compare Before, After and the removed Background."
+        case .graxpert: return LS("GraXpert (AI) finds the background by itself, no samples needed. Run the step, then compare Before, After and the removed Background.")
+        case .graxpertSampleFree: return LS("GraXpert (sample-free) models the background without samples. Run the step, then compare Before, After and the removed Background.")
+        case .deepGradient: return LS("SyQon DeepGradient removes the gradient by itself, no samples needed. Run the step, then compare Before, After and the removed Background.")
         case .native: return ""
         }
     }
@@ -117,6 +129,7 @@ struct ContentView: View {
 // MARK: - Sidebar
 
 struct Sidebar: View {
+    @Environment(\.footerInset) private var footerInset
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
@@ -159,11 +172,11 @@ struct Sidebar: View {
                     FolderRow(url: pipe.outputFolder, fallback: pipe.inputFolder) { pipe.outputFolder = $0 }
                 } header: {
                     HStack(spacing: 4) {
-                        Text("Stacks")
+                        Text(LS("Stacks"))
                         InfoButton(text: SourcesList.explanation)
                     }
                 }
-                Section("Workflow") {
+                Section(LS("Workflow")) {
                     ForEach(Stage.allCases) { stage in
                         StageRow(stage: stage, state: rowState(stage), tool: pipe.stageTool(stage),
                                  notApplicable: pipe.notApplicable(stage))
@@ -189,7 +202,7 @@ struct Sidebar: View {
             VStack(spacing: 8) {
                 if pipe.running {
                     Button(role: .cancel) { pipe.cancel() } label: {
-                        Label("Cancel", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                        Label(LS("Cancel"), systemImage: "stop.fill").frame(maxWidth: .infinity)
                     }
                 } else {
                     Button {
@@ -197,32 +210,137 @@ struct Sidebar: View {
                             Task { await auto.run(pipe: pipe, proc: proc, comp: comp) }
                         }
                     } label: {
-                        Label("Run steps 1–\(auto.lastStage.rawValue + 1)", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        Label(LS("Run steps 1–{0}", auto.lastStage.rawValue + 1), systemImage: "play.fill").frame(maxWidth: .infinity)
                     }
                     .keyboardShortcut("r")
                     .buttonStyle(.borderedProminent)
                     .disabled(!pipe.canRun || auto.running)
-                    .help("Runs every step up to the one chosen under Automatic processing, with the loaded recipe")
+                    .help(LS("Runs every step up to the one chosen under Automatic processing, with the loaded recipe"))
                     Button {
                         let stage = pipe.selectedStage
                         pipe.confirmRerun(from: stage, through: auto.lastStage, alsoDone: laterDone) {
                             Task { await auto.run(from: stage, pipe: pipe, proc: proc, comp: comp) }
                         }
                     } label: {
-                        Label("Run from “\(pipe.selectedStage.title)”", systemImage: "forward.fill")
+                        Label(LS("Run from “{0}”", pipe.selectedStage.title), systemImage: "forward.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .disabled(!pipe.canRun || auto.running || !canRunFrom(pipe.selectedStage))
                 }
                 if pipe.finalFile != nil {
                     Button { pipe.revealFinal() } label: {
-                        Label("Show final FIT in Finder", systemImage: "folder").frame(maxWidth: .infinity)
+                        Label(LS("Show final FIT in Finder"), systemImage: "folder").frame(maxWidth: .infinity)
                     }
                 }
             }
             .padding(10)
+            // the sidebar runs under the window's shortcut footer: keep its buttons above it
+            .padding(.bottom, footerInset)
+        }
+        // the top bar runs across the sidebar too, in one colour
+        .background(UnifiedTitlebar().frame(width: 0, height: 0))
+        .background(alignment: .top) { TitlebarBackdrop() }
+    }
+}
+
+/// Keeps the sidebar below the title bar, so the toolbar is one even bar across the whole window, in a
+/// window and in full screen (where the toolbar moves into its own window when the menu bar shows).
+/// SwiftUI's split view lets the sidebar run up under the title bar with its own tint; this turns that off.
+struct UnifiedTitlebar: NSViewRepresentable {
+    final class Probe: NSView {
+        private var observers: [NSObjectProtocol] = []
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            apply()
+            let names: [Notification.Name] = [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+                                              NSWindow.didExitFullScreenNotification, NSWindow.didResizeNotification,
+                                              NSWindow.didBecomeKeyNotification]
+            for n in names {
+                observers.append(NotificationCenter.default.addObserver(forName: n, object: window, queue: .main) { [weak self] _ in
+                    self?.apply()
+                })
+            }
+            // in full screen the toolbar has a window of its own, which moves and resizes as the menu bar shows
+            for n in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didUpdateNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { note in
+                    guard let w = note.object as? NSWindow,
+                          String(describing: type(of: w)).contains("ToolbarFullScreen") else { return }
+                    Self.evenFullScreenToolbar(log: false)
+                })
+            }
+        }
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+        func apply() {
+            guard let window else { return }
+            if !loggedWindow {
+                loggedWindow = true
+                let splits = Self.splitControllers(window.contentViewController)
+                print("[titlebar] split controllers: \(splits.count), full height: \(splits.map { $0.splitViewItems.map(\.allowsFullHeightLayout) })")
+            }
+            window.titlebarSeparatorStyle = .line
+            // the name is drawn in the toolbar, before the language and bug buttons; the window's own title stays
+            // (empty) so the toolbar keeps its gap and the header graphic stays on the right
+            window.titleVisibility = .visible
+            if !window.title.isEmpty { window.title = "" }
+            NSApp.changeWindowsItem(window, title: "Nebulist", filename: false)
+            if window.styleMask.contains(.fullScreen) {
+                Self.evenFullScreenToolbar(log: !loggedFullScreen); loggedFullScreen = true
+                // the toolbar's own window may only be set up after the switch
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Self.evenFullScreenToolbar(log: false) }
+            }
+            for split in Self.splitControllers(window.contentViewController) {
+                if let first = split.splitViewItems.first, first.allowsFullHeightLayout {
+                    first.allowsFullHeightLayout = false
+                }
+                for item in split.splitViewItems { item.titlebarSeparatorStyle = .line }
+            }
+            // SwiftUI can set it again while it lays out the window
+            DispatchQueue.main.async { [weak self] in
+                guard let window = self?.window else { return }
+                for split in Self.splitControllers(window.contentViewController) {
+                    if let first = split.splitViewItems.first, first.allowsFullHeightLayout { first.allowsFullHeightLayout = false }
+                }
+            }
+        }
+
+        private var loggedFullScreen = false
+        private var loggedWindow = false
+
+        /// In full screen the toolbar lives in a window of its own, which gives the sidebar's part the sidebar's
+        /// tint when the menu bar slides down: give that part the title bar material too.
+        static func evenFullScreenToolbar(log: Bool) {
+            for w in NSApp.windows where String(describing: type(of: w)).contains("ToolbarFullScreen") {
+                var found: [String] = []
+                func walk(_ v: NSView) {
+                    if let e = v as? NSVisualEffectView {
+                        found.append("\(e.material.rawValue)/\(e.blendingMode.rawValue)@\(Int(e.frame.minX))-\(Int(e.frame.maxX))")
+                        // every part the same title bar material, blended only within the toolbar's own window:
+                        // blending with what lies behind it would let the sidebar's tint show through on the left
+                        EvenEffect.fix(e)
+                        EvenEffect.watch(e)
+                    }
+                    v.subviews.forEach(walk)
+                }
+                if let root = w.contentView?.superview ?? w.contentView { walk(root) }
+                if log { print("[titlebar] full-screen toolbar window \(type(of: w)): effect views \(found)") }
+            }
+        }
+
+        static func splitControllers(_ vc: NSViewController?) -> [NSSplitViewController] {
+            guard let vc else { return [] }
+            var out: [NSSplitViewController] = []
+            if let s = vc as? NSSplitViewController { out.append(s) }
+            for c in vc.children { out += splitControllers(c) }
+            return out
         }
     }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ v: Probe, context: Context) { v.apply() }
 }
 
 struct FileRow: View {
@@ -234,12 +352,12 @@ struct FileRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.caption).foregroundStyle(.secondary)
-                Text(url?.lastPathComponent ?? "Not chosen")
+                Text(url?.lastPathComponent ?? LS("Not chosen"))
                     .lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(url == nil ? .secondary : .primary)
             }
             Spacer()
-            Button("Choose…") {
+            Button(LS("Choose…")) {
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = [UTType(filenameExtension: "fits"), UTType(filenameExtension: "fit"),
                                              UTType(filenameExtension: "fts")].compactMap { $0 }
@@ -288,7 +406,7 @@ struct SourcesList: View {
         if pipe.analysingSources {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Recognising the stacks…").font(.caption).foregroundStyle(.secondary)
+                Text(LS("Recognising the stacks…")).font(.caption).foregroundStyle(.secondary)
             }
         }
         if let m = pipe.sourceMessage {
@@ -299,18 +417,18 @@ struct SourcesList: View {
         }
         if !pipe.sources.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Lines").font(.caption).foregroundStyle(.secondary)
+                Text(LS("Lines")).font(.caption).foregroundStyle(.secondary)
                 Text(pipe.lines.isEmpty ? "none" : pipe.lines.map(\.name).joined(separator: " · "))
                     .font(.caption.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Result: " + pipe.paletteName).font(.caption).foregroundStyle(.secondary)
+                Text(LS("Result: ") + pipe.paletteName).font(.caption).foregroundStyle(.secondary)
             }
         }
         HStack {
-            Button("Open…") { if let urls = choose() { pipe.assign(urls: urls) } }
-                .help("Opens stacks in place of the current ones (several files can be chosen together)")
+            Button(LS("Open…")) { if let urls = choose() { pipe.assign(urls: urls) } }
+                .help(LS("Opens stacks in place of the current ones (several files can be chosen together)"))
             Button("Add…") { if let urls = choose() { pipe.add(urls: urls) } }
-                .help("Adds stacks to the current ones, for example a mono SII stack next to a Draco file")
+                .help(LS("Adds stacks to the current ones, for example a mono SII stack next to a Draco file"))
                 .disabled(pipe.sources.isEmpty)
         }
         .controlSize(.small)
@@ -321,7 +439,7 @@ struct SourcesList: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = StackFile.contentTypes
         panel.allowsMultipleSelection = true
-        panel.message = "Choose one or more stacks"
+        panel.message = LS("Choose one or more stacks")
         return panel.runModal() == .OK && !panel.urls.isEmpty ? panel.urls : nil
     }
 }
@@ -333,13 +451,13 @@ struct SourceRow: View {
     let src: InputSource
 
     private var basisText: (String, Color) {
-        if src.kind == .ignore { return ("not used", .secondary) }
+        if src.kind == .ignore { return (LS("not used"), .secondary) }
         switch src.basis {
-        case "header": return ("from the header", .green)
-        case "file name": return ("from the file name", .green)
-        case "you": return ("set by you", .secondary)
-        case "image": return (src.guessed ? "from the image · please check" : "recognised from the image", src.guessed ? .orange : .blue)
-        default: return ("please check", .orange)
+        case "header": return (LS("from the header"), .green)
+        case "file name": return (LS("from the file name"), .green)
+        case "you": return (LS("set by you"), .secondary)
+        case "image": return (src.guessed ? "from the image · please check" : LS("recognised from the image"), src.guessed ? .orange : .blue)
+        default: return (LS("please check"), .orange)
         }
     }
 
@@ -356,7 +474,7 @@ struct SourceRow: View {
                     Image(systemName: "minus.circle")
                 }
                 .buttonStyle(.borderless)
-                .help("Remove this stack")
+                .help(LS("Remove this stack"))
                 .disabled(pipe.running)
             }
             Picker("", selection: Binding(get: { src.kind }, set: { pipe.setKind($0, for: src.id) })) {
@@ -365,7 +483,7 @@ struct SourceRow: View {
             .labelsHidden()
             .controlSize(.small)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help(src.kind.rawValue)
+            .help(LS(src.kind.rawValue))
             .disabled(pipe.running)
             wrapped(src.label)
                 .help(src.url.path)
@@ -401,13 +519,13 @@ struct DetectedLayerRow: View {
             HStack {
                 Text(label).font(.caption).foregroundStyle(.secondary)
                 if let l = layer, l.role != nil {
-                    Text("detected from header").font(.caption2).foregroundStyle(.green)
+                    Text(LS("detected from header")).font(.caption2).foregroundStyle(.green)
                 }
             }
             if let l = layer {
                 Text(l.label).font(.callout).lineLimit(1).truncationMode(.tail)
             } else {
-                Text("Not found").font(.callout).foregroundStyle(.secondary)
+                Text(LS("Not found")).font(.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -423,7 +541,7 @@ struct LayerPicker: View {
             HStack {
                 Text(label).font(.caption).foregroundStyle(.secondary)
                 if let sel = selection, let l = layers.first(where: { $0.index == sel }), l.role != nil {
-                    Text("detected from header").font(.caption2).foregroundStyle(.green)
+                    Text(LS("detected from header")).font(.caption2).foregroundStyle(.green)
                 }
             }
             Picker("", selection: $selection) {
@@ -476,12 +594,12 @@ struct FolderRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Default output folder").font(.caption).foregroundStyle(.secondary)
+            Text(LS("Default output folder")).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 5) {
                 Image(systemName: folder?.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
                       ? "house" : "folder")
                     .foregroundStyle(.secondary)
-                Text(folder?.lastPathComponent ?? "The folder of your stacks")
+                Text(folder?.lastPathComponent ?? LS("The folder of your stacks"))
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let f = folder {
@@ -491,12 +609,12 @@ struct FolderRow: View {
                         Image(systemName: "arrow.up.forward.square")
                     }
                     .buttonStyle(.borderless)
-                    .help("Show in Finder")
+                    .help(LS("Show in Finder"))
                 }
             }
             .help(folder.map { $0.path + (url == nil ? " (the folder your stacks are in)" : "") }
-                  ?? "Results are saved in the folder your stacks are in, unless you choose another")
-            Button("Alternative output folder…") {
+                  ?? LS("Results are saved in the folder your stacks are in, unless you choose another"))
+            Button(LS("Alternative output folder…")) {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
@@ -504,7 +622,7 @@ struct FolderRow: View {
                 if panel.runModal() == .OK, let u = panel.url { onPick(u) }
             }
             .controlSize(.small)
-            .help("Save the results in another folder instead of the folder your stacks are in")
+            .help(LS("Save the results in another folder instead of the folder your stacks are in"))
         }
     }
 }
@@ -521,10 +639,25 @@ struct StageRow: View {
             Image(systemName: stage.icon).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(stage.rawValue + 1). \(stage.title)")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                // wraps onto more lines (between words) when the sidebar is narrow, instead of being cut off
                 Text(tool ?? stage.tool).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(nil)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .opacity(notApplicable ? 0.45 : 1)
-            Spacer()
+            .layoutPriority(1)
+            Spacer(minLength: 4)
+            statusMark
+                .frame(width: 18, alignment: .center)
+        }
+        .padding(.vertical, 2)
+        .help(helpText)
+    }
+
+    @ViewBuilder private var statusMark: some View {
             switch state {
             case .pending:
                 EmptyView()
@@ -537,14 +670,25 @@ struct StageRow: View {
             case .failed:
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             }
-        }
-        .padding(.vertical, 2)
-        .help(helpText)
+    }
+
+    /// The narrowest the sidebar may get: the longest step title ("4. Background extraction") on one
+    /// line, plus the icon, the status mark and the list's margins.
+    /// Measured in the interface language (German titles are longer), so computed each time.
+    static var minSidebarWidth: CGFloat {
+        // sidebars can use a larger font (System Settings → Sidebar icon size): measure at the largest
+        let font = NSFont.systemFont(ofSize: 15)
+        let widest = Stage.allCases.map { s -> CGFloat in
+            ("\(s.rawValue + 1). \(s.title)" as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 180
+        // icon 20 + spacing 10 + spacing 4 + status mark 18 + spacing 10 + row, selection and list insets
+        // and the scroll bar ~ 60
+        return ceil(widest + 20 + 10 + 4 + 18 + 10 + 60)
     }
 
     private var helpText: String {
         if case .failed(let m) = state { return m }
-        if notApplicable { return (tool ?? stage.tool) + ". This step passes the image on unchanged." }
+        if notApplicable { return (tool ?? stage.tool) + LS(". This step passes the image on unchanged.") }
         return tool ?? stage.tool
     }
 }
@@ -694,13 +838,13 @@ struct PreviewPane: View {
         switch stage {
         case .input, .crop:
             let names = pipe.activeSources.map(\.name)
-            let what = names.count == 1 ? "There is one stack: \(names[0])." : "The stacks: " + names.joined(separator: ", ") + "."
-            return "Which loaded stack is shown in the preview. " + what
+            let what = names.count == 1 ? "There is one stack: \(names[0])." : LS("The stacks: ") + names.joined(separator: ", ") + "."
+            return LS("Which loaded stack is shown in the preview. ") + what
                 + (stage == .crop ? " All stacks are cropped to the same area, so they stay aligned." : "")
         case .combine where pipe.colourWorkflow:
-            return "The final colour image: a broadband stack is a colour image from the start, so there is nothing to combine. It is saved as the final FIT unchanged."
+            return LS("The final colour image: a broadband stack is a colour image from the start, so there is nothing to combine. It is saved as the final FIT unchanged.")
         case .combine:
-            return "The combined colour image (\(pipe.palette)) made from the starless lines. " + pipe.combineMappingText
+            return LS("The combined colour image ({0}) made from the starless lines. ", pipe.palette) + pipe.combineMappingText
         case _ where pipe.colourWorkflow && stage >= .extract && pipe.selectedItem != "H":
             let what: String
             switch stage {
@@ -709,45 +853,45 @@ struct PreviewPane: View {
             case .starRemoval: what = " “RGB stars” shows the stars on their own; they are put back in the Star composer."
             default: what = " \(stage.title) works on the colour image as a whole, as the tools are made for colour."
             }
-            return "The broadband colour image (RGB)." + what
+            return LS("The broadband colour image (RGB).") + what
         case .starRemoval:
-            return "Which line is shown: \(lineWords(stageLines)). Each comes as the starless image and as its stars alone (“\(stageLines.first?.rawValue ?? "H") stars”); the stars are put back later in the Star composer."
+            return LS("Which line is shown: {0}. Each comes as the starless image and as its stars alone (“{1} stars”); the stars are put back later in the Star composer.", lineWords(stageLines), stageLines.first?.rawValue ?? "H")
         case .extract where pipe.monoLinesOnly:
-            return "Which line is shown: \(lineWords(stageLines)). Each comes from its own mono stack and is passed on unchanged here."
+            return LS("Which line is shown: {0}. Each comes from its own mono stack and is passed on unchanged here.", lineWords(stageLines))
         case .extract:
-            return "Which line is shown: \(lineWords(stageLines)). Here the lines are taken out of the stacks; entries such as “O from HO” show one stack's contribution before the stacks are merged."
+            return LS("Which line is shown: {0}. Here the lines are taken out of the stacks; entries such as “O from HO” show one stack's contribution before the stacks are merged.", lineWords(stageLines))
         default:
             let per = stage == .stretch
                 ? (pipe.settings.stretch.linkLines ? " The lines share one stretch curve (linked)." : " Each line gets its own stretch curve and settings.")
-                : " \(stage.title) works on each line separately; every line is a black-and-white image."
-            return "Which line is shown: \(lineWords(stageLines))." + per
+                : LS(" {0} works on each line separately; every line is a black-and-white image.", stage.title)
+            return LS("Which line is shown: {0}.", lineWords(stageLines)) + per
         }
     }
 
     private var sideBySideHelp: String {
         if !canSideBySide {
             return pipe.selectedStage > .starRemoval
-                ? "Not used here: this step has one combined image."
-                : "Shows the stacks or lines next to each other; this step has only one."
+                ? LS("Not used here: this step has one combined image.")
+                : LS("Shows the stacks or lines next to each other; this step has only one.")
         }
         let names = baseItems.map(itemTitle).joined(separator: ", ")
-        return "Shows \(names) next to each other instead of one at a time, so you can compare them. Link views keeps them at the same zoom and position."
+        return LS("Shows {0} next to each other instead of one at a time, so you can compare them. Link views keeps them at the same zoom and position.", names)
     }
 
     private var displayHelp: String {
         let stage = pipe.selectedStage
-        let explicit = "\n\nAutostretch (linked / unlinked): always applies Siril's autostretch, the same for all colour channels or each channel on its own."
+        let explicit = LS("\n\nAutostretch (linked / unlinked): always applies Siril's autostretch, the same for all colour channels or each channel on its own.")
         if isLive {
-            return "Not used while the live preview is on: the preview shows the " + (stage == .stretch ? "stretch" : "combination") + " itself, as the step will save it."
+            return LS("Not used while the live preview is on: the preview shows the ") + (stage == .stretch ? "stretch" : "combination") + " itself, as the step will save it."
         }
         if isNonLinear(stage) {
             let why = pipe.inputStretched && stage < .stretch
-                ? "Your stacks are already stretched"
-                : "The images in this step are already stretched"
-            return why + ", so Display is None: you see the actual pixel values, as they will be saved. Auto shows them the same way (it never stretches a stretched image again)." + explicit + " On a stretched image that is only useful to look into the darkest parts."
+                ? LS("Your stacks are already stretched")
+                : LS("The images in this step are already stretched")
+            return why + LS(", so Display is None: you see the actual pixel values, as they will be saved. Auto shows them the same way (it never stretches a stretched image again).") + explicit + " On a stretched image that is only useful to look into the darkest parts."
         }
         let fallback = stage == .stretch ? "Stretch has not run yet, so the unstretched results of Noise reduction are shown. " : ""
-        return fallback + "The data in this step is linear (dark, straight from stacking), so Auto shows it with Siril's autostretch: black point 2.8 σ below the median, background at 0.25, linked when the channels' backgrounds agree and unlinked when they differ. The file itself is not changed.\n\nNone: the pixel values as they are (mostly black for linear data)." + explicit
+        return fallback + LS("The data in this step is linear (dark, straight from stacking), so Auto shows it with Siril's autostretch: black point 2.8 σ below the median, background at 0.25, linked when the channels' backgrounds agree and unlinked when they differ. The file itself is not changed.\n\nNone: the pixel values as they are (mostly black for linear data).") + explicit
     }
 
     private var channelHelp: String {
@@ -758,23 +902,23 @@ struct PreviewPane: View {
             if let src = pipe.activeSources.first(where: { $0.name == item }) {
                 let l = src.kind.lines
                 if src.kind.isColourDualBand && l.count == 2 {
-                    return "Show all colours, or one channel as a grey image. In \(src.name): R holds \(l[0].name), G and B hold \(l[1].name)."
+                    return LS("Show all colours, or one channel as a grey image. In {0}: R holds {1}, G and B hold {2}.", src.name, l[0].name, l[1].name)
                 }
                 if src.kind == .rgb {
-                    return "Show all colours, or one channel as a grey image. \(src.name) is a broadband colour stack: R, G and B are red, green and blue light."
+                    return LS("Show all colours, or one channel as a grey image. {0} is a broadband colour stack: R, G and B are red, green and blue light.", src.name)
                 }
                 if l.count == 1 && !src.kind.isColourStack {
-                    return "\(src.name) is a mono stack (\(l[0].name)): R, G and B all show the same."
+                    return LS("{0} is a mono stack ({1}): R, G and B all show the same.", src.name, l[0].name)
                 }
             }
-            return "Show all colours, or one colour channel on its own as a grey image."
+            return LS("Show all colours, or one colour channel on its own as a grey image.")
         case .combine:
-            return "Show all colours, or one channel as a grey image. " + pipe.combineMappingText + " So each channel shows which line it came from."
+            return LS("Show all colours, or one channel as a grey image. ") + pipe.combineMappingText + " So each channel shows which line it came from."
         default:
             if pipe.colourWorkflow && pipe.selectedItem != "H" {
-                return "Show all colours, or one colour channel (red, green or blue light) as a grey image, for example to check a colour gradient or noise in blue."
+                return LS("Show all colours, or one colour channel (red, green or blue light) as a grey image, for example to check a colour gradient or noise in blue.")
             }
-            return "Each line is a black-and-white image in this step, so R, G and B all show the same. The channels matter again from LRGB combination on."
+            return LS("Each line is a black-and-white image in this step, so R, G and B all show the same. The channels matter again from LRGB combination on.")
         }
     }
 
@@ -962,11 +1106,11 @@ struct PreviewPane: View {
                 IToggle("Side by side", isOn: $sideBySide, info: sideBySideHelp)
                     .fixedSize()
                     .disabled(!canSideBySide)
-                    .help("Show the stacks or lines next to each other")
+                    .help(LS("Show the stacks or lines next to each other"))
                 if showingBoth {
                     IToggle("Link views", isOn: $linkViews)
                         .fixedSize()
-                        .help("Keep both images at the same zoom and position while you pan or zoom")
+                        .help(LS("Keep both images at the same zoom and position while you pan or zoom"))
                 }
                 if pipe.selectedStage == .stretch {
                     IToggle("Live stretch", isOn: $liveStretch)
@@ -978,24 +1122,24 @@ struct PreviewPane: View {
                 }
                 if !BackgroundView.options(for: pipe.selectedStage).isEmpty {
                     Picker("", selection: $bgView) {
-                        ForEach(BackgroundView.options(for: pipe.selectedStage)) { Text($0.rawValue).tag($0) }
+                        ForEach(BackgroundView.options(for: pipe.selectedStage)) { Text(LS($0.rawValue)).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
-                    .info("Compare the result of this step (After) with its input (Before). For background extraction, Background shows the gradient model that was removed, and the step opens on Before, where the samples are placed (built-in method), until it has run; then it shows the result (After). The samples are kept: switch to Before to see or change them. Hold the space bar to see the other side; release it to return.")
+                    .info(LS("Compare the result of this step (After) with its input (Before). For background extraction, Background shows the gradient model that was removed, and the step opens on Before, where the samples are placed (built-in method), until it has run; then it shows the result (After). The samples are kept: switch to Before to see or change them. Hold the space bar to see the other side; release it to return."))
                 }
                 Spacer(minLength: 0)
                 if loading { ProgressView().controlSize(.small) }
             }
             HStack(spacing: 12) {
                 IPicker("Display", selection: $display, info: displayHelp) {
-                    ForEach(DisplayStretch.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(DisplayStretch.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
                 .frame(minWidth: 180, maxWidth: 220)
                 .disabled(isLive)
                 Picker("", selection: $channel) {
-                    ForEach(ChannelView.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(ChannelView.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -1009,7 +1153,7 @@ struct PreviewPane: View {
 
     private var zoomControls: some View {
         HStack(spacing: 4) {
-            Button("Fit") { fromFitScale = nil; zoomFit = true }
+            Button(LS("Fit")) { fromFitScale = nil; zoomFit = true }
                 .buttonStyle(.bordered)
                 .tint(zoomFit ? .accentColor : nil)
             Button {
@@ -1017,19 +1161,19 @@ struct PreviewPane: View {
             } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
-            .help("Zoom out")
-            Text(zoomFit ? "Fit" : "\(Int((magnification * 100).rounded())) %")
+            .help(LS("Zoom out"))
+            Text(zoomFit ? LS("Fit") : "\(Int((magnification * 100).rounded())) %")
                 .monospacedDigit()
                 .frame(minWidth: 52)
-                .help("Zoom: pinch on the trackpad, or hold ⌘ and scroll. Drag to move around.")
+                .help(LS("Zoom: pinch on the trackpad, or hold ⌘ and scroll. Drag to move around."))
             Button {
                 setZoom((zoomFit ? (fitMagnification() ?? 0.5) : magnification) * 2)
             } label: {
                 Image(systemName: "plus.magnifyingglass")
             }
-            .help("Zoom in")
+            .help(LS("Zoom in"))
             Button("1:1") { setZoom(1) }
-                .help("100 %: one image pixel per screen point")
+                .help(LS("100 %: one image pixel per screen point"))
         }
         .fixedSize()
     }
@@ -1660,7 +1804,7 @@ struct Inspector: View {
                         let stage = pipe.selectedStage
                         pipe.confirmRerun(from: stage, through: stage) { pipe.runOnly(stage) }
                     } label: {
-                        Label("Run this step", systemImage: "play.fill")
+                        Label(LS("Run this step"), systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     // blue while the step still has to be run, grey once it has been
@@ -1670,7 +1814,7 @@ struct Inspector: View {
                     Button {
                         if stepCompleted { goToNextStep() } else { confirmNext = true }
                     } label: {
-                        Label("Next step", systemImage: "arrow.right")
+                        Label(LS("Next step"), systemImage: "arrow.right")
                             .frame(maxWidth: .infinity)
                     }
                     // grey until this step is done, then blue
@@ -1681,19 +1825,19 @@ struct Inspector: View {
                         let stage = pipe.selectedStage
                         pipe.confirmRerun(from: stage, through: .combine) { pipe.runAll(from: stage) }
                     } label: {
-                        Label("Run from here", systemImage: "forward.fill")
+                        Label(LS("Run from here"), systemImage: "forward.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .disabled(!pipe.canRun || !pipe.prerequisitesDone(for: pipe.selectedStage))
                 }
-                .alert("“\(pipe.selectedStage.title)” has not been completed yet", isPresented: $confirmNext) {
-                    Button("Go to next step anyway") { goToNextStep() }
-                    Button("Stay", role: .cancel) {}
+                .alert(LS("“{0}” has not been completed yet", pipe.selectedStage.title), isPresented: $confirmNext) {
+                    Button(LS("Go to next step anyway")) { goToNextStep() }
+                    Button(LS("Stay"), role: .cancel) {}
                 } message: {
-                    Text("The next step needs this step's result. Run it first with “Run this step”, or continue and run it later.")
+                    Text(LS("The next step needs this step's result. Run it first with “Run this step”, or continue and run it later."))
                 }
                 if pipe.canRun && !pipe.prerequisitesDone(for: pipe.selectedStage) {
-                    Text("Run the earlier steps first (or use the Run button in the sidebar).")
+                    Text(LS("Run the earlier steps first (or use the Run button in the sidebar)."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -1713,9 +1857,9 @@ struct Inspector: View {
                           info: "What counts as white. Average galaxy (≈4500 K) is the usual choice and gives the familiar look of most published images; G2V (the Sun) gives slightly bluer, “daylight” colours. Average star in the field skips Gaia and makes the field's average star white.")
             .disabled(!pipe.settings.colourCalibration)
         } header: {
-            Text("Colour calibration")
+            Text(LS("Colour calibration"))
         } footer: {
-            Text("Runs on the linear colour image right after the background is removed, so every later step works with true colours. Turned off, this step passes the image on unchanged.")
+            Text(LS("Runs on the linear colour image right after the background is removed, so every later step works with true colours. Turned off, this step passes the image on unchanged."))
         }
     }
 
@@ -1731,20 +1875,20 @@ struct Inspector: View {
                                path: pipe.settings.backgroundMethod.usesGraXpert ? pipe.settings.tools.graxpert : pipe.settings.tools.syqonStudio)
             }
         } header: {
-            Text("Background extraction")
+            Text(LS("Background extraction"))
         } footer: {
-            Text("After running, use After / Before / Background above the preview to compare. Auto display uses the same autostretch as Siril: shadows at −2.8σ, background at 0.25, linked or unlinked.")
+            Text(LS("After running, use After / Before / Background above the preview to compare. Auto display uses the same autostretch as Siril: shadows at −2.8σ, background at 0.25, linked or unlinked."))
         }
         if pipe.settings.backgroundMethod == .graxpert {
             Section {
-                SliderRow(label: "Smoothing", value: $pipe.settings.graxpertSmoothing, range: 0...1, format: "%.2f")
+                SliderRow(label: LS("Smoothing"), value: $pipe.settings.graxpertSmoothing, range: 0...1, format: "%.2f")
                 graxpertCorrectionPicker
                 ITextField("AI model version (empty = latest)", text: $pipe.settings.graxpertAIVersion)
                 IToggle("Use the graphics chip (GPU)", isOn: $pipe.settings.graxpertGPU)
             } header: {
-                Text("GraXpert AI background extraction")
+                Text(LS("GraXpert AI background extraction"))
             } footer: {
-                Text("GraXpert's AI model finds the background by itself, so no sample points are needed. The background model is saved too. GraXpert's command line cannot take sample points; to place samples yourself (or have them placed automatically and adjust them), use “Nebulist (built-in, samples)”.")
+                Text(LS("GraXpert's AI model finds the background by itself, so no sample points are needed. The background model is saved too. GraXpert's command line cannot take sample points; to place samples yourself (or have them placed automatically and adjust them), use “Nebulist (built-in, samples)”."))
             }
             .disabled(!pipe.settings.backgroundEnabled)
         } else if pipe.settings.backgroundMethod == .graxpertSampleFree {
@@ -1753,10 +1897,10 @@ struct Inspector: View {
             nativeBackgroundSettings
         } else {
             Section {
-                Text("DeepGradient estimates the sky gradient with a neural network while keeping faint nebulosity, and saves the gradient it removed. It runs through SyQon Studio: sign in there once. DeepGradient is free (beta) for signed-in users.")
+                Text(LS("DeepGradient estimates the sky gradient with a neural network while keeping faint nebulosity, and saves the gradient it removed. It runs through SyQon Studio: sign in there once. DeepGradient is free (beta) for signed-in users."))
                     .font(.callout).foregroundStyle(.secondary)
             } header: {
-                Text("SyQon DeepGradient")
+                Text(LS("SyQon DeepGradient"))
             }
         }
     }
@@ -1772,14 +1916,14 @@ struct Inspector: View {
                     // the steps work on other images now: later results no longer fit
                     if !pipe.doneAfter(.crop).isEmpty { pipe.invalidate(after: .crop) }
                 }),
-                    info: "On: the result is a natural-colour image with the Hα emission strengthened (HaRGB). The Hα stack is cleaned of starlight (the continuum, measured on the stars) and the pure Hα is added to red in the Stretch step, so faint red nebulosity shows with the Hα stack's clean signal while stars and colours stay natural. Off: Hα is processed as its own line, with the RGB stack giving the star colours.")
+                    info: LS("On: the result is a natural-colour image with the Hα emission strengthened (HaRGB). The Hα stack is cleaned of starlight (the continuum, measured on the stars) and the pure Hα is added to red in the Stretch step, so faint red nebulosity shows with the Hα stack's clean signal while stars and colours stay natural. Off: Hα is processed as its own line, with the RGB stack giving the star colours."))
             Text(pipe.haRGB
-                 ? "R, G and B go through the workflow as one colour image, with the Hα next to it until the Stretch step, where it is added (Stretch has the strength)."
-                 : "Hα is the image, the RGB stack gives the stars their natural colours.")
+                 ? LS("R, G and B go through the workflow as one colour image, with the Hα next to it until the Stretch step, where it is added (Stretch has the strength).")
+                 : LS("Hα is the image, the RGB stack gives the stars their natural colours."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } header: {
-            Text("Hα and RGB")
+            Text(LS("Hα and RGB"))
         }
     }
 
@@ -1811,9 +1955,9 @@ struct Inspector: View {
                 }
             }
         } header: {
-            Text("Lines")
+            Text(LS("Lines"))
         } footer: {
-            Text("The lines are taken while the data is still linear, so every later step works on true measurements of each line. A line measured in more than one stack is combined after matching their scale and offset." + (pipe.hasBroadband && !pipe.narrowLines.isEmpty ? " The RGB stack is processed alongside and gives the stars their natural colours in the Star composer." : ""))
+            Text(LS("The lines are taken while the data is still linear, so every later step works on true measurements of each line. A line measured in more than one stack is combined after matching their scale and offset.") + (pipe.hasBroadband && !pipe.narrowLines.isEmpty ? " The RGB stack is processed alongside and gives the stars their natural colours in the Star composer." : ""))
         }
         extractWeights
     }
@@ -1822,7 +1966,7 @@ struct Inspector: View {
         from.map { (src: InputSource) -> String in
                     switch src.kind {
                     case .ho, .so: return line == .O ? "\(src.name) green + blue" : "\(src.name) red"
-                    case .hColour, .sColour: return "\(src.name) red"
+                    case .hColour, .sColour: return LS("{0} red", src.name)
                     case .rgb: return "\(src.name) \(line.name.lowercased())"
                     default: return src.name
                     }
@@ -1834,26 +1978,26 @@ struct Inspector: View {
             Section {
                 IToggle("Weight green and blue by noise", isOn: $pipe.settings.autoGreenBlue)
                 if !pipe.settings.autoGreenBlue {
-                    SliderRow(label: "Green weight", value: $pipe.settings.greenWeight, range: 0...1, format: "%.2f")
-                    SliderRow(label: "Blue weight", value: $pipe.settings.blueWeight, range: 0...1, format: "%.2f")
+                    SliderRow(label: LS("Green weight"), value: $pipe.settings.greenWeight, range: 0...1, format: "%.2f")
+                    SliderRow(label: LS("Blue weight"), value: $pipe.settings.blueWeight, range: 0...1, format: "%.2f")
                 }
             } header: {
-                Text("OIII from a colour stack")
+                Text(LS("OIII from a colour stack"))
             } footer: {
                 Text(pipe.settings.autoGreenBlue
-                     ? "Green and blue both record OIII. They are matched to each other, then averaged with weights 1/σ² from their measured noise — the most precise combination (green usually gets more, as the sensor has twice as many green pixels)."
-                     : "Fixed weights (the green and blue are still matched in scale first).")
+                     ? LS("Green and blue both record OIII. They are matched to each other, then averaged with weights 1/σ² from their measured noise — the most precise combination (green usually gets more, as the sensor has twice as many green pixels).")
+                     : LS("Fixed weights (the green and blue are still matched in scale first)."))
             }
         }
         if hasSOandHO {
             Section {
                 IPicker("Combine OIII", selection: $pipe.settings.oCombine) {
-                    ForEach(OCombine.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(OCombine.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
                 if pipe.settings.oCombine == .preferSO {
-                    SliderRow(label: "O from SO weight", value: $pipe.settings.o1Weight, range: 0...1, format: "%.2f")
+                    SliderRow(label: LS("O from SO weight"), value: $pipe.settings.o1Weight, range: 0...1, format: "%.2f")
                 }
-                Button("Reset to defaults") {
+                Button(LS("Reset to defaults")) {
                     pipe.settings.oCombine = .preferSO
                     pipe.settings.o1Weight = 0.8
                     pipe.settings.autoGreenBlue = true
@@ -1861,9 +2005,9 @@ struct Inspector: View {
                     pipe.settings.greenWeight = 0.7
                 }
             } header: {
-                Text("OIII from SO and HO")
+                Text(LS("OIII from SO and HO"))
             } footer: {
-                Text("The HO stack's OIII carries some Hα (the sensor's green and blue pixels also see a little red light), so by default the SO stack's OIII gets more weight. “By noise” weights only by precision and ignores that contamination.")
+                Text(LS("The HO stack's OIII carries some Hα (the sensor's green and blue pixels also see a little red light), so by default the SO stack's OIII gets more weight. “By noise” weights only by precision and ignores that contamination."))
             }
         }
     }
@@ -1888,29 +2032,29 @@ struct Inspector: View {
     @ViewBuilder private var nativeBackgroundSettings: some View {
         Section {
             IPicker("Sample placement", selection: $pipe.settings.nativeBG.placement) {
-                ForEach(BGPlacement.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(BGPlacement.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             if pipe.settings.nativeBG.placement == .automatic {
-                SliderRow(label: "Samples per row", value: nativeDensity, range: 6...40, format: "%.0f")
-                SliderRow(label: "Sample tolerance", value: $pipe.settings.nativeBG.tolerance, range: 0.2...4, format: "%.1f")
+                SliderRow(label: LS("Samples per row"), value: nativeDensity, range: 6...40, format: "%.0f")
+                SliderRow(label: LS("Sample tolerance"), value: $pipe.settings.nativeBG.tolerance, range: 0.2...4, format: "%.1f")
             } else {
-                Text("Placed samples: \(manualSampleCount)").font(.caption).foregroundStyle(.secondary)
-                Button("Place automatically again") { pipe.settings.nativeBG.placement = .automatic }
+                Text(LS("Placed samples: {0}", manualSampleCount)).font(.caption).foregroundStyle(.secondary)
+                Button(LS("Place automatically again")) { pipe.settings.nativeBG.placement = .automatic }
                     .controlSize(.small)
             }
-            SliderRow(label: "Sample size", value: $pipe.settings.nativeBG.sampleSize, range: 0.3...4, format: "%.1f %%")
+            SliderRow(label: LS("Sample size"), value: $pipe.settings.nativeBG.sampleSize, range: 0.3...4, format: "%.1f %%")
             if !pipe.broadbandOnly {
                 IToggle("Same samples for all lines", isOn: $pipe.settings.nativeBG.shared)
                     .disabled(pipe.stacks.count < 2)
             }
-            Text("The samples are shown and placed on Before in the preview. Run the step to see After and the removed Background.")
+            Text(LS("The samples are shown and placed on Before in the preview. Run the step to see After and the removed Background."))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if pipe.stacks.allSatisfy({ pipe.output(.extract, $0) == nil }) {
-                Text("Run “Generate S, H, O” first to place samples.").font(.caption).foregroundStyle(.secondary)
+                Text(LS("Run “Generate S, H, O” first to place samples.")).font(.caption).foregroundStyle(.secondary)
             }
         } header: {
-            Text("Samples")
+            Text(LS("Samples"))
         }
         .disabled(!pipe.settings.backgroundEnabled)
         Section {
@@ -1918,36 +2062,36 @@ struct Inspector: View {
                 ForEach(BGModelKind.allCases) { Text($0.menuTitle).tag($0) }
             }
             if pipe.settings.nativeBG.model == .spline {
-                SliderRow(label: "Model smoothing", value: $pipe.settings.nativeBG.smoothing, range: 0...1, format: "%.2f")
+                SliderRow(label: LS("Model smoothing"), value: $pipe.settings.nativeBG.smoothing, range: 0...1, format: "%.2f")
             } else {
-                SliderRow(label: "Polynomial degree", value: nativeDegree, range: 1...4, format: "%.0f")
+                SliderRow(label: LS("Polynomial degree"), value: nativeDegree, range: 1...4, format: "%.0f")
             }
             graxpertCorrectionPickerNative
             IToggle("Neutral background", isOn: $pipe.settings.nativeBG.neutralize)
-            Button("Reset to defaults") {
+            Button(LS("Reset to defaults")) {
                 let manual = pipe.settings.nativeBG.manual
                 pipe.settings.nativeBG = NativeBGParams()
                 pipe.settings.nativeBG.manual = manual
             }
         } header: {
-            Text("Model")
+            Text(LS("Model"))
         } footer: {
-            Text("Built in: no other program needed. Samples on empty sky are measured with stars rejected, a smooth surface is fitted through them and removed.")
+            Text(LS("Built in: no other program needed. Samples on empty sky are measured with stars rejected, a smooth surface is fitted through them and removed."))
         }
         .disabled(!pipe.settings.backgroundEnabled)
     }
 
     private var graxpertCorrectionPickerNative: some View {
         IPicker("Correction", selection: $pipe.settings.nativeBG.correction) {
-            Text("Subtraction").tag("Subtraction")
-            Text("Division").tag("Division")
+            Text(LS("Subtraction")).tag("Subtraction")
+            Text(LS("Division")).tag("Division")
         }
     }
 
     private var graxpertCorrectionPicker: some View {
         IPicker("Correction", selection: $pipe.settings.graxpertCorrection) {
-            Text("Subtraction").tag("Subtraction")
-            Text("Division").tag("Division")
+            Text(LS("Subtraction")).tag("Subtraction")
+            Text(LS("Division")).tag("Division")
         }
     }
 
@@ -1959,29 +2103,29 @@ struct Inspector: View {
     /// GraXpert 4's sample-free extraction: the same settings as in GraXpert's own panel.
     private var sampleFreeSettings: some View {
         Section {
-            SliderRow(label: "Scale", value: $pipe.settings.graxpertSampleFree.scale, range: 1...10, format: "%.1f")
-            SliderRow(label: "Smoothness", value: $pipe.settings.graxpertSampleFree.smoothness, range: 0...5, format: "%.2f")
+            SliderRow(label: LS("Scale"), value: $pipe.settings.graxpertSampleFree.scale, range: 1...10, format: "%.1f")
+            SliderRow(label: LS("Smoothness"), value: $pipe.settings.graxpertSampleFree.smoothness, range: 0...5, format: "%.2f")
             IToggle("Structure protection", isOn: $pipe.settings.graxpertSampleFree.protect)
             Group {
-                SliderRow(label: "Protection threshold", value: $pipe.settings.graxpertSampleFree.protectThreshold, range: 0...0.5, format: "%.3f")
-                SliderRow(label: "Protection amount", value: $pipe.settings.graxpertSampleFree.protectAmount, range: 0...1, format: "%.2f")
+                SliderRow(label: LS("Protection threshold"), value: $pipe.settings.graxpertSampleFree.protectThreshold, range: 0...0.5, format: "%.3f")
+                SliderRow(label: LS("Protection amount"), value: $pipe.settings.graxpertSampleFree.protectAmount, range: 0...1, format: "%.2f")
             }
             .disabled(!pipe.settings.graxpertSampleFree.protect)
             IToggle("Simplified model", isOn: $pipe.settings.graxpertSampleFree.simplified)
-            SliderRow(label: "Polynomial degree", value: sampleFreeDegree, range: 1...6, format: "%.0f")
+            SliderRow(label: LS("Polynomial degree"), value: sampleFreeDegree, range: 1...6, format: "%.0f")
                 .disabled(!pipe.settings.graxpertSampleFree.simplified)
             IPicker("Down-sampling", selection: $pipe.settings.graxpertSampleFree.downsample) {
-                Text("None (1×)").tag(1)
+                Text(LS("None (1×)")).tag(1)
                 Text("2×").tag(2)
                 Text("4×").tag(4)
                 Text("8×").tag(8)
             }
             graxpertCorrectionPicker
-            Button("Reset to GraXpert defaults") { pipe.settings.graxpertSampleFree = GraxpertSampleFree() }
+            Button(LS("Reset to GraXpert defaults")) { pipe.settings.graxpertSampleFree = GraxpertSampleFree() }
         } header: {
-            Text("GraXpert sample-free background extraction")
+            Text(LS("GraXpert sample-free background extraction"))
         } footer: {
-            Text("Siril-style automatic background model: no sample points and no AI. Needs GraXpert 4.0 or newer. The background model is saved too.")
+            Text(LS("Siril-style automatic background model: no sample points and no AI. Needs GraXpert 4.0 or newer. The background model is saved too."))
         }
         .disabled(!pipe.settings.backgroundEnabled)
     }
@@ -1991,13 +2135,13 @@ struct Inspector: View {
         Section {
             IToggle("Run deconvolution", isOn: $pipe.settings.bxtEnabled)
             IPicker("Method", selection: $pipe.settings.deconvMethod) {
-                ForEach(DeconvolutionMethod.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(DeconvolutionMethod.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             ToolStatusLine(method: pipe.settings.deconvMethod.rawValue, path: deconvToolPath)
         } header: {
-            Text("Deconvolution")
+            Text(LS("Deconvolution"))
         } footer: {
-            Text("After running, switch Before / After above the preview.")
+            Text(LS("After running, switch Before / After above the preview."))
         }
         switch pipe.settings.deconvMethod {
         case .bxt:
@@ -2006,44 +2150,44 @@ struct Inspector: View {
         case .graxpert:
             Section {
                 IPicker("Deconvolve", selection: $pipe.settings.graxpertDeconvMode) {
-                    Text("Stars, then nebula").tag("both")
-                    Text("Stars only").tag("deconv-stellar")
-                    Text("Nebula only").tag("deconv-obj")
+                    Text(LS("Stars, then nebula")).tag("both")
+                    Text(LS("Stars only")).tag("deconv-stellar")
+                    Text(LS("Nebula only")).tag("deconv-obj")
                 }
-                SliderRow(label: "Deconvolution strength", value: $pipe.settings.graxpertDeconvStrength, range: 0...1, format: "%.2f")
-                SliderRow(label: "Image FWHM (seeing)", value: $pipe.settings.graxpertDeconvPSF, range: 0...14, format: "%.1f")
-                Stepper("Tiles at once: \(pipe.settings.graxpertBatch)", value: $pipe.settings.graxpertBatch, in: 1...32)
-                    .info(key: "Tiles at once")
+                SliderRow(label: LS("Deconvolution strength"), value: $pipe.settings.graxpertDeconvStrength, range: 0...1, format: "%.2f")
+                SliderRow(label: LS("Image FWHM (seeing)"), value: $pipe.settings.graxpertDeconvPSF, range: 0...14, format: "%.1f")
+                Stepper(LS("Tiles at once: {0}", pipe.settings.graxpertBatch), value: $pipe.settings.graxpertBatch, in: 1...32)
+                    .info(key: LS("Tiles at once"))
                 IToggle("Use the graphics chip (GPU)", isOn: $pipe.settings.graxpertGPU)
             } header: {
-                Text("GraXpert AI deconvolution")
+                Text(LS("GraXpert AI deconvolution"))
             }
             .disabled(!pipe.settings.bxtEnabled)
         case .parallax:
             Section {
                 IPicker("Parallax model", selection: $pipe.settings.parallaxModel) {
-                    Text("Parallax Nano (free)").tag("parallax-nano")
-                    Text("Parallax (licensed)").tag("parallax")
+                    Text(LS("Parallax Nano (free)")).tag("parallax-nano")
+                    Text(LS("Parallax (licensed)")).tag("parallax")
                 }
                 if pipe.settings.parallaxModel == "parallax" {
                     IPicker("Style", selection: $pipe.settings.parallaxFamily) {
-                        Text("Aesthetics").tag("aesthetics")
-                        Text("Classic").tag("classic")
+                        Text(LS("Aesthetics")).tag("aesthetics")
+                        Text(LS("Classic")).tag("classic")
                     }
                 }
                 IToggle("Star correction", isOn: $pipe.settings.parallaxCorrection)
                 IToggle("Star reduction", isOn: $pipe.settings.parallaxReduction)
                 if pipe.settings.parallaxReduction {
-                    SliderRow(label: "Reduction level", value: $pipe.settings.parallaxReductionLevel, range: 0...10, format: "%.0f")
+                    SliderRow(label: LS("Reduction level"), value: $pipe.settings.parallaxReductionLevel, range: 0...10, format: "%.0f")
                 }
                 IToggle("Deblur", isOn: $pipe.settings.parallaxDeblur)
                 if pipe.settings.parallaxDeblur {
-                    SliderRow(label: "Deblur strength", value: $pipe.settings.parallaxDeblurStrength, range: 0...1, format: "%.2f")
+                    SliderRow(label: LS("Deblur strength"), value: $pipe.settings.parallaxDeblurStrength, range: 0...1, format: "%.2f")
                 }
             } header: {
-                Text("SyQon Parallax")
+                Text(LS("SyQon Parallax"))
             } footer: {
-                Text("Runs through SyQon Studio (sign in there once). The stages run in this order: correction, reduction, deblur; at least one must be on.")
+                Text(LS("Runs through SyQon Studio (sign in there once). The stages run in this order: correction, reduction, deblur; at least one must be on."))
             }
             .disabled(!pipe.settings.bxtEnabled)
         }
@@ -2086,7 +2230,7 @@ struct Inspector: View {
     }
 
     private var stretchLinePicker: some View {
-        Picker("Line", selection: Binding<String>(get: { editedLine }, set: { (v: String) in
+        Picker(LS("Line"), selection: Binding<String>(get: { editedLine }, set: { (v: String) in
             stretchLine = v
             if pipe.items(.stretch).contains(v) { pipe.selectedItem = v }
         })) {
@@ -2119,12 +2263,12 @@ struct Inspector: View {
         let st = $pipe.settings.stretch
         let sci = st.wrappedValue.scientific
         Section {
-            Picker("Mode", selection: st.scientific) {
-                Text("Ready-to-use").tag(false)
-                Text("Scientific").tag(true)
+            Picker(LS("Mode"), selection: st.scientific) {
+                Text(LS("Ready-to-use")).tag(false)
+                Text(LS("Scientific")).tag(true)
             }
             .pickerStyle(.segmented)
-            .info("Ready-to-use (aesthetic): everything is worked out from the data for an export-ready look: the stretch strength from the target background, highlight protection, a soft roll-off for star cores and one colour strategy slider. Green cast removal and a neutral background are applied.\n\nScientific (preserve): a mathematically pure stretch for measurements, mosaics or further processing elsewhere: you set the strength (Log D, with Auto-calculate) and the highlight protection (Protect b) yourself; colours are kept exactly, with no roll-off, no green removal and no background neutralisation.")
+            .info(LS("Ready-to-use (aesthetic): everything is worked out from the data for an export-ready look: the stretch strength from the target background, highlight protection, a soft roll-off for star cores and one colour strategy slider. Green cast removal and a neutral background are applied.\n\nScientific (preserve): a mathematically pure stretch for measurements, mosaics or further processing elsewhere: you set the strength (Log D, with Auto-calculate) and the highlight protection (Protect b) yourself; colours are kept exactly, with no roll-off, no green removal and no background neutralisation."))
             CompactPicker("Sensor profile", selection: st.lumWeights, options: LumWeights.allCases,
                           short: { (w: LumWeights) in w.short }, full: { (w: LumWeights) in w.rawValue },
                           info: "How red, green and blue are weighed into the brightness that is stretched. Natural (Rec. 709) follows the eye and suits colour-calibrated data. The camera profiles are typical values for that kind of camera, not measurements of one model; Custom lets you enter your own (for example from your camera's quantum-efficiency curves). It changes how bright each colour ends up, not the colours themselves.")
@@ -2132,46 +2276,46 @@ struct Inspector: View {
                 customWeightRow(st)
             }
         } header: {
-            Text("HyperMetric stretch")
+            Text(LS("HyperMetric stretch"))
         }
         Section {
             if sci {
-                SliderRow(label: "Log D", value: st.logD, range: 0...7, format: "%.2f",
-                          info: "The stretch strength: the arcsinh/hyperbolic curve's D is 10^LogD. Higher brightens the faint parts more. Auto-calculate sets it so the sky lands at the target background.")
-                SliderRow(label: "Target background", value: st.targetBackground, range: 0.02...0.5, format: "%.3f",
-                          info: "Where the sky should land. In Scientific mode it sets Log D: moving it recalculates Log D at once, so the sky ends at this level with the current Protect b. Move Log D afterwards to fine-tune by hand.")
+                SliderRow(label: LS("Log D"), value: st.logD, range: 0...7, format: "%.2f",
+                          info: LS("The stretch strength: the arcsinh/hyperbolic curve's D is 10^LogD. Higher brightens the faint parts more. Auto-calculate sets it so the sky lands at the target background."))
+                SliderRow(label: LS("Target background"), value: st.targetBackground, range: 0.02...0.5, format: "%.3f",
+                          info: LS("Where the sky should land. In Scientific mode it sets Log D: moving it recalculates Log D at once, so the sky ends at this level with the current Protect b. Move Log D afterwards to fine-tune by hand."))
                 HStack {
                     Spacer()
-                    Button("Auto-calculate Log D") { autoCalcLogD() }
+                    Button(LS("Auto-calculate Log D")) { autoCalcLogD() }
                         .controlSize(.small)
-                        .help("Sets Log D from the image so the sky lands at the target background")
+                        .help(LS("Sets Log D from the image so the sky lands at the target background"))
                 }
-                SliderRow(label: "Protect b", value: st.protectB, range: 0.5...15, format: "%.1f",
-                          info: "Highlight protection of the hyperbolic curve: higher keeps more contrast in the bright parts (a galaxy or nebula core) and stretches them less; lower stretches the bright parts more, towards a plain midtones curve.")
-                SliderRow(label: "Colour grip", value: st.colorGrip, range: 0...1, format: "%.2f",
-                          info: "1: R, G and B of each pixel are scaled by exactly the same factor (colour kept exactly). Lower blends towards stretching each channel on its own, which gives softer, paler stars.")
-                SliderRow(label: "Linear expansion", value: st.linearExpansion, range: 1...3, format: "%.2f",
-                          info: "Scales the stretched result up linearly so it fills the range; colours pushed past white are scaled back as a whole. 1 = none.")
+                SliderRow(label: LS("Protect b"), value: st.protectB, range: 0.5...15, format: "%.1f",
+                          info: LS("Highlight protection of the hyperbolic curve: higher keeps more contrast in the bright parts (a galaxy or nebula core) and stretches them less; lower stretches the bright parts more, towards a plain midtones curve."))
+                SliderRow(label: LS("Colour grip"), value: st.colorGrip, range: 0...1, format: "%.2f",
+                          info: LS("1: R, G and B of each pixel are scaled by exactly the same factor (colour kept exactly). Lower blends towards stretching each channel on its own, which gives softer, paler stars."))
+                SliderRow(label: LS("Linear expansion"), value: st.linearExpansion, range: 1...3, format: "%.2f",
+                          info: LS("Scales the stretched result up linearly so it fills the range; colours pushed past white are scaled back as a whole. 1 = none."))
             } else {
                 IToggle("Automatic background", isOn: st.autoBackground)
-                SliderRow(label: "Target background", value: st.targetBackground, range: 0.02...0.5, format: "%.3f")
+                SliderRow(label: LS("Target background"), value: st.targetBackground, range: 0.02...0.5, format: "%.3f")
                     .disabled(st.wrappedValue.autoBackground)
                 IToggle("Protect bright areas", isOn: st.protectHighlights,
-                        info: "When the stretch would push the brightest nebulosity (a galaxy core, the core of M42…) above the highlight ceiling, the curve is bent less towards white, so the core keeps its structure and colour while the background stays at its level. Stars are smoothed away first so they don't count.")
-                SliderRow(label: "Highlight ceiling", value: st.ceiling, range: 0.6...0.98, format: "%.2f")
+                        info: LS("When the stretch would push the brightest nebulosity (a galaxy core, the core of M42…) above the highlight ceiling, the curve is bent less towards white, so the core keeps its structure and colour while the background stays at its level. Stars are smoothed away first so they don't count."))
+                SliderRow(label: LS("Highlight ceiling"), value: st.ceiling, range: 0.6...0.98, format: "%.2f")
                     .disabled(!st.wrappedValue.protectHighlights)
-                SliderRow(label: "Star core recovery", value: st.starCore, range: 1...8, format: "%.2f",
-                          info: "A soft white point for star cores: colours that the stretch pushes past white, up to this many times white, are rolled off smoothly below white instead of being cut, with R, G and B scaled together so star cores keep their colour. 1 = off (cut at white). Bright areas above 80 % are compressed a little to make room.")
+                SliderRow(label: LS("Star core recovery"), value: st.starCore, range: 1...8, format: "%.2f",
+                          info: LS("A soft white point for star cores: colours that the stretch pushes past white, up to this many times white, are rolled off smoothly below white instead of being cut, with R, G and B scaled together so star cores keep their colour. 1 = off (cut at white). Bright areas above 80 % are compressed a little to make room."))
                 VStack(alignment: .leading, spacing: 2) {
-                    SliderRow(label: "Colour strategy", value: st.colorStrategy, range: -1...1, format: "%+.2f",
-                              info: "One slider for the colour look. 0: balanced, pure vector (every pixel keeps its colour ratios exactly). Towards −1: softer, blending towards a stretch per channel (paler, more traditional stars). Towards +1: more vivid (saturation around each pixel's grey raised).")
-                    Text(st.wrappedValue.colorStrategy < -0.05 ? "Soft (towards per channel)"
-                         : st.wrappedValue.colorStrategy > 0.05 ? "Vivid" : "Balanced (pure vector)")
+                    SliderRow(label: LS("Colour strategy"), value: st.colorStrategy, range: -1...1, format: "%+.2f",
+                              info: LS("One slider for the colour look. 0: balanced, pure vector (every pixel keeps its colour ratios exactly). Towards −1: softer, blending towards a stretch per channel (paler, more traditional stars). Towards +1: more vivid (saturation around each pixel's grey raised)."))
+                    Text(st.wrappedValue.colorStrategy < -0.05 ? LS("Soft (towards per channel)")
+                         : st.wrappedValue.colorStrategy > 0.05 ? LS("Vivid") : LS("Balanced (pure vector)"))
                         .font(.caption).italic().foregroundStyle(.secondary)
                 }
             }
         } header: {
-            Text(sci ? "Stretch engine (Scientific)" : "Stretch engine (Ready-to-use)")
+            Text(sci ? LS("Stretch engine (Scientific)") : LS("Stretch engine (Ready-to-use)"))
         }
         // Scientific: moving the target background recalculates Log D (a moment after it stops moving)
         .onChange(of: st.wrappedValue.targetBackground) { (_: Double) in
@@ -2184,29 +2328,29 @@ struct Inspector: View {
             }
         }
         Section {
-            IToggle(sci ? "Automatic black point" : "Adaptive anchor", isOn: st.autoBlack,
-                    info: "The black point (anchor) of each channel, worked out from the data: as low as possible while at most about 0.05 % of the pixels become black, within 1.5–6 σ below the sky. Turn off for a fixed clipping in σ (below), for example with strong gradients or unusual backgrounds.")
-            SliderRow(label: "Shadows clipping (σ)", value: st.shadowsClipping, range: -6...0, format: "%.2f")
+            IToggle(sci ? "Automatic black point" : LS("Adaptive anchor"), isOn: st.autoBlack,
+                    info: LS("The black point (anchor) of each channel, worked out from the data: as low as possible while at most about 0.05 % of the pixels become black, within 1.5–6 σ below the sky. Turn off for a fixed clipping in σ (below), for example with strong gradients or unusual backgrounds."))
+            SliderRow(label: LS("Shadows clipping (σ)"), value: st.shadowsClipping, range: -6...0, format: "%.2f")
                 .disabled(st.wrappedValue.autoBlack)
-            SliderRow(label: "Background contrast", value: st.bgContrast, range: 0...1, format: "%.2f",
-                      info: "Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. Works on the sky level the stretch has set. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data.")
+            SliderRow(label: LS("Background contrast"), value: st.bgContrast, range: 0...1, format: "%.2f",
+                      info: LS("Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. Works on the sky level the stretch has set. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data."))
             if !sci {
                 IToggle("Neutral background", isOn: st.neutralBackground,
-                        info: "Each colour channel gets its own black point, chosen so that the sky background of red, green and blue ends at the same level: a neutral grey sky without a colour cast. The colours of the stars and nebulae are not changed by it. Turn off to keep the background colour as recorded.")
+                        info: LS("Each colour channel gets its own black point, chosen so that the sky background of red, green and blue ends at the same level: a neutral grey sky without a colour cast. The colours of the stars and nebulae are not changed by it. Turn off to keep the background colour as recorded."))
                 IPicker("Green cast removal", selection: $pipe.settings.greenRemoval,
-                        info: "Removes a green tint (SCNR, average neutral: green is held to the average of red and blue) on the linear image, before the stretch. Automatic only removes a cast that is really there (the log says what was found). Always: whatever the image. Off: leave green alone.") {
-                    ForEach(GreenRemoval.allCases) { (g: GreenRemoval) in Text(g.rawValue).tag(g) }
+                        info: LS("Removes a green tint (SCNR, average neutral: green is held to the average of red and blue) on the linear image, before the stretch. Automatic only removes a cast that is really there (the log says what was found). Always: whatever the image. Off: leave green alone.")) {
+                    ForEach(GreenRemoval.allCases) { (g: GreenRemoval) in Text(LS(g.rawValue)).tag(g) }
                 }
             }
             if pipe.haRGB {
-                SliderRow(label: "Hα strength", value: $pipe.settings.haStrength, range: 0...6, format: "%.1f",
-                          info: "How much of the pure Hα (starlight removed) is added to red, as a multiple of the Hα the red channel recorded itself: 0 adds nothing, 1 doubles it, 2 (default) triples it with the Hα stack's cleaner signal. Higher brings out faint red nebulosity more strongly; too high makes it look unnaturally red.")
+                SliderRow(label: LS("Hα strength"), value: $pipe.settings.haStrength, range: 0...6, format: "%.1f",
+                          info: LS("How much of the pure Hα (starlight removed) is added to red, as a multiple of the Hα the red channel recorded itself: 0 adds nothing, 1 doubles it, 2 (default) triples it with the Hα stack's cleaner signal. Higher brings out faint red nebulosity more strongly; too high makes it look unnaturally red."))
             }
-            Button("Reset to defaults") { pipe.settings.stretch = Stretch.Params() }
+            Button(LS("Reset to defaults")) { pipe.settings.stretch = Stretch.Params() }
         } header: {
-            Text("Black point and colour")
+            Text(LS("Black point and colour"))
         } footer: {
-            Text("For broadband colour, the brightness is stretched and R, G and B of every pixel are scaled by the same factor, so colours stay as recorded, from the faint nebulosity to the brightest unsaturated star (after VeraLux HyperMetric Stretch by Riccardo Paterniti). The log says which Log D, background and black points were used. Turn on “Live stretch” above the preview to see it before running.")
+            Text(LS("For broadband colour, the brightness is stretched and R, G and B of every pixel are scaled by the same factor, so colours stay as recorded, from the faint nebulosity to the brightest unsaturated star (after VeraLux HyperMetric Stretch by Riccardo Paterniti). The log says which Log D, background and black points were used. Turn on “Live stretch” above the preview to see it before running."))
         }
     }
 
@@ -2258,21 +2402,21 @@ struct Inspector: View {
                 stretchLinePicker
             }
             IToggle("Automatic background", isOn: st.autoBackground)
-            SliderRow(label: "Target background", value: st.targetBackground, range: 0.02...0.5, format: "%.3f")
+            SliderRow(label: LS("Target background"), value: st.targetBackground, range: 0.02...0.5, format: "%.3f")
                 .disabled(st.wrappedValue.autoBackground)
             IToggle("Automatic black point", isOn: st.autoBlack)
-            SliderRow(label: "Shadows clipping (σ)", value: st.shadowsClipping, range: -6...0, format: "%.2f")
+            SliderRow(label: LS("Shadows clipping (σ)"), value: st.shadowsClipping, range: -6...0, format: "%.2f")
                 .disabled(st.wrappedValue.autoBlack)
             IToggle("Protect bright areas", isOn: st.protectHighlights)
-            SliderRow(label: "Highlight ceiling", value: st.ceiling, range: 0.6...0.98, format: "%.2f")
+            SliderRow(label: LS("Highlight ceiling"), value: st.ceiling, range: 0.6...0.98, format: "%.2f")
                 .disabled(!st.wrappedValue.protectHighlights)
-            SliderRow(label: "Background contrast", value: st.bgContrast, range: 0...1, format: "%.2f",
-                      info: "Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. Works on the sky level the stretch has set. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data.")
-            Button(perLineStretch ? "Reset \(editedLine) to defaults" : "Reset to defaults") {
+            SliderRow(label: LS("Background contrast"), value: st.bgContrast, range: 0...1, format: "%.2f",
+                      info: LS("Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. Works on the sky level the stretch has set. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data."))
+            Button(perLineStretch ? LS("Reset {0} to defaults", editedLine) : LS("Reset to defaults")) {
                 st.wrappedValue = Stretch.Params()
             }
         } header: {
-            Text(perLineStretch ? "Adaptive stretch: \(editedLine)" : "Adaptive stretch")
+            Text(perLineStretch ? LS("Adaptive stretch: {0}", editedLine) : LS("Adaptive stretch"))
         } footer: {
             Text(stretchFooter)
         }
@@ -2288,13 +2432,13 @@ struct Inspector: View {
         Section {
             IToggle("Run noise reduction", isOn: $pipe.settings.nxtEnabled)
             IPicker("Method", selection: $pipe.settings.denoiseMethod) {
-                ForEach(DenoiseMethod.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(DenoiseMethod.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             ToolStatusLine(method: pipe.settings.denoiseMethod.rawValue, path: denoiseToolPath)
         } header: {
-            Text("Noise reduction")
+            Text(LS("Noise reduction"))
         } footer: {
-            Text("After running, switch Before / After above the preview.")
+            Text(LS("After running, switch Before / After above the preview."))
         }
         switch pipe.settings.denoiseMethod {
         case .nxt:
@@ -2302,27 +2446,27 @@ struct Inspector: View {
                 .disabled(!pipe.settings.nxtEnabled)
         case .graxpert:
             Section {
-                SliderRow(label: "Denoise strength", value: $pipe.settings.graxpertDenoiseStrength, range: 0...1, format: "%.2f")
-                Stepper("Tiles at once: \(pipe.settings.graxpertBatch)", value: $pipe.settings.graxpertBatch, in: 1...32)
-                    .info(key: "Tiles at once")
+                SliderRow(label: LS("Denoise strength"), value: $pipe.settings.graxpertDenoiseStrength, range: 0...1, format: "%.2f")
+                Stepper(LS("Tiles at once: {0}", pipe.settings.graxpertBatch), value: $pipe.settings.graxpertBatch, in: 1...32)
+                    .info(key: LS("Tiles at once"))
                 IToggle("Use the graphics chip (GPU)", isOn: $pipe.settings.graxpertGPU)
             } header: {
-                Text("GraXpert AI denoising")
+                Text(LS("GraXpert AI denoising"))
             }
             .disabled(!pipe.settings.nxtEnabled)
         case .prism:
             Section {
                 IPicker("Prism model", selection: $pipe.settings.prismModel) {
-                    Text("Essential").tag("prism-essential")
-                    Text("Deep Advanced").tag("prism-advanced")
-                    Text("Deep Ultra").tag("prism-ultra")
-                    Text("Deep Max").tag("prism-max")
+                    Text(LS("Essential")).tag("prism-essential")
+                    Text(LS("Deep Advanced")).tag("prism-advanced")
+                    Text(LS("Deep Ultra")).tag("prism-ultra")
+                    Text(LS("Deep Max")).tag("prism-max")
                 }
-                SliderRow(label: "Application", value: $pipe.settings.prismApplication, range: 0...1, format: "%.2f")
+                SliderRow(label: LS("Application"), value: $pipe.settings.prismApplication, range: 0...1, format: "%.2f")
             } header: {
-                Text("SyQon Prism")
+                Text(LS("SyQon Prism"))
             } footer: {
-                Text("Runs through SyQon Studio (sign in there once). Advanced, Ultra and Max need a DeepPrism licence.")
+                Text(LS("Runs through SyQon Studio (sign in there once). Advanced, Ultra and Max need a DeepPrism licence."))
             }
             .disabled(!pipe.settings.nxtEnabled)
         }
@@ -2332,33 +2476,33 @@ struct Inspector: View {
     private var starRemovalSettings: some View {
         Section {
             IPicker("Method", selection: $pipe.settings.starMethod) {
-                ForEach(StarMethod.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(StarMethod.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             if pipe.settings.starMethod != .keep {
                 ToolStatusLine(method: pipe.settings.starMethod.rawValue, path: starToolPath)
             }
             switch pipe.settings.starMethod {
             case .starNet:
-                Stepper("Stride: \(pipe.settings.starnetStride)", value: $pipe.settings.starnetStride, in: 64...512, step: 64)
+                Stepper(LS("Stride: {0}", pipe.settings.starnetStride), value: $pipe.settings.starnetStride, in: 64...512, step: 64)
                     .info(key: "Stride")
                 IToggle("2× upsampling (tight stars)", isOn: $pipe.settings.starnetUpsample)
                     .disabled(!Tools.starnetUsesFlags(pipe.settings.tools.starnet))
             case .axiom:
                 IPicker("Axiom model", selection: $pipe.settings.axiomModel) {
-                    Text("Axiom Mini (free)").tag("axiom-mini")
-                    Text("Axiom V4 (licensed)").tag("axiom")
+                    Text(LS("Axiom Mini (free)")).tag("axiom-mini")
+                    Text(LS("Axiom V4 (licensed)")).tag("axiom")
                 }
             case .syqon:
                 IPicker("Device", selection: $pipe.settings.syqonDevice) {
-                    Text("GPU (Metal)").tag("GPU")
-                    Text("Auto").tag("Auto")
+                    Text(LS("GPU (Metal)")).tag("GPU")
+                    Text(LS("Auto")).tag("Auto")
                     Text("CPU").tag("CPU")
                 }
             default:
                 EmptyView()
             }
         } header: {
-            Text("Star removal")
+            Text(LS("Star removal"))
         } footer: {
             Text(starRemovalNote)
         }
@@ -2394,13 +2538,13 @@ struct Inspector: View {
 
     private var starRemovalNote: String {
         switch pipe.settings.starMethod {
-        case .keep: return "The stars stay in the image; step 12 (Star composer) then has no separate stars layer to work with."
-        case .starX: return "Runs on the stretched stacks. A stars-only image (stretched − starless) is saved for adding stars back later."
+        case .keep: return LS("The stars stay in the image; step 12 (Star composer) then has no separate stars layer to work with.")
+        case .starX: return LS("Runs on the stretched stacks. A stars-only image (stretched − starless) is saved for adding stars back later.")
         case .starNet: return Tools.starnetUsesFlags(pipe.settings.tools.starnet)
-            ? "StarNet2 runs on the stretched stacks and also writes its own stars layer (unscreen), which keeps star cores on nebulosity."
-            : "The older StarNet++ v2 runs on the stretched stacks; the stars layer is stretched − starless. The current StarNet2 can also write its own stars layer."
-        case .axiom: return "Runs through SyQon Studio (sign in there once) on the stretched stacks and writes its own stars-only layer."
-        case .syqon: return "The older SyQon Starless app runs through its command line. Open it once and sign in, or the command line refuses to run. A stars-only image is saved too."
+            ? LS("StarNet2 runs on the stretched stacks and also writes its own stars layer (unscreen), which keeps star cores on nebulosity.")
+            : LS("The older StarNet++ v2 runs on the stretched stacks; the stars layer is stretched − starless. The current StarNet2 can also write its own stars layer.")
+        case .axiom: return LS("Runs through SyQon Studio (sign in there once) on the stretched stacks and writes its own stars-only layer.")
+        case .syqon: return LS("The older SyQon Starless app runs through its command line. Open it once and sign in, or the command line refuses to run. A stars-only image is saved too.")
         }
     }
 
@@ -2412,107 +2556,107 @@ struct Inspector: View {
         case .input:
             Section {
                 if let sz = pipe.inputSize {
-                    LabeledContent("Size", value: "\(Int(sz.width)) × \(Int(sz.height))")
+                    LabeledContent(LS("Size"), value: "\(Int(sz.width)) × \(Int(sz.height))")
                 }
-                LabeledContent("Lines") {
+                LabeledContent(LS("Lines")) {
                     Text(pipe.lines.isEmpty ? "–" : pipe.lines.map(\.name).joined(separator: ", "))
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                LabeledContent("Result", value: pipe.paletteName)
+                LabeledContent(LS("Result"), value: pipe.paletteName)
             } header: {
                 HStack(spacing: 4) {
-                    Text("Stacks")
+                    Text(LS("Stacks"))
                     InfoButton(text: SourcesList.explanation)
                 }
             }
             Section {
                 IToggle("Align the stacks on their stars", isOn: $pipe.settings.alignInputs)
-                LabeledContent("Linear data") {
-                    Text(pipe.linearityNote ?? "Checked when this step runs")
+                LabeledContent(LS("Linear data")) {
+                    Text(pipe.linearityNote ?? LS("Checked when this step runs"))
                         .multilineTextAlignment(.trailing)
                         .foregroundStyle(pipe.inputStretched ? Color.orange : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .info(key: "Linear data")
+                .info(key: LS("Linear data"))
                 // only an override for data wrongly taken as stretched
                 if pipe.inputStretched || pipe.settings.forceLinear {
                     IToggle("Treat as linear", isOn: $pipe.settings.forceLinear)
                 }
                 if pipe.inputStretched {
-                    Text("The input looks stretched, so the linear steps (background, deconvolution, noise reduction, stretch) are skipped. Turn on “Treat as linear” if it is linear after all, and run this step again.")
+                    Text(LS("The input looks stretched, so the linear steps (background, deconvolution, noise reduction, stretch) are skipped. Turn on “Treat as linear” if it is linear after all, and run this step again."))
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
-                Text("Checks")
+                Text(LS("Checks"))
             } footer: {
-                Text("Stacks from different files are aligned to the Hα stack (or the first) on their stars, as misaligned lines give coloured fringes on every star. Stacks that already line up (Draco's SO and HO) are left untouched.")
+                Text(LS("Stacks from different files are aligned to the Hα stack (or the first) on their stars, as misaligned lines give coloured fringes on every star. Stacks that already line up (Draco's SO and HO) are left untouched."))
             }
         case .crop:
             let single = pipe.activeSources.count <= 1
             Section {
                 IToggle("Crop the stacking edges", isOn: $pipe.settings.cropEnabled)
-                LabeledContent("Stacks", value: single ? "One stack" : "\(pipe.activeSources.count) stacks")
-                Stepper("Detection margin: \(pipe.settings.cropMargin) px", value: $pipe.settings.cropMargin, in: 0...100, step: 2)
-                    .info(key: "Detection margin")
+                LabeledContent(LS("Stacks"), value: single ? LS("One stack") : LS("{0} stacks", pipe.activeSources.count))
+                Stepper(LS("Detection margin: {0} px", pipe.settings.cropMargin), value: $pipe.settings.cropMargin, in: 0...100, step: 2)
+                    .info(key: LS("Detection margin"))
                     .disabled(!pipe.settings.cropEnabled)
-                Button(single ? "Detect edges"
-                       : pipe.settings.cropSource == .both ? "Detect edges from all stacks"
-                       : "Detect edges from the \(pipe.settings.cropSource.rawValue.lowercased())") { pipe.runDetectCrop() }
+                Button(single ? LS("Detect edges")
+                       : pipe.settings.cropSource == .both ? LS("Detect edges from all stacks")
+                       : LS("Detect edges from the {0}", LS(pipe.settings.cropSource.rawValue).lowercased())) { pipe.runDetectCrop() }
                     .disabled(!pipe.settings.cropEnabled || !pipe.inputsReady || pipe.running)
-                PixelField(label: "Left", value: $pipe.settings.crop.left).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: "Top", value: $pipe.settings.crop.top).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: "Right", value: $pipe.settings.crop.right).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: "Bottom", value: $pipe.settings.crop.bottom).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Left"), value: $pipe.settings.crop.left).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Top"), value: $pipe.settings.crop.top).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Right"), value: $pipe.settings.crop.right).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Bottom"), value: $pipe.settings.crop.bottom).disabled(!pipe.settings.cropEnabled)
             } header: {
-                Text("DynamicCrop")
+                Text(LS("DynamicCrop"))
             } footer: {
-                Text("The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop.")
+                Text(LS("The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop."))
             }
             Section {
                 IPicker("Detect from", selection: $pipe.settings.cropSource) {
-                    ForEach(CropSource.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(CropSource.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
             } header: {
-                Text("Several stacks")
+                Text(LS("Several stacks"))
             } footer: {
-                Text(single ? "Only used with several stacks."
-                     : "All stacks: the crop covers the ragged edges of every stack together, as their dithering differs.")
+                Text(single ? LS("Only used with several stacks.")
+                     : LS("All stacks: the crop covers the ragged edges of every stack together, as their dithering differs."))
             }
             .disabled(!pipe.settings.cropEnabled || single)
             Section {
                 IToggle("Find low-overlap band by noise", isOn: $pipe.settings.cropNoiseProfile)
                 IToggle("Also check each colour channel", isOn: $pipe.settings.cropCheckChannels)
                     .disabled(!pipe.settings.cropNoiseProfile)
-                SliderRow(label: "Min. frame coverage (%)", value: $pipe.settings.cropMinCoverage, range: 30...95, format: "%.0f")
+                SliderRow(label: LS("Min. frame coverage (%)"), value: $pipe.settings.cropMinCoverage, range: 30...95, format: "%.0f")
                     .disabled(!pipe.settings.cropNoiseProfile)
-                Stepper("Search depth: \(pipe.settings.cropSearchDepth) px", value: $pipe.settings.cropSearchDepth, in: 100...1000, step: 50)
-                    .info(key: "Search depth")
+                Stepper(LS("Search depth: {0} px", pipe.settings.cropSearchDepth), value: $pipe.settings.cropSearchDepth, in: 100...1000, step: 50)
+                    .info(key: LS("Search depth"))
                     .disabled(!pipe.settings.cropNoiseProfile)
             } header: {
-                Text("Single-stack detection")
+                Text(LS("Single-stack detection"))
             } footer: {
                 Text(single
-                     ? "With one stack there is no second dithering pattern to compare with, so the borders are also searched for the band where fewer frames overlap: it is noisier for its brightness (noise grows as 1/√frames). Rows and columns stacked from fewer than the minimum share of frames are cropped; a higher minimum crops more. Checking each channel is stricter but less reliable, as single channels are noisier."
-                     : "Only used with one stack.")
+                     ? LS("With one stack there is no second dithering pattern to compare with, so the borders are also searched for the band where fewer frames overlap: it is noisier for its brightness (noise grows as 1/√frames). Rows and columns stacked from fewer than the minimum share of frames are cropped; a higher minimum crops more. Checking each channel is stricter but less reliable, as single channels are noisier.")
+                     : LS("Only used with one stack."))
             }
             .disabled(!pipe.settings.cropEnabled || !single)
         case .extract where pipe.monoLinesOnly:
-            notNeededSection("Generate S, H, O", "Each line has its own mono stack, so every stack already is its line: there is nothing to take out of a colour stack and nothing to merge. This step passes them on unchanged. It is used again when a colour stack is added, or a second stack of the same line (for example Hα from two nights, which is then matched and merged by noise).")
+            notNeededSection(LS("Generate S, H, O"), LS("Each line has its own mono stack, so every stack already is its line: there is nothing to take out of a colour stack and nothing to merge. This step passes them on unchanged. It is used again when a colour stack is added, or a second stack of the same line (for example Hα from two nights, which is then matched and merged by noise)."))
         case .extract where pipe.notApplicable(.extract):
-            notNeededSection("Generate S, H, O", "A broadband colour stack is already one colour image with red, green and blue light: there are no lines to separate. This step passes it on unchanged, and every later step works on the colour image as a whole, as GraXpert, BlurXTerminator, NoiseXTerminator and StarXTerminator are made for colour images.")
+            notNeededSection(LS("Generate S, H, O"), LS("A broadband colour stack is already one colour image with red, green and blue light: there are no lines to separate. This step passes it on unchanged, and every later step works on the colour image as a whole, as GraXpert, BlurXTerminator, NoiseXTerminator and StarXTerminator are made for colour images."))
         case .extract where pipe.hasBroadband && pipe.narrowLines == [.H]:
             haRGBSection
             if !pipe.haRGB { extractSettings }
         case .extract where pipe.broadbandOnly:
-            notNeededSection("Merge the colour stacks", "Several broadband stacks: their red, green and blue channels are matched and merged (weighted by their noise) into one colour image. There are no settings.")
+            notNeededSection(LS("Merge the colour stacks"), LS("Several broadband stacks: their red, green and blue channels are matched and merged (weighted by their noise) into one colour image. There are no settings."))
         case .extract:
             extractSettings
         case .background:
             backgroundSettings
         case .colour where !pipe.colourWorkflow && !pipe.activeSources.isEmpty:
-            notNeededSection("Colour calibration", "Not needed for narrowband data: its colours come from the palette (SHO, HOO…), not from the light's true colour, so there is nothing to calibrate. The stars, which do have true colours, are calibrated against Gaia in the Star composer. This step passes the lines on unchanged. It is used when a broadband colour stack is the image (RGB, or RGB with Hα).")
+            notNeededSection(LS("Colour calibration"), LS("Not needed for narrowband data: its colours come from the palette (SHO, HOO…), not from the light's true colour, so there is nothing to calibrate. The stars, which do have true colours, are calibrated against Gaia in the Star composer. This step passes the lines on unchanged. It is used when a broadband colour stack is the image (RGB, or RGB with Hα)."))
         case .colour:
             colourCalibrationSection
         case .deconvolution:
@@ -2524,38 +2668,38 @@ struct Inspector: View {
         case .starRemoval:
             starRemovalSettings
         case .combine where pipe.colourWorkflow:
-            notNeededSection("LRGB combination", "Not needed: a broadband stack is a colour image from the start, so there are no lines to combine into a palette. This step saves the starless colour image as the final FIT (“<name>_final.fits”) unchanged.")
+            notNeededSection(LS("LRGB combination"), LS("Not needed: a broadband stack is a colour image from the start, so there are no lines to combine into a palette. This step saves the starless colour image as the final FIT (“<name>_final.fits”) unchanged."))
         case .combine:
             Section {
                 IToggle("Use H as luminance (L = H)", isOn: $pipe.settings.lrgb.useLuminance)
                 IToggle("Chrominance noise reduction", isOn: $pipe.settings.lrgb.chrominanceNoiseReduction)
                 if pipe.settings.lrgb.chrominanceNoiseReduction {
-                    SliderRow(label: "Strength (blur σ)", value: $pipe.settings.lrgb.chromaSigma, range: 0.5...5, format: "%.1f")
+                    SliderRow(label: LS("Strength (blur σ)"), value: $pipe.settings.lrgb.chromaSigma, range: 0.5...5, format: "%.1f")
                 }
                 IPicker("Bright colours", selection: $pipe.settings.lrgb.protection) {
-                    ForEach(ColorProtection.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(ColorProtection.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
                 .help(pipe.settings.lrgb.protection.help)
-                SliderRow(label: "Shoulder knee", value: $pipe.settings.lrgb.knee, range: 0.5...0.98, format: "%.2f")
+                SliderRow(label: LS("Shoulder knee"), value: $pipe.settings.lrgb.knee, range: 0.5...0.98, format: "%.2f")
                     .disabled(pipe.settings.lrgb.protection != .colour && pipe.settings.lrgb.protection != .soft)
                 ITextField("Output name", text: $pipe.settings.outputName)
                 if let f = pipe.finalFile {
-                    LabeledContent("Final FIT", value: f.lastPathComponent)
-                    Button("Show in Finder") { pipe.revealFinal() }
+                    LabeledContent(LS("Final FIT"), value: f.lastPathComponent)
+                    Button(LS("Show in Finder")) { pipe.revealFinal() }
                 }
-                Button("Show work folder") { pipe.revealWork() }
+                Button(LS("Show work folder")) { pipe.revealWork() }
                     .disabled(pipe.workDir == nil)
                 Button {
                     pipe.selectedStage = .processing
                     Task { await proc.loadCombined(from: pipe) }
                 } label: {
-                    Label("Open in Processing", systemImage: "arrow.right.circle")
+                    Label(LS("Open in Processing"), systemImage: "arrow.right.circle")
                 }
                 .disabled(pipe.output(.combine, "SHO") == nil)
             } header: {
-                Text("LRGB combination")
+                Text(LS("LRGB combination"))
             } footer: {
-                Text(pipe.combineMappingText + " The result is saved as a 32-bit FITS: “<name>_final.fits”.")
+                Text(pipe.combineMappingText + LS(" The result is saved as a 32-bit FITS: “<name>_final.fits”."))
             }
         }
     }
@@ -2603,12 +2747,12 @@ struct ToolPathsSection: View {
     @EnvironmentObject var pipe: Pipeline
 
     var body: some View {
-        Section("Tools") {
-            PathRow(label: "GraXpert", path: $pipe.settings.tools.graxpert)
-            PathRow(label: "rc-astro (BlurX, NoiseX, StarX)", path: $pipe.settings.tools.rcAstro)
-            PathRow(label: "SyQon Starless", path: $pipe.settings.tools.syqon)
-            PathRow(label: "SyQon Studio", path: $pipe.settings.tools.syqonStudio)
-            PathRow(label: "StarNet2", path: $pipe.settings.tools.starnet)
+        Section(LS("Tools")) {
+            PathRow(label: LS("GraXpert"), path: $pipe.settings.tools.graxpert)
+            PathRow(label: LS("rc-astro (BlurX, NoiseX, StarX)"), path: $pipe.settings.tools.rcAstro)
+            PathRow(label: LS("SyQon Starless"), path: $pipe.settings.tools.syqon)
+            PathRow(label: LS("SyQon Studio"), path: $pipe.settings.tools.syqonStudio)
+            PathRow(label: LS("StarNet2"), path: $pipe.settings.tools.starnet)
         }
     }
 }
@@ -2626,7 +2770,7 @@ struct PathRow: View {
                 let ok = FileManager.default.isExecutableFile(atPath: path)
                 Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(ok ? .green : .orange)
-                    .help(ok ? "Found" : "Not found at this path")
+                    .help(ok ? LS("Found") : LS("Not found at this path"))
             }
             TextField("", text: $path)
                 .font(.system(.caption, design: .monospaced))
@@ -2647,7 +2791,7 @@ struct RCEditor: View {
         if let product = pipe.rcProducts[key] {
             if product.licenseValid == false {
                 Section {
-                    Text("\(product.displayName) is not licensed on this Mac. \(product.licenseText)")
+                    Text(LS("{0} is not licensed on this Mac. {1}", product.displayName, product.licenseText))
                         .foregroundStyle(.orange)
                 }
             }
@@ -2677,30 +2821,30 @@ struct RCEditor: View {
             }
             Section {
                 ITextField("Extra command-line options", text: $extra)
-                Button("Reset all to defaults") {
+                Button(LS("Reset all to defaults")) {
                     settings = RCSettings()
                     extra = ""
                 }
                 let args = RCLogic.arguments(product: product, settings: settings) + Tools.splitArgs(extra)
-                Text(args.isEmpty ? "Command line: defaults only" : "Command line: " + args.joined(separator: " "))
+                Text(args.isEmpty ? LS("Command line: defaults only") : LS("Command line: ") + args.joined(separator: " "))
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             } footer: {
                 Text("\(product.displayName)" + (product.mlVersion.isEmpty ? "" : ", AI version \(product.mlVersion)")
-                     + ". Options are read from your installed rc-astro, so they always match its version.")
+                     + LS(". Options are read from your installed rc-astro, so they always match its version."))
             }
         } else if let err = pipe.rcErrors[key] {
             Section {
                 Text(err).foregroundStyle(.orange)
-                Button("Try again") { Task { await pipe.loadRCProducts() } }
+                Button(LS("Try again")) { Task { await pipe.loadRCProducts() } }
                 ITextField("Extra command-line options", text: $extra)
             }
         } else {
             Section {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Reading options from rc-astro…").foregroundStyle(.secondary)
+                    Text(LS("Reading options from rc-astro…")).foregroundStyle(.secondary)
                 }
             }
         }
@@ -2757,7 +2901,7 @@ struct RCParamRow: View {
                             Image(systemName: "arrow.counterclockwise")
                         }
                         .buttonStyle(.borderless)
-                        .help("Back to default")
+                        .help(LS("Back to default"))
                     }
                 }
                 Slider(value: Binding(
@@ -2810,13 +2954,72 @@ struct ToolStatusLine: View {
         HStack(spacing: 6) {
             Image(systemName: found ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(found ? .green : .orange)
-            Text(found ? "\(method) is installed." : "\(method) is not set up yet.")
+            Text(found ? LS("{0} is installed.", method) : LS("{0} is not set up yet.", method))
                 .font(.caption)
                 .foregroundStyle(found ? Color.secondary : Color.orange)
             Spacer()
-            Button(found ? "Settings…" : "Set up…") { openSettings(.tools) }
+            Button(found ? LS("Settings…") : LS("Set up…")) { openSettings(.tools) }
                 .buttonStyle(.link)
                 .font(.caption)
         }
+    }
+}
+
+
+/// Paints the title bar strip above the sidebar with the window's title bar material (and its hairline),
+/// where the sidebar still reaches up under the title bar.
+struct TitlebarBackdrop: View {
+    var body: some View {
+        GeometryReader { g in
+            VStack(spacing: 0) {
+                if g.safeAreaInsets.top > 0 {
+                    TitlebarMaterial().frame(height: g.safeAreaInsets.top)
+                    Divider()
+                }
+                Spacer(minLength: 0)
+            }
+            .ignoresSafeArea(edges: .top)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct TitlebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .titlebar
+        v.blendingMode = .withinWindow
+        v.state = .followsWindowActiveState
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+
+/// Keeps a visual effect view of the full-screen toolbar at the title bar material, blended within its window.
+/// macOS sets its own values again when the toolbar slides down; watching the properties puts ours back at
+/// once, in the same pass, so nothing is drawn with the other look (no flicker).
+enum EvenEffect {
+    private static var watched: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
+
+    static func fix(_ e: NSVisualEffectView) {
+        if e.material != .titlebar { e.material = .titlebar }
+        if e.blendingMode != .withinWindow { e.blendingMode = .withinWindow }
+        if e.state != .followsWindowActiveState { e.state = .followsWindowActiveState }
+    }
+
+    static func watch(_ e: NSVisualEffectView) {
+        let id = ObjectIdentifier(e)
+        guard watched[id] == nil else { return }
+        let again: (NSVisualEffectView) -> Void = { v in
+            if Thread.isMainThread { fix(v) } else { DispatchQueue.main.async { fix(v) } }
+        }
+        watched[id] = [
+            e.observe(\.material, options: [.new]) { v, _ in again(v) },
+            e.observe(\.blendingMode, options: [.new]) { v, _ in again(v) },
+            e.observe(\.state, options: [.new]) { v, _ in again(v) },
+        ]
+        // forget views that are gone (the toolbar window builds new ones now and then)
+        if watched.count > 64 { watched = watched.filter { $0.key == id } }
     }
 }

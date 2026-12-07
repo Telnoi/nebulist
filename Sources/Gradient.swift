@@ -406,7 +406,7 @@ enum GradientEngine {
         let m = try model(width: img.width, height: img.height, channels: img.channels,
                           samples: used, values: values, p)
         let out = correct(img, model: m, p)
-        let how = p.model == .spline ? String(format: "thin-plate spline, smoothing %.2f", p.smoothing)
+        let how = p.model == .spline ? String(format: LS("thin-plate spline, smoothing %.2f"), p.smoothing)
                                      : "polynomial degree \(p.degree)"
         let source = (manual?.isEmpty == false) ? "manual" : "automatic"
         let summary = "\(used.count) \(source) samples (\(given.count - used.count) unusable), \(how), \(p.correction.lowercased())"

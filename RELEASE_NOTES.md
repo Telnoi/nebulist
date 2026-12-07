@@ -15,7 +15,9 @@ The `.zip` under *Assets* contains the same app.
   DeepGradient as alternatives. More tools for deconvolution, noise and star removal (SyQon Studio, StarNet2).
 - **Stretch:** per-line settings, GHS-based highlight protection, and the **HyperMetric stretch**
   (after VeraLux) for broadband colour images.
-- **Processing:** new Green Cast Removal tool, Large scale contrast, selections, reorderable tools.
+- **Processing:** new Green Cast Removal tool, Large scale contrast, reorderable tools, and
+  selection tools (rectangle, ellipse, custom, Magic Fill) that combine with each tool's range,
+  colour and Shadow Authority masks.
 - **Match Reference:** broadband support and a much closer match in colour and contrast, with a
   detailed log of what it tried.
 - Many interface fixes; projects from 1.0 open and are migrated automatically.

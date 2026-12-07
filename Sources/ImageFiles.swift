@@ -57,8 +57,8 @@ enum ImageFileError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notFITS(let s): return "Not a FITS file: \(s)"
-        case .unsupported(let s): return "Unsupported image: \(s)"
+        case .notFITS(let s): return LS("Not a FITS file: {0}", s)
+        case .unsupported(let s): return LS("Unsupported image: {0}", s)
         case .io(let s): return s
         }
     }
@@ -163,28 +163,28 @@ enum FITS {
     static func read(_ url: URL, hdu index: Int = 0) throws -> AstroImage {
         let data = try Data(contentsOf: url, options: .alwaysMapped)
         let list = try hdus(in: data, name: url.lastPathComponent)
-        guard index < list.count else { throw ImageFileError.unsupported("\(url.lastPathComponent) has no image #\(index + 1)") }
+        guard index < list.count else { throw ImageFileError.unsupported(LS("{0} has no image #{1}", url.lastPathComponent, index + 1)) }
         var hdu = list[index]
         // A primary HDU without pixels (NAXIS = 0) is common: use the first image extension instead.
         if index == 0 && !hdu.isImage, let firstImage = list.first(where: { $0.isImage }) { hdu = firstImage }
-        guard hdu.isImage else { throw ImageFileError.unsupported("missing image size in \(url.lastPathComponent)") }
+        guard hdu.isImage else { throw ImageFileError.unsupported(LS("missing image size in {0}", url.lastPathComponent)) }
 
         let kv = hdu.kv
         let bitpix = hdu.bitpix
         let w = hdu.width, h = hdu.height, c = hdu.channels
         guard c == 1 || c == 3 else {
-            throw ImageFileError.unsupported("\(c) channels (expected 1 or 3) in \(url.lastPathComponent)")
+            throw ImageFileError.unsupported(LS("{0} channels (expected 1 or 3) in {1}", c, url.lastPathComponent))
         }
         let bscale = Float(kv["BSCALE"] ?? "1") ?? 1
         let bzero = Float(kv["BZERO"] ?? "0") ?? 0
         let bytes = abs(bitpix) / 8
         let count = w * h * c
         guard [8, 16, 32, -32, -64].contains(bitpix) else {
-            throw ImageFileError.unsupported("BITPIX \(bitpix)")
+            throw ImageFileError.unsupported(LS("BITPIX {0}", bitpix))
         }
         let offset = hdu.dataOffset
         guard data.count >= offset + count * bytes else {
-            throw ImageFileError.io("\(url.lastPathComponent) is truncated")
+            throw ImageFileError.io(LS("{0} is truncated", url.lastPathComponent))
         }
 
         var px = [Float](repeating: 0, count: count)
@@ -304,13 +304,13 @@ enum FITS {
     /// Writes 32-bit float FITS, rows top-down (declared with ROWORDER).
     static func write(_ img: AstroImage, to url: URL, history: [String] = []) throws {
         var cards: [String] = []
-        cards.append(card("SIMPLE", "T", "conforms to FITS standard"))
-        cards.append(card("BITPIX", "-32", "32-bit floating point"))
+        cards.append(card("SIMPLE", "T", LS("conforms to FITS standard")))
+        cards.append(card("BITPIX", "-32", LS("32-bit floating point")))
         cards.append(card("NAXIS", img.channels == 1 ? "2" : "3"))
         cards.append(card("NAXIS1", "\(img.width)"))
         cards.append(card("NAXIS2", "\(img.height)"))
         if img.channels > 1 { cards.append(card("NAXIS3", "\(img.channels)")) }
-        cards.append(card("ROWORDER", "'TOP-DOWN'", "order of the rows in the image array"))
+        cards.append(card("ROWORDER", "'TOP-DOWN'", LS("order of the rows in the image array")))
         for c in img.header { cards.append(pad80(c)) }
         for h in history { cards.append(pad80("HISTORY " + h)) }
         cards.append(pad80("END"))
@@ -318,7 +318,7 @@ enum FITS {
 
         FileManager.default.createFile(atPath: url.path, contents: nil)
         guard let fh = try? FileHandle(forWritingTo: url) else {
-            throw ImageFileError.io("Cannot write \(url.path)")
+            throw ImageFileError.io(LS("Cannot write {0}", url.path))
         }
         defer { try? fh.close() }
         fh.write(cards.joined().data(using: .ascii) ?? Data())
@@ -383,7 +383,7 @@ enum TIFF {
     static func readStack(_ url: URL) throws -> AstroImage {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            throw ImageFileError.io("Cannot read \(url.lastPathComponent)")
+            throw ImageFileError.io(LS("Cannot read {0}", url.lastPathComponent))
         }
         let w = cg.width, h = cg.height, n = w * h
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
@@ -442,7 +442,7 @@ enum TIFF {
         let dataOffset = bpsOffset + (spp == 3 ? 6 : 0)
         let dataBytes = w * h * spp * 2
         guard dataOffset + dataBytes < Int(UInt32.max) else {
-            throw ImageFileError.unsupported("image too large for TIFF")
+            throw ImageFileError.unsupported(LS("image too large for TIFF"))
         }
 
         var head = Data()
@@ -470,7 +470,7 @@ enum TIFF {
         if spp == 3 { u16(16); u16(16); u16(16) }
 
         FileManager.default.createFile(atPath: url.path, contents: nil)
-        guard let fh = try? FileHandle(forWritingTo: url) else { throw ImageFileError.io("Cannot write \(url.path)") }
+        guard let fh = try? FileHandle(forWritingTo: url) else { throw ImageFileError.io(LS("Cannot write {0}", url.path)) }
         defer { try? fh.close() }
         fh.write(head)
 
@@ -498,7 +498,7 @@ enum TIFF {
     static func read(_ url: URL) throws -> AstroImage {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            throw ImageFileError.io("Cannot read \(url.lastPathComponent)")
+            throw ImageFileError.io(LS("Cannot read {0}", url.lastPathComponent))
         }
         let w = cg.width, h = cg.height
         // Draw in the image's own RGB color space so no color conversion happens.
@@ -522,7 +522,7 @@ enum TIFF {
             }
             little = isLittle
         }
-        guard drawn else { throw ImageFileError.io("Cannot decode \(url.lastPathComponent)") }
+        guard drawn else { throw ImageFileError.io(LS("Cannot decode {0}", url.lastPathComponent)) }
         var out = AstroImage(width: w, height: h, channels: 3)
         let n = w * h
         let k: Float = 1.0 / 65535.0

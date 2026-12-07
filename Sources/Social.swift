@@ -29,8 +29,8 @@ enum SocialKind: String, Codable, CaseIterable, Identifiable {
 
     var name: String {
         switch self {
-        case .facebook: return "Facebook (profile or page)"
-        case .facebookGroups: return "Facebook groups"
+        case .facebook: return LS("Facebook (profile or page)")
+        case .facebookGroups: return LS("Facebook groups")
         case .instagram: return "Instagram"
         case .x: return "X (Twitter)"
         case .threads: return "Threads"
@@ -73,16 +73,16 @@ enum SocialKind: String, Codable, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
-        case .facebook: return "Opens Facebook (or your page, if you enter its address). The caption is copied; paste it and drag the images in."
-        case .facebookGroups: return "The astrophotography groups you post in. Add each group's address (open the group in your browser and copy it from the address bar). Ticked groups are preselected in step 14. Facebook does not let apps post into groups, so each group opens in your browser with the caption copied."
-        case .instagram: return "Opens Instagram on the web, where you can create a post. The caption is copied."
-        case .x: return "Opens a new post with the caption filled in (shortened to fit 280 characters). Drag the image in."
-        case .threads: return "Opens a new Threads post with the caption filled in (shortened to fit)."
-        case .bluesky: return "Opens a new Bluesky post with the caption filled in (shortened to 300 characters)."
-        case .mastodon: return "Opens a new post on your Mastodon server with the caption filled in. Enter your server, e.g. mastodon.social or astrodon.social."
-        case .reddit: return "The subreddits you post in, e.g. astrophotography or AskAstrophotography. Opens the image-post page with the title filled in; the full caption is copied for the first comment, as many astro subreddits ask for acquisition details there."
-        case .astrobin: return "Opens AstroBin's upload page. The caption is copied for the description."
-        case .flickr: return "Opens Flickr's upload page. The caption is copied for the description."
+        case .facebook: return LS("Opens Facebook (or your page, if you enter its address). The caption is copied; paste it and drag the images in.")
+        case .facebookGroups: return LS("The astrophotography groups you post in. Add each group's address (open the group in your browser and copy it from the address bar). Ticked groups are preselected in step 14. Facebook does not let apps post into groups, so each group opens in your browser with the caption copied.")
+        case .instagram: return LS("Opens Instagram on the web, where you can create a post. The caption is copied.")
+        case .x: return LS("Opens a new post with the caption filled in (shortened to fit 280 characters). Drag the image in.")
+        case .threads: return LS("Opens a new Threads post with the caption filled in (shortened to fit).")
+        case .bluesky: return LS("Opens a new Bluesky post with the caption filled in (shortened to 300 characters).")
+        case .mastodon: return LS("Opens a new post on your Mastodon server with the caption filled in. Enter your server, e.g. mastodon.social or astrodon.social.")
+        case .reddit: return LS("The subreddits you post in, e.g. astrophotography or AskAstrophotography. Opens the image-post page with the title filled in; the full caption is copied for the first comment, as many astro subreddits ask for acquisition details there.")
+        case .astrobin: return LS("Opens AstroBin's upload page. The caption is copied for the description.")
+        case .flickr: return LS("Opens Flickr's upload page. The caption is copied for the description.")
         }
     }
 }
@@ -166,7 +166,7 @@ struct SocialSettingsForm: View {
     private func pasteTarget(_ kind: SocialKind) {
         let text = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let u = URL(string: text), let host = u.host else {
-            pasteNote = "No address on the clipboard: copy the address from your browser's address bar first."
+            pasteNote = LS("No address on the clipboard: copy the address from your browser's address bar first.")
             return
         }
         let parts = u.path.split(separator: "/").map(String.init)
@@ -180,7 +180,7 @@ struct SocialSettingsForm: View {
             SocialChannelsEdit.add(SocialTarget(name: "r/\(parts[1])", address: parts[1], selected: true), to: .reddit)
             pasteNote = "Added r/\(parts[1])."
         } else {
-            pasteNote = kind == .reddit ? "The clipboard holds no subreddit address (reddit.com/r/…)." : "The clipboard holds no Facebook group address (facebook.com/groups/…)."
+            pasteNote = kind == .reddit ? "The clipboard holds no subreddit address (reddit.com/r/…)." : LS("The clipboard holds no Facebook group address (facebook.com/groups/…).")
         }
     }
 
@@ -196,21 +196,21 @@ struct SocialSettingsForm: View {
                 if ch.enabled {
                     switch ch.kind {
                     case .mastodon:
-                        TextField("Your server (e.g. mastodon.social)", text: $ch.address)
+                        TextField(LS("Your server (e.g. mastodon.social)"), text: $ch.address)
                             .textFieldStyle(.roundedBorder).padding(.leading, 26)
                     case .facebook:
-                        TextField("Your page address (optional, e.g. facebook.com/yourpage)", text: $ch.address)
+                        TextField(LS("Your page address (optional, e.g. facebook.com/yourpage)"), text: $ch.address)
                             .textFieldStyle(.roundedBorder).padding(.leading, 26)
                     case .facebookGroups:
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Button("Your groups on Facebook…") {
+                                Button(LS("Your groups on Facebook…")) {
                                     show(URL(string: "https://www.facebook.com/groups/joins/")!)
                                 }
-                                Button("Paste group link") { pasteTarget(.facebookGroups) }
+                                Button(LS("Paste group link")) { pasteTarget(.facebookGroups) }
                                 InfoButton(text: inAppBrowser
                                     ? "Opens your groups on Facebook in the Nebulist browser (sign in there once). Open a group and click “Add this group” there; it is added here, ticked. Or copy a group's address in any browser and click “Paste group link”. Facebook does not let apps read your list of groups."
-                                    : "Opens your groups on Facebook in your default browser. Open a group, copy its address from the address bar (⌘L, ⌘C) and click “Paste group link”: it is added here, ticked. Facebook does not let apps read your list of groups.")
+                                    : LS("Opens your groups on Facebook in your default browser. Open a group, copy its address from the address bar (⌘L, ⌘C) and click “Paste group link”: it is added here, ticked. Facebook does not let apps read your list of groups."))
                             }
                             .padding(.leading, 26)
                             if let n = pasteNote { Text(n).font(.caption).foregroundStyle(.secondary).padding(.leading, 26) }
@@ -220,7 +220,7 @@ struct SocialSettingsForm: View {
                         VStack(alignment: .leading, spacing: 6) {
                             RedditImportControls().padding(.leading, 26)
                             HStack {
-                                Button("Paste subreddit link") { pasteTarget(.reddit) }
+                                Button(LS("Paste subreddit link")) { pasteTarget(.reddit) }
                                 if let n = pasteNote { Text(n).font(.caption).foregroundStyle(.secondary) }
                             }
                             .padding(.leading, 26)
@@ -233,10 +233,10 @@ struct SocialSettingsForm: View {
             }
             .padding(.vertical, 2)
         }
-        Toggle("Equipment in the caption (telescope, focal length, gain, sensor temperature)", isOn: $store.settings.includeEquipment)
-        Toggle("Coordinates in the caption (RA / Dec)", isOn: $store.settings.includeCoordinates)
-        Toggle("Emoji in the caption", isOn: $store.settings.useEmoji)
-        Toggle("Mention “Processed with Nebulist” with its download link", isOn: $store.settings.mention)
+        Toggle(LS("Equipment in the caption (telescope, focal length, gain, sensor temperature)"), isOn: $store.settings.includeEquipment)
+        Toggle(LS("Coordinates in the caption (RA / Dec)"), isOn: $store.settings.includeCoordinates)
+        Toggle(LS("Emoji in the caption"), isOn: $store.settings.useEmoji)
+        Toggle(LS("Mention “Processed with Nebulist” with its download link"), isOn: $store.settings.mention)
     }
 
     @ViewBuilder private func targetsEditor(_ ch: Binding<SocialChannel>) -> some View {
@@ -245,9 +245,9 @@ struct SocialSettingsForm: View {
             ForEach(ch.targets) { $t in
                 HStack(spacing: 6) {
                     Toggle("", isOn: $t.selected).labelsHidden()
-                        .help("Preselected in step 14")
-                    TextField(groups ? "Group name" : "Name", text: $t.name).textFieldStyle(.roundedBorder).frame(width: 150)
-                    TextField(groups ? "https://www.facebook.com/groups/…" : "subreddit, e.g. astrophotography", text: $t.address)
+                        .help(LS("Preselected in step 14"))
+                    TextField(groups ? LS("Group name") : LS("Name"), text: $t.name).textFieldStyle(.roundedBorder).frame(width: 150)
+                    TextField(groups ? "https://www.facebook.com/groups/…" : LS("subreddit, e.g. astrophotography"), text: $t.address)
                         .textFieldStyle(.roundedBorder)
                     Button {
                         ch.wrappedValue.targets.removeAll { $0.id == t.id }
@@ -258,10 +258,10 @@ struct SocialSettingsForm: View {
             Button {
                 ch.wrappedValue.targets.append(SocialTarget())
             } label: {
-                Label(groups ? "Add a group" : "Add a subreddit", systemImage: "plus.circle")
+                Label(groups ? LS("Add a group") : LS("Add a subreddit"), systemImage: "plus.circle")
             }
             .buttonStyle(.borderless)
-            Text(groups ? "Ticked groups are preselected when you post." : "Ticked subreddits are preselected when you post.")
+            Text(groups ? LS("Ticked groups are preselected when you post.") : LS("Ticked subreddits are preselected when you post."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.leading, 26)
@@ -274,9 +274,9 @@ struct SocialSettingsSection: View {
         Section {
             SocialSettingsForm()
         } header: {
-            Text("Social media (step 14)")
+            Text(LS("Social media (step 14)"))
         } footer: {
-            Text("Choose where you post your results. Step 13 prepares the caption and images for each channel and opens the page to post on; you check and send every post yourself.")
+            Text(LS("Choose where you post your results. Step 13 prepares the caption and images for each channel and opens the page to post on; you check and send every post yourself."))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -388,20 +388,20 @@ struct ImageFacts {
     }
 
     static let commonNames: [String: String] = [
-        "NGC7000": "North America Nebula", "IC5070": "Pelican Nebula", "NGC6888": "Crescent Nebula",
-        "IC1396": "Elephant's Trunk Nebula", "NGC7635": "Bubble Nebula", "M16": "Eagle Nebula",
-        "M8": "Lagoon Nebula", "M20": "Trifid Nebula", "M17": "Omega Nebula", "NGC2237": "Rosette Nebula",
-        "NGC2244": "Rosette Nebula", "IC434": "Horsehead Nebula", "NGC6960": "Western Veil Nebula",
-        "NGC6992": "Eastern Veil Nebula", "NGC6995": "Eastern Veil Nebula", "IC1805": "Heart Nebula",
-        "IC1848": "Soul Nebula", "M27": "Dumbbell Nebula", "M57": "Ring Nebula", "NGC281": "Pacman Nebula",
-        "SH2-155": "Cave Nebula", "NGC7380": "Wizard Nebula", "IC405": "Flaming Star Nebula",
-        "IC410": "Tadpoles Nebula", "NGC2264": "Cone Nebula", "IC443": "Jellyfish Nebula",
-        "NGC1499": "California Nebula", "NGC3372": "Carina Nebula", "M1": "Crab Nebula",
-        "M42": "Orion Nebula", "M43": "De Mairan's Nebula", "M31": "Andromeda Galaxy", "M33": "Triangulum Galaxy",
-        "NGC7293": "Helix Nebula", "IC5146": "Cocoon Nebula", "NGC7023": "Iris Nebula",
-        "SH2-129": "Flying Bat Nebula", "NGC6914": "NGC 6914", "IC1318": "Butterfly Nebula",
-        "NGC1976": "Orion Nebula", "SH2-101": "Tulip Nebula", "NGC2359": "Thor's Helmet",
-        "IC2177": "Seagull Nebula", "NGC6820": "NGC 6820", "IC417": "Spider Nebula", "NGC1893": "Fly Nebula",
+        "NGC7000": LS("North America Nebula"), "IC5070": LS("Pelican Nebula"), "NGC6888": LS("Crescent Nebula"),
+        "IC1396": LS("Elephant's Trunk Nebula"), "NGC7635": LS("Bubble Nebula"), "M16": LS("Eagle Nebula"),
+        "M8": LS("Lagoon Nebula"), "M20": LS("Trifid Nebula"), "M17": LS("Omega Nebula"), "NGC2237": LS("Rosette Nebula"),
+        "NGC2244": LS("Rosette Nebula"), "IC434": LS("Horsehead Nebula"), "NGC6960": LS("Western Veil Nebula"),
+        "NGC6992": LS("Eastern Veil Nebula"), "NGC6995": LS("Eastern Veil Nebula"), "IC1805": LS("Heart Nebula"),
+        "IC1848": LS("Soul Nebula"), "M27": LS("Dumbbell Nebula"), "M57": LS("Ring Nebula"), "NGC281": LS("Pacman Nebula"),
+        "SH2-155": LS("Cave Nebula"), "NGC7380": LS("Wizard Nebula"), "IC405": LS("Flaming Star Nebula"),
+        "IC410": LS("Tadpoles Nebula"), "NGC2264": LS("Cone Nebula"), "IC443": LS("Jellyfish Nebula"),
+        "NGC1499": LS("California Nebula"), "NGC3372": LS("Carina Nebula"), "M1": LS("Crab Nebula"),
+        "M42": LS("Orion Nebula"), "M43": LS("De Mairan's Nebula"), "M31": LS("Andromeda Galaxy"), "M33": LS("Triangulum Galaxy"),
+        "NGC7293": LS("Helix Nebula"), "IC5146": LS("Cocoon Nebula"), "NGC7023": LS("Iris Nebula"),
+        "SH2-129": LS("Flying Bat Nebula"), "NGC6914": "NGC 6914", "IC1318": LS("Butterfly Nebula"),
+        "NGC1976": LS("Orion Nebula"), "SH2-101": LS("Tulip Nebula"), "NGC2359": "Thor's Helmet",
+        "IC2177": LS("Seagull Nebula"), "NGC6820": "NGC 6820", "IC417": LS("Spider Nebula"), "NGC1893": LS("Fly Nebula"),
     ]
 }
 
@@ -420,8 +420,8 @@ enum SocialCaption {
         let which: String = {
             switch images {
             case .stars: return ""
-            case .starless: return ", starless"
-            case .both: return ", with and without stars"
+            case .starless: return LS(", starless")
+            case .both: return LS(", with and without stars")
             }
         }()
         lines.append(palette + which)
@@ -442,15 +442,15 @@ enum SocialCaption {
             let df = DateFormatter()
             df.locale = Locale(identifier: "en_GB")
             df.timeZone = TimeZone(identifier: "UTC")
-            df.dateFormat = "d MMMM yyyy, HH:mm"
+            df.dateFormat = LS("d MMMM yyyy, HH:mm")
             lines.append((e ? "📅 " : "") + "Captured: \(df.string(from: d)) UTC")
         }
         if s.includeEquipment {
             var parts: [String] = []
             if !f.telescope.isEmpty { parts.append(f.telescope) }
-            if let fl = f.focalLength { parts.append("\(Int(fl)) mm") }
-            if let g = f.gain { parts.append("gain \(g)") }
-            if let t = f.temperature { parts.append("sensor \(Int(t.rounded())) °C") }
+            if let fl = f.focalLength { parts.append(LS("{0} mm", Int(fl))) }
+            if let g = f.gain { parts.append(LS("gain {0}", g)) }
+            if let t = f.temperature { parts.append(LS("sensor {0} °C", Int(t.rounded()))) }
             if !parts.isEmpty { lines.append((e ? "🔭 " : "") + parts.joined(separator: " · ")) }
         }
         if s.includeCoordinates, let ra = f.ra, let dec = f.dec {
@@ -570,9 +570,9 @@ final class SocialModel: ObservableObject {
 
     func available(proc: Processor, comp: StarComposerModel) -> String? {
         for s in sources(proc: proc, comp: comp) where s.url == nil && s.image == nil {
-            if s.label == "stars" && comp.savedURL == nil { return "No final image with stars yet: save it in Star composer (step 11)." }
-            if s.label == "starless" && proc.full == nil { return "No starless image yet (step 10)." }
-            return signing ? "Adding your signature…" : "The signed version is not made yet."
+            if s.label == "stars" && comp.savedURL == nil { return LS("No final image with stars yet: save it in Star composer (step 11).") }
+            if s.label == "starless" && proc.full == nil { return LS("No starless image yet (step 10).") }
+            return signing ? "Adding your signature…" : LS("The signed version is not made yet.")
         }
         return nil
     }
@@ -592,7 +592,7 @@ final class SocialModel: ObservableObject {
         let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
         let base = (ImageFacts.read(pipe: pipe, proc: proc).object.replacingOccurrences(of: " ", with: "_"))
         let stem = (base.isEmpty ? (name.isEmpty ? "SHO" : name) : base) + ("_" + pipe.palette.replacingOccurrences(of: "α", with: "a"))
-        busy = "Preparing the images…"
+        busy = LS("Preparing the images…")
         defer { busy = nil }
         // new names every time (no browser or site can hand on an older copy), the old ones removed
         if let old = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
@@ -657,7 +657,7 @@ final class SocialModel: ObservableObject {
     func open(_ kind: SocialKind, target: SocialTarget?, address: String, facts: ImageFacts, inApp: Bool,
               pipe: Pipeline, proc: Processor, comp: StarComposerModel, show: (URL) -> Void) async {
         let files = await export(pipe: pipe, proc: proc, comp: comp)
-        guard !files.isEmpty else { if status == nil { status = "No image to post." }; return }
+        guard !files.isEmpty else { if status == nil { status = LS("No image to post.") }; return }
         SocialWeb.shared.uploadFolder = files.first?.deletingLastPathComponent()
         let text = SocialCaption.fit(caption, limit: kind.limit)
         let pb = NSPasteboard.general
@@ -689,16 +689,16 @@ final class SocialModel: ObservableObject {
         case .astrobin: url = URL(string: "https://www.astrobin.com/upload/")
         case .flickr: url = URL(string: "https://www.flickr.com/photos/upload/")
         }
-        guard let url else { status = "Enter the address for \(kind.name) in Settings first."; return }
+        guard let url else { status = LS("Enter the address for {0} in Settings first.", kind.name); return }
         show(url)
         opened.insert(kind.rawValue + (target.map { "|" + $0.id.uuidString } ?? ""))
         posted = true
         let where_ = target.map { $0.name.isEmpty ? $0.address : $0.name } ?? kind.name
         let filled: Set<SocialKind> = [.facebook, .facebookGroups, .x, .threads, .bluesky, .mastodon]
         if inApp && filled.contains(kind) {
-            status = "Opened \(where_) in the Nebulist browser; the post is filled in there. Check it and send it yourself."
+            status = LS("Opened {0} in the Nebulist browser; the post is filled in there. Check it and send it yourself.", where_)
         } else if inApp {
-            status = "Opened \(where_) in the Nebulist browser. The caption is copied (⌘V to paste); add the image\(files.count > 1 ? "s" : "") with the site's photo button (it opens on them), then check and send it yourself."
+            status = LS("Opened {0} in the Nebulist browser. The caption is copied (⌘V to paste); add the image{1} with the site's photo button (it opens on them), then check and send it yourself.", where_, files.count > 1 ? "s" : "")
         } else {
             status = kind == .reddit
                 ? "Opened \(where_) with the title filled in. The full caption is copied (for the first comment); drag the image from Finder into the post."
@@ -789,7 +789,7 @@ struct SocialView: View {
     private var preview: some View {
         VStack(spacing: 0) {
             if model.thumbnails.isEmpty {
-                Text(model.available(proc: proc, comp: comp) ?? (model.busy ?? "Preparing…"))
+                Text(model.available(proc: proc, comp: comp) ?? (model.busy ?? LS("Preparing…")))
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -816,54 +816,54 @@ struct SocialView: View {
 
     @ViewBuilder private var controls: some View {
         Section {
-            Toggle("With signature", isOn: Binding(get: { model.signed },
+            Toggle(LS("With signature"), isOn: Binding(get: { model.signed },
                                                     set: { model.withSignature = $0; model.signatureChosen = true }))
                 .disabled(!sig.saved)
-                .info("On: the images are posted with your signature from the Signature builder (step 13). Available once step 13 is completed (a signed version saved, for example with its Next step); on by default then. If the signature changed since, or another image is chosen here, the signed version is made now and saved next to your final image. Off: the images are posted without signature.\n\nThe preview on the left always shows exactly what will be posted.")
+                .info(LS("On: the images are posted with your signature from the Signature builder (step 13). Available once step 13 is completed (a signed version saved, for example with its Next step); on by default then. If the signature changed since, or another image is chosen here, the signed version is made now and saved next to your final image. Off: the images are posted without signature.\n\nThe preview on the left always shows exactly what will be posted."))
             if !sig.saved {
                 HStack {
-                    Text("The Signature builder (step 13) is not completed yet.").font(.caption).foregroundStyle(.secondary)
-                    Button("Open the Signature builder") {
+                    Text(LS("The Signature builder (step 13) is not completed yet.")).font(.caption).foregroundStyle(.secondary)
+                    Button(LS("Open the Signature builder")) {
                         pipe.selectedStage = .signature
                     }
                     .buttonStyle(.link).font(.caption)
                 }
             }
-        } header: { Text("Signature") }
+        } header: { Text(LS("Signature")) }
 
         Section {
-            Picker("Post", selection: $model.images) {
-                ForEach(SocialImages.allCases) { Text($0.rawValue).tag($0) }
+            Picker(LS("Post"), selection: $model.images) {
+                ForEach(SocialImages.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             .pickerStyle(.segmented)
-            .info("Which image to post: the final image with stars, the starless one, or both together. With signature on, the signed versions are used (made now if needed).")
+            .info(LS("Which image to post: the final image with stars, the starless one, or both together. With signature on, the signed versions are used (made now if needed)."))
             if let a = model.available(proc: proc, comp: comp) {
                 Text(a).font(.caption).foregroundStyle(.orange)
             } else {
                 Text(usedFiles).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        } header: { Text("Images") }
+        } header: { Text(LS("Images")) }
 
         Section {
             TextEditor(text: Binding(get: { model.caption }, set: { model.caption = $0; model.edited = true }))
                 .font(.system(.body))
                 .frame(minHeight: 200)
             HStack {
-                Button("Rebuild from the FITS header") { rebuildCaption() }
-                    .info("Writes the caption again from the stack's header: object and common name, integration time, number of subs per filter, date and time, and (as set in Settings) equipment and coordinates.")
+                Button(LS("Rebuild from the FITS header")) { rebuildCaption() }
+                    .info(LS("Writes the caption again from the stack's header: object and common name, integration time, number of subs per filter, date and time, and (as set in Settings) equipment and coordinates."))
                 Spacer()
-                Text("\(model.caption.count) characters").font(.caption).foregroundStyle(.secondary)
+                Text(LS("{0} characters", model.caption.count)).font(.caption).foregroundStyle(.secondary)
             }
         } header: {
-            Text("Caption")
+            Text(LS("Caption"))
         } footer: {
-            Text("Shortened automatically where a channel has a limit (X 280, Bluesky and Threads 300, Mastodon 500).")
+            Text(LS("Shortened automatically where a channel has a limit (X 280, Bluesky and Threads 300, Mastodon 500)."))
         }
 
         Section {
             let enabled = store.settings.channels.filter(\.enabled)
             if enabled.isEmpty {
-                Text("No channels chosen yet.").foregroundStyle(.secondary)
+                Text(LS("No channels chosen yet.")).foregroundStyle(.secondary)
             }
             ForEach(enabled) { ch in
                 if ch.kind.hasTargets {
@@ -871,7 +871,7 @@ struct SocialView: View {
                         Label(ch.kind.name, systemImage: ch.kind.icon).font(.headline)
                         let targets = ch.targets.filter(\.selected)
                         if targets.isEmpty {
-                            Text(ch.kind == .facebookGroups ? "No groups ticked: add or tick them in the setup." : "No subreddits ticked.")
+                            Text(ch.kind == .facebookGroups ? LS("No groups ticked: add or tick them in the setup.") : LS("No subreddits ticked."))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         ForEach(targets) { t in
@@ -881,39 +881,39 @@ struct SocialView: View {
                             Button {
                                 Task { await postToGroups(targets) }
                             } label: {
-                                Label("Post to ticked groups (\(targets.count))", systemImage: "list.number")
+                                Label(LS("Post to ticked groups ({0})", targets.count), systemImage: "list.number")
                             }
                             .disabled(model.busy != nil || model.available(proc: proc, comp: comp) != nil || web.queueIndex != nil)
-                            .info("Opens the ticked groups one after the other in the Nebulist browser and fills in each post (caption and images). You check every post and press Post yourself, then “Posted – next group”. Tip: posting the same picture and text into many groups within minutes looks like spam to Facebook; leave some time between groups and vary the caption a little (it can be edited in the browser before you post).")
+                            .info(LS("Opens the ticked groups one after the other in the Nebulist browser and fills in each post (caption and images). You check every post and press Post yourself, then “Posted – next group”. Tip: posting the same picture and text into many groups within minutes looks like spam to Facebook; leave some time between groups and vary the caption a little (it can be edited in the browser before you post)."))
                         }
                     }
                 } else {
                     channelRow(ch, target: nil, title: ch.kind.name, icon: ch.kind.icon)
                 }
             }
-            Toggle("Open in the Nebulist browser (signed in once)", isOn: $inAppBrowser)
-                .info("On: pages open in a browser window inside Nebulist, where you sign in to your channels once (kept between sessions), the photo button of a post opens on the prepared images, and “Add this group” adds Facebook groups and subreddits while you browse. Off: pages open in your default browser.")
+            Toggle(LS("Open in the Nebulist browser (signed in once)"), isOn: $inAppBrowser)
+                .info(LS("On: pages open in a browser window inside Nebulist, where you sign in to your channels once (kept between sessions), the photo button of a post opens on the prepared images, and “Add this group” adds Facebook groups and subreddits while you browse. Off: pages open in your default browser."))
             if inAppBrowser {
                 // sign-ins only matter for the Nebulist browser; your default browser has its own
                 HStack {
-                    Button("Sign in…") { openWindow(id: "social-browser") }
-                        .help("Opens the Nebulist browser: choose a channel under “Sign in” and sign in there once")
+                    Button(LS("Sign in…")) { openWindow(id: "social-browser") }
+                        .help(LS("Opens the Nebulist browser: choose a channel under “Sign in” and sign in there once"))
                     Text(signedInText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             HStack {
-                Button("Share…") { Task { await model.share(from: shareAnchor, pipe: pipe, proc: proc, comp: comp) } }
+                Button(LS("Share…")) { Task { await model.share(from: shareAnchor, pipe: pipe, proc: proc, comp: comp) } }
                     .background(AnchorView(view: $shareAnchor))
-                    .info("The macOS share menu with the images and the caption: Messages, Mail, AirDrop, Notes and any other sharing extension you have installed.")
+                    .info(LS("The macOS share menu with the images and the caption: Messages, Mail, AirDrop, Notes and any other sharing extension you have installed."))
                 Spacer()
-                Button("Channels…") { showSetup = true }
+                Button(LS("Channels…")) { showSetup = true }
             }
             if let b = model.busy { Text(b).font(.caption) }
             if let s = model.status { Text(s).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         } header: {
-            Text("Post")
+            Text(LS("Post"))
         } footer: {
-            Text(inAppBrowser ? "Each button opens the page to post on in the Nebulist browser and fills in the caption and image\(model.images == .both ? "s" : "") where the site allows it. You check and send every post yourself; nothing is posted automatically." : "Each button copies the caption, shows the image\(model.images == .both ? "s" : "") in Finder and opens the page to post on in your browser. You check and send every post yourself; nothing is posted automatically.")
+            Text(inAppBrowser ? LS("Each button opens the page to post on in the Nebulist browser and fills in the caption and image{0} where the site allows it. You check and send every post yourself; nothing is posted automatically.", model.images == .both ? "s" : "") : LS("Each button copies the caption, shows the image{0} in Finder and opens the page to post on in your browser. You check and send every post yourself; nothing is posted automatically.", model.images == .both ? "s" : ""))
         }
     }
 
@@ -938,7 +938,7 @@ struct SocialView: View {
 
     private var signedInText: String {
         let names = SocialSignIn.pages.filter { web.signedIn.contains($0.kind.rawValue) }.map(\.name)
-        return names.isEmpty ? "Not signed in anywhere yet" : "Signed in: " + names.joined(separator: ", ")
+        return names.isEmpty ? "Not signed in anywhere yet" : LS("Signed in: ") + names.joined(separator: ", ")
     }
 
     private var usedFiles: String {
@@ -954,10 +954,10 @@ struct SocialView: View {
             if let icon { Image(systemName: icon).frame(width: 18) }
             Text(title)
             if model.isOpened(ch.kind, target) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("Opened")
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help(LS("Opened"))
             }
             Spacer()
-            Button("Open & post") {
+            Button(LS("Open & post")) {
                 Task {
                     await model.open(ch.kind, target: target, address: ch.address, facts: facts, inApp: inAppBrowser, pipe: pipe, proc: proc, comp: comp) { url in
                         if inAppBrowser {
@@ -990,8 +990,8 @@ struct SocialView: View {
     private var setupSheet: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Where do you post your results?").font(.title3.bold())
-                Text("Choose your channels; you can change them later in Settings. Facebook groups and subreddits can be preselected.")
+                Text(LS("Where do you post your results?")).font(.title3.bold())
+                Text(LS("Choose your channels; you can change them later in Settings. Facebook groups and subreddits can be preselected."))
                     .foregroundStyle(.secondary)
             }
             .padding(16)
@@ -1001,8 +1001,8 @@ struct SocialView: View {
             Divider()
             HStack {
                 Spacer()
-                Button("Later") { showSetup = false }
-                Button("Done") {
+                Button(LS("Later")) { showSetup = false }
+                Button(LS("Done")) {
                     store.settings.setUp = true
                     showSetup = false
                     if !model.edited { rebuildCaption() }

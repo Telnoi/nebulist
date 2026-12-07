@@ -12,24 +12,26 @@ import AppKit
 
 /// The pages of the Settings window.
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case tools, storage, catalogue, ai, social, glossary, changes, about
+    case general, tools, storage, catalogue, ai, social, glossary, changes, about
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .tools: return "External tools"
-        case .storage: return "Work files"
-        case .catalogue: return "Star catalogue"
-        case .ai: return "Signature AI"
-        case .social: return "Social media"
-        case .glossary: return "Glossary"
-        case .changes: return "Version changelist"
-        case .about: return "About & credits"
+        case .general: return LS("Language")
+        case .tools: return LS("External tools")
+        case .storage: return LS("Work files")
+        case .catalogue: return LS("Star catalogue")
+        case .ai: return LS("Signature AI")
+        case .social: return LS("Social media")
+        case .glossary: return LS("Glossary")
+        case .changes: return LS("Version changelist")
+        case .about: return LS("About & credits")
         }
     }
 
     var icon: String {
         switch self {
+        case .general: return "globe"
         case .tools: return "wrench.and.screwdriver"
         case .storage: return "externaldrive"
         case .catalogue: return "star.circle"
@@ -44,22 +46,24 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     /// What the page is for, in plain words, shown at its top.
     var intro: String {
         switch self {
+        case .general:
+            return LS("The language of Nebulist. It changes at once, in every window; your settings and results stay as they are. The log stays in English.")
         case .tools:
-            return "Some workflow steps use separate programs made by others: GraXpert, RC-Astro's tools, SyQon Studio and StarNet2. Each step lets you choose which one to use for background extraction, deconvolution, noise reduction and star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found."
+            return LS("Some workflow steps use separate programs made by others: GraXpert, RC-Astro's tools, SyQon Studio and StarNet2. Each step lets you choose which one to use for background extraction, deconvolution, noise reduction and star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found.")
         case .storage:
-            return "Every workflow step saves its result as a work file. That is what lets you go back a step, compare before and after, and continue later without waiting again. They take a few GB per image; delete them when you are done."
+            return LS("Every workflow step saves its result as a work file. That is what lets you go back a step, compare before and after, and continue later without waiting again. They take a few GB per image; delete them when you are done.")
         case .catalogue:
-            return "To give stars their true colours, Star composer recognises which part of the sky your image shows (plate solving) and looks up each star in the Gaia catalogue. By default this uses the online Gaia service. If you have PixInsight's offline Gaia files, add their folder here to work without internet."
+            return LS("To give stars their true colours, Star composer recognises which part of the sky your image shows (plate solving) and looks up each star in the Gaia catalogue. By default this uses the online Gaia service. If you have PixInsight's offline Gaia files, add their folder here to work without internet.")
         case .ai:
-            return "An optional small AI model that runs on this Mac and turns a description such as “elegant gold handwriting” into signature designs in step 13. Without it, the Signature builder still works with its built-in designs."
+            return LS("An optional small AI model that runs on this Mac and turns a description such as “elegant gold handwriting” into signature designs in step 13. Without it, the Signature builder still works with its built-in designs.")
         case .social:
-            return "Choose where you share your results. Step 14 (Social Media) writes the caption from your image's data, prepares the images and opens each channel's page. Nothing is ever posted automatically: you check and press Post yourself."
+            return LS("Choose where you share your results. Step 14 (Social Media) writes the caption from your image's data, prepares the images and opens each channel's page. Nothing is ever posted automatically: you check and press Post yourself.")
         case .changes:
-            return "What is new in each version of Nebulist, newest first. You are using version \(Credits.shortVersion)."
+            return LS("What is new in each version of Nebulist, newest first. You are using version {0}.", Credits.shortVersion)
         case .about:
-            return "Version, licence, and the people and projects Nebulist is based on, with links to their original sources."
+            return LS("Version, licence, and the people and projects Nebulist is based on, with links to their original sources.")
         case .glossary:
-            return "Plain explanations of the technical terms used in Nebulist. The ⓘ pop-ups next to every setting also show the short meaning of the terms they mention."
+            return LS("Plain explanations of the technical terms used in Nebulist. The ⓘ pop-ups next to every setting also show the short meaning of the terms they mention.")
         }
     }
 }
@@ -127,6 +131,8 @@ struct SettingsView: View {
 
     @ViewBuilder private var page: some View {
         switch nav.category {
+        case .general:
+            Form { LanguagePicker() }.formStyle(.grouped)
         case .tools:
             Form { toolsSection }.formStyle(.grouped)
         case .storage:
@@ -148,42 +154,42 @@ struct SettingsView: View {
 
     @ViewBuilder private var toolsSection: some View {
         Section {
-            ToolPathRow(label: "GraXpert", detail: "Background (3), deconvolution (4), noise (5)",
+            ToolPathRow(label: "GraXpert", detail: LS("Background (3), deconvolution (4), noise (5)"),
                         path: $pipe.settings.tools.graxpert,
                         defaultPath: ToolPaths().graxpert)
         } footer: {
-            footnote("Free, from graxpert.com. Install it, open it once so macOS allows it, and let it download its AI models (background extraction, denoising, deconvolution). Nebulist uses its command line. Two background methods need no sample points: the AI model, and the Siril-style sample-free model, which needs GraXpert 4.0 “Charon” or newer.")
+            footnote(LS("Free, from graxpert.com. Install it, open it once so macOS allows it, and let it download its AI models (background extraction, denoising, deconvolution). Nebulist uses its command line. Two background methods need no sample points: the AI model, and the Siril-style sample-free model, which needs GraXpert 4.0 “Charon” or newer."))
         }
         Section {
-            ToolPathRow(label: "rc-astro", detail: "BlurXTerminator (4), NoiseXTerminator (5), StarXTerminator (7)",
+            ToolPathRow(label: "rc-astro", detail: LS("BlurXTerminator (4), NoiseXTerminator (5), StarXTerminator (7)"),
                         path: $pipe.settings.tools.rcAstro,
                         defaultPath: ToolPaths().rcAstro)
         } footer: {
-            footnote("Paid tools from rc-astro.com with their own licence. Install RC-Astro's command-line tools and activate your licence; Nebulist then reads each tool's settings from rc-astro and shows them in its step.")
+            footnote(LS("Paid tools from rc-astro.com with their own licence. Install RC-Astro's command-line tools and activate your licence; Nebulist then reads each tool's settings from rc-astro and shows them in its step."))
         }
         Section {
-            ToolPathRow(label: "SyQon Studio", detail: "DeepGradient (3), Parallax (4), Prism (5), Axiom (7)",
+            ToolPathRow(label: "SyQon Studio", detail: LS("DeepGradient (3), Parallax (4), Prism (5), Axiom (7)"),
                         path: $pipe.settings.tools.syqonStudio,
                         defaultPath: ToolPaths().syqonStudio)
         } footer: {
-            footnote("Free app from syqon.eu that contains the command line (syqon-cli) for all SyQon models. Install it in Applications, open it once and sign in with your SyQon account: the command line uses that sign-in. Axiom Mini, Parallax Nano and DeepGradient are free; Axiom V4, Parallax and the Deep Prism models need a licence in your SyQon account.")
+            footnote(LS("Free app from syqon.eu that contains the command line (syqon-cli) for all SyQon models. Install it in Applications, open it once and sign in with your SyQon account: the command line uses that sign-in. Axiom Mini, Parallax Nano and DeepGradient are free; Axiom V4, Parallax and the Deep Prism models need a licence in your SyQon account."))
         }
         Section {
-            ToolPathRow(label: "StarNet2", detail: "Star removal (7)",
+            ToolPathRow(label: "StarNet2", detail: LS("Star removal (7)"),
                         path: $pipe.settings.tools.starnet,
                         defaultPath: ToolPaths().starnet)
         } footer: {
-            footnote("Free command-line tool by Mikita Misiura, from starnetastro.com (choose the Apple Silicon or Intel package). The installer puts starnet2 in /usr/local/bin. The older StarNet++ v2 command-line tool (starnet++) works too: after unzipping it, open it once from Finder (right-click → Open) so macOS allows it.")
+            footnote(LS("Free command-line tool by Mikita Misiura, from starnetastro.com (choose the Apple Silicon or Intel package). The installer puts starnet2 in /usr/local/bin. The older StarNet++ v2 command-line tool (starnet++) works too: after unzipping it, open it once from Finder (right-click → Open) so macOS allows it."))
         }
         Section {
-            ToolPathRow(label: "SyQon Starless", detail: "Star removal (7, older app)",
+            ToolPathRow(label: "SyQon Starless", detail: LS("Star removal (7, older app)"),
                         path: $pipe.settings.tools.syqon,
                         defaultPath: ToolPaths().syqon)
         } footer: {
-            footnote("Only needed for the older stand-alone SyQon Starless app. SyQon Studio's Axiom replaces it.")
+            footnote(LS("Only needed for the older stand-alone SyQon Starless app. SyQon Studio's Axiom replaces it."))
         }
         Section {
-            Text("Paste or edit a path, or use Choose… to pick the program (choosing an .app finds the program inside it). Default puts back the usual install location. Each step shows whether its program is found, with a link back here.")
+            Text(LS("Paste or edit a path, or use Choose… to pick the program (choosing an .app finds the program inside it). Default puts back the usual install location. Each step shows whether its program is found, with a link back here."))
                 .font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -194,7 +200,7 @@ struct SettingsView: View {
             HStack {
                 Image(systemName: "folder")
                 Text(pipe.settings.workFolder.isEmpty
-                     ? "Next to the output (a “DracoSHO work” folder)"
+                     ? LS("Next to the output (a “DracoSHO work” folder)")
                      : pipe.settings.workFolder)
                     .font(.callout)
                     .textSelection(.enabled)
@@ -202,10 +208,10 @@ struct SettingsView: View {
                 InfoButton(text: HelpTexts.lookup("Work folder") ?? "")
             }
             HStack {
-                Button("Choose folder…") { chooseWorkFolder() }
-                Button("Use default") { pipe.settings.workFolder = "" }
+                Button(LS("Choose folder…")) { chooseWorkFolder() }
+                Button(LS("Use default")) { pipe.settings.workFolder = "" }
                     .disabled(pipe.settings.workFolder.isEmpty)
-                Button("Show in Finder") {
+                Button(LS("Show in Finder")) {
                     if let w = pipe.workDir {
                         try? FileManager.default.createDirectory(at: w, withIntermediateDirectories: true)
                         NSWorkspace.shared.activateFileViewerSelecting([w])
@@ -215,27 +221,27 @@ struct SettingsView: View {
                 Spacer()
             }
         } header: {
-            Text("Where work files are kept")
+            Text(LS("Where work files are kept"))
         } footer: {
-            footnote("About 140–290 MB per step, a few GB per image. With a chosen folder (for example on an external drive), each image gets its own subfolder named after the input file. A change applies to the next run; files from earlier runs stay where they are.")
+            footnote(LS("About 140–290 MB per step, a few GB per image. With a chosen folder (for example on an external drive), each image gets its own subfolder named after the input file. A change applies to the next run; files from earlier runs stay where they are."))
         }
         Section {
             HStack {
-                Button("Clear cache…") { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
+                Button(LS("Clear cache…")) { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
                 InfoButton(text: HelpTexts.lookup("Clear cache") ?? "")
                 Spacer()
             }
         } header: {
-            Text("Free disk space")
+            Text(LS("Free disk space"))
         } footer: {
-            footnote("Shows how much space will be freed and asks before deleting anything. Your stacks and finished images are never deleted.")
+            footnote(LS("Shows how much space will be freed and asks before deleting anything. Your stacks and finished images are never deleted."))
         }
     }
 
     @ViewBuilder private var catalogueSection: some View {
         Section {
             if GaiaLocal.folders.isEmpty {
-                Text("No offline database added. Plate solving and star colours use the online Gaia service (needs internet).")
+                Text(LS("No offline database added. Plate solving and star colours use the online Gaia service (needs internet)."))
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(zip(GaiaLocal.folders, comp.gaiaSummary)), id: \.0) { folder, line in
@@ -244,18 +250,18 @@ struct SettingsView: View {
                         .foregroundStyle(line.contains("no Gaia") ? .orange : .green)
                     Text(line).font(.callout).textSelection(.enabled)
                     Spacer()
-                    Button("Remove") { comp.removeGaiaFolder(folder) }
+                    Button(LS("Remove")) { comp.removeGaiaFolder(folder) }
                 }
             }
             HStack {
-                Button("Choose folder…") { chooseGaiaFolder() }
+                Button(LS("Choose folder…")) { chooseGaiaFolder() }
                 InfoButton(text: HelpTexts.lookup("Gaia catalog folder") ?? "")
                 Spacer()
             }
         } header: {
-            Text("Offline Gaia catalogue (PixInsight .xpsd files)")
+            Text(LS("Offline Gaia catalogue (PixInsight .xpsd files)"))
         } footer: {
-            footnote("Choose the folder with PixInsight's Gaia DR3 or DR3/SP database files. They are used before the online service, so plate solving and colour calibration also work offline and faster. With DR3/SP, the stars' measured spectra are used for the most accurate colours.")
+            footnote(LS("Choose the folder with PixInsight's Gaia DR3 or DR3/SP database files. They are used before the online service, so plate solving and colour calibration also work offline and faster. With DR3/SP, the stars' measured spectra are used for the most accurate colours."))
         }
     }
 
@@ -271,7 +277,7 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Use folder"
-        panel.message = "Choose where Nebulist keeps its work files"
+        panel.message = LS("Choose where Nebulist keeps its work files")
         if panel.runModal() == .OK, let url = panel.url {
             pipe.settings.workFolder = url.path
         }
@@ -282,7 +288,7 @@ struct SettingsView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Use folder"
-        panel.message = "Choose the folder with the Gaia .xpsd database files"
+        panel.message = LS("Choose the folder with the Gaia .xpsd database files")
         if panel.runModal() == .OK, let url = panel.url {
             Task { await comp.addGaiaFolder(url) }
         }
@@ -306,17 +312,17 @@ struct ToolPathRow: View {
                 Spacer()
                 Image(systemName: found ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(found ? .green : .orange)
-                Text(found ? "Found" : "Not found").font(.caption).foregroundStyle(found ? .green : .orange)
+                Text(found ? LS("Found") : LS("Not found")).font(.caption).foregroundStyle(found ? .green : .orange)
             }
             HStack {
-                TextField("", text: $path, prompt: Text("Path to \(label)"))
+                TextField("", text: $path, prompt: Text(LS("Path to {0}", label)))
                     .labelsHidden()
                     .multilineTextAlignment(.leading)
                     .font(.system(.callout, design: .monospaced))
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choose…") { choose() }
-                Button("Default") { path = defaultPath }
+                Button(LS("Choose…")) { choose() }
+                Button(LS("Default")) { path = defaultPath }
                     .disabled(path == defaultPath)
             }
         }
@@ -328,7 +334,7 @@ struct ToolPathRow: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.treatsFilePackagesAsDirectories = false
-        panel.message = "Choose \(label)"
+        panel.message = LS("Choose {0}", label)
         if !path.isEmpty { panel.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
         if panel.runModal() == .OK, let url = panel.url {
             if url.pathExtension == "app",

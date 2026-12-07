@@ -18,11 +18,11 @@ enum ToolError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missing(let p): return "Tool not found: \(p). Check the path under Settings."
-        case .failed(let t, let code, let tail): return "\(t) failed (exit \(code)). \(tail)"
-        case .notLicensed(let t): return "\(t) is not licensed on this Mac. Activate it in AstroWizard, Siril or with rc-astro."
-        case .noOutput(let t): return "\(t) finished but its output file was not found."
-        case .cancelled: return "Cancelled"
+        case .missing(let p): return LS("Tool not found: {0}. Check the path under Settings.", p)
+        case .failed(let t, let code, let tail): return LS("{0} failed (exit {1}). {2}", t, code, tail)
+        case .notLicensed(let t): return LS("{0} is not licensed on this Mac. Activate it in AstroWizard, Siril or with rc-astro.", t)
+        case .noOutput(let t): return LS("{0} finished but its output file was not found.", t)
+        case .cancelled: return LS("Cancelled")
         }
     }
 }
@@ -183,7 +183,7 @@ enum Tools {
                                              outputBase: outputBase, args: args, gpu: gpu, log: log)
         } catch ToolError.failed(let name, let code, let tail) where Self.graxpertTooOld(tail) {
             if sampleFree != nil {
-                throw ToolError.failed(name, code, "This GraXpert does not have sample-free background extraction: it needs GraXpert 4.0 or newer. Update GraXpert, or choose “GraXpert (AI)”. \(tail)")
+                throw ToolError.failed(name, code, LS("This GraXpert does not have sample-free background extraction: it needs GraXpert 4.0 or newer. Update GraXpert, or choose “GraXpert (AI)”. {0}", tail))
             }
             // GraXpert before 4.0 does not know -interpolation: run the AI method the old way.
             log("GraXpert: older version, running the AI method without -interpolation.")
@@ -240,7 +240,7 @@ enum Tools {
         }
         let all = [input.path, "-cli", "-cmd", command, "-output", outputBase.path, "-gpu", gpu ? "true" : "false"] + args
         let r = try await ToolProcess.run(path, all, cwd: dir) { log("GraXpert: \($0)") }
-        guard r.code == 0 else { throw ToolError.failed("GraXpert", r.code, r.tail) }
+        guard r.code == 0 else { throw ToolError.failed(LS("GraXpert"), r.code, r.tail) }
         let fitsExt: Set<String> = ["fits", "fit", "fts"]
         let produced = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { fitsExt.contains($0.pathExtension.lowercased()) && $0.lastPathComponent.hasPrefix(base) }
@@ -250,7 +250,7 @@ enum Tools {
             if FileManager.default.fileExists(atPath: u.path) { image = u; break }
         }
         if image == nil { image = produced.first { !$0.lastPathComponent.lowercased().contains("background") } }
-        guard let img = image else { throw ToolError.noOutput("GraXpert") }
+        guard let img = image else { throw ToolError.noOutput(LS("GraXpert")) }
         return (img, produced)
     }
 
@@ -285,8 +285,8 @@ enum Tools {
         let r = try await ToolProcess.run(path, args, cwd: cwd) { line in
             if let pct = Tools.percent(in: line) { progress(min(1, max(0, pct / 100))) } else { log("StarNet: \(line)") }
         }
-        guard r.code == 0 else { throw ToolError.failed("StarNet", r.code, r.tail) }
-        guard FileManager.default.fileExists(atPath: output.path) else { throw ToolError.noOutput("StarNet") }
+        guard r.code == 0 else { throw ToolError.failed(LS("StarNet"), r.code, r.tail) }
+        guard FileManager.default.fileExists(atPath: output.path) else { throw ToolError.noOutput(LS("StarNet")) }
     }
 
     // MARK: SyQon Studio
@@ -306,18 +306,18 @@ enum Tools {
         }
         switch r.code {
         case 0: break
-        case 4: throw ToolError.failed(name, 4, "Not signed in or no licence for \(name). Open SyQon Studio, sign in, and check that the product is in your account.")
-        case 2: throw ToolError.failed(name, 2, "The image does not suit this model or an option is not accepted. \(r.tail)")
+        case 4: throw ToolError.failed(name, 4, LS("Not signed in or no licence for {0}. Open SyQon Studio, sign in, and check that the product is in your account.", name))
+        case 2: throw ToolError.failed(name, 2, LS("The image does not suit this model or an option is not accepted. {0}", r.tail))
         default: throw ToolError.failed(name, r.code, r.tail)
         }
         guard FileManager.default.fileExists(atPath: output.path) else { throw ToolError.noOutput(name) }
     }
 
     static let syqonModelNames: [String: String] = [
-        "axiom-mini": "Axiom Mini", "axiom": "Axiom V4",
-        "prism-essential": "Prism Essential", "prism-advanced": "Prism Deep Advanced",
-        "prism-ultra": "Prism Deep Ultra", "prism-max": "Prism Deep Max",
-        "parallax-nano": "Parallax Nano", "parallax": "Parallax",
+        "axiom-mini": LS("Axiom Mini"), "axiom": LS("Axiom V4"),
+        "prism-essential": LS("Prism Essential"), "prism-advanced": LS("Prism Deep Advanced"),
+        "prism-ultra": LS("Prism Deep Ultra"), "prism-max": LS("Prism Deep Max"),
+        "parallax-nano": LS("Parallax Nano"), "parallax": "Parallax",
         "deep-gradient": "DeepGradient",
     ]
 
@@ -402,10 +402,10 @@ enum Tools {
             }
         }
         if r.tail.contains("log in via the GUI") {
-            throw ToolError.failed("SyQon Starless", r.code, "Open SyQon Starless once and sign in, then run again.")
+            throw ToolError.failed(LS("SyQon Starless"), r.code, LS("Open SyQon Starless once and sign in, then run again."))
         }
-        guard r.code == 0 else { throw ToolError.failed("SyQon Starless", r.code, r.tail) }
-        guard FileManager.default.fileExists(atPath: output.path) else { throw ToolError.noOutput("SyQon Starless") }
+        guard r.code == 0 else { throw ToolError.failed(LS("SyQon Starless"), r.code, r.tail) }
+        guard FileManager.default.fileExists(atPath: output.path) else { throw ToolError.noOutput(LS("SyQon Starless")) }
     }
 
     /// The compiled CoreML model shipped inside SyQonStarless.app (Contents/Resources/*.mlmodelc),

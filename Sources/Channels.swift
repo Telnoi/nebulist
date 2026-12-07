@@ -67,17 +67,17 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
     /// Short name for the menu (fits the sidebar).
     var menuTitle: String {
         switch self {
-        case .ho: return "HO colour (Hα + OIII)"
-        case .so: return "SO colour (SII + OIII)"
-        case .hColour: return "Colour, Hα only"
-        case .sColour: return "Colour, SII only"
-        case .rgb: return "RGB broadband"
-        case .sho: return "Planes S · H · O"
-        case .hos: return "Planes H · O · S"
-        case .monoH: return "Mono Hα"
-        case .monoO: return "Mono OIII"
-        case .monoS: return "Mono SII"
-        case .ignore: return "Not used"
+        case .ho: return LS("HO colour (Hα + OIII)")
+        case .so: return LS("SO colour (SII + OIII)")
+        case .hColour: return LS("Colour, Hα only")
+        case .sColour: return LS("Colour, SII only")
+        case .rgb: return LS("RGB broadband")
+        case .sho: return LS("Planes S · H · O")
+        case .hos: return LS("Planes H · O · S")
+        case .monoH: return LS("Mono Hα")
+        case .monoO: return LS("Mono OIII")
+        case .monoS: return LS("Mono SII")
+        case .ignore: return LS("Not used")
         }
     }
 
@@ -106,8 +106,8 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .ho: return "HO"
         case .so: return "SO"
-        case .hColour: return "Ha colour"
-        case .sColour: return "SII colour"
+        case .hColour: return LS("Ha colour")
+        case .sColour: return LS("SII colour")
         case .rgb: return "RGB"
         case .sho, .hos: return "SHO"
         case .monoH: return "Ha"
@@ -149,8 +149,8 @@ struct InputSource: Codable, Equatable, Identifiable {
         if hdu > 0 { parts.append("#\(hdu + 1)") }
         parts.append("\(width)×\(height)")
         if !filter.isEmpty { parts.append(filter) }
-        if let f = frames { parts.append("\(f) frames") }
-        if let e = exposure { parts.append(String(format: "%.0f min", e / 60)) }
+        if let f = frames { parts.append(LS("{0} frames", f)) }
+        if let e = exposure { parts.append(String(format: LS("%.0f min"), e / 60)) }
         return parts.joined(separator: " · ")
     }
 
@@ -181,7 +181,7 @@ enum SourceScanner {
                                   frames: h.frames, exposure: h.exposure, guessed: basis == "guess")
             src.basis = basis
             src.bayer = pattern
-            if pattern != nil { src.note = "Raw colour mosaic (\(pattern!)): debayered when loaded." }
+            if pattern != nil { src.note = LS("Raw colour mosaic ({0}): debayered when loaded.", pattern!) }
             out.append(src)
         }
         return out
@@ -190,14 +190,14 @@ enum SourceScanner {
     /// A TIFF stack: one image, grey or RGB. There is no header, so the kind comes from the file name or,
     /// failing that, from the pixels (recognised after loading).
     static func scanTIFF(_ url: URL) throws -> [InputSource] {
-        guard let info = TIFF.info(url) else { throw ImageFileError.io("Cannot read \(url.lastPathComponent)") }
+        guard let info = TIFF.info(url) else { throw ImageFileError.io(LS("Cannot read {0}", url.lastPathComponent)) }
         let name = url.deletingPathExtension().lastPathComponent
         let (kind, basis) = guess(planes: info.planes, filter: "", extname: "", fileName: name, multi: false)
         var src = InputSource(url: url, hdu: 0, kind: kind, width: info.width, height: info.height,
                               planes: info.planes, filter: "", frames: nil, exposure: nil, guessed: basis == "guess")
         src.basis = basis
-        src.note = "TIFF \(info.bits)-bit\(info.float ? " float" : ""): no FITS header, so no filter, exposure or sky position "
-            + "(colour calibration then uses the average star in the field)."
+        src.note = LS("TIFF {0}-bit{1}: no FITS header, so no filter, exposure or sky position ", info.bits, info.float ? " float" : "")
+            + LS("(colour calibration then uses the average star in the field).")
         return [src]
     }
 
@@ -721,22 +721,22 @@ enum SourceAnalysis {
     static func classifyColour(_ f: SourceFeatures) -> (SourceKind, Bool, String) {
         let weak = (f.snr.max() ?? 0) < 4
         if weak {
-            return (.ho, false, "Too little nebula signal to tell what it contains.")
+            return (.ho, false, LS("Too little nebula signal to tell what it contains."))
         }
         // only the red pixels see the nebula; green and blue carry only a small copy (sensor leakage)
         if f.corrRG > 0.85 && f.corrRB > 0.8 && f.slopeGR < 0.2 && f.slopeBR < 0.2 {
-            return (.hColour, false, String(format: "Only red carries the nebula (green and blue follow it at %.0f %%): one red line — Hα or SII, check which.", max(f.slopeGR, f.slopeBR) * 100))
+            return (.hColour, false, String(format: LS("Only red carries the nebula (green and blue follow it at %.0f %%): one red line — Hα or SII, check which."), max(f.slopeGR, f.slopeBR) * 100))
         }
         // green and blue alike, red with its own structure: a red line plus OIII
         if f.corrGB > 0.8 && f.corrRG < 0.8 {
             let sure = f.corrRG < 0.6
-            return (.ho, sure, String(format: "Red has its own structure, green and blue share another (alike at %.2f, red–green %.2f): a red line plus OIII.", f.corrGB, f.corrRG))
+            return (.ho, sure, String(format: LS("Red has its own structure, green and blue share another (alike at %.2f, red–green %.2f): a red line plus OIII."), f.corrGB, f.corrRG))
         }
         // all three follow each other: continuum light
         if f.corrRG > 0.85 && f.corrGB > 0.85 {
-            return (.rgb, false, String(format: "All three channels follow each other (%.2f / %.2f): broadband light (or a dual-band image of a continuum object).", f.corrRG, f.corrGB))
+            return (.rgb, false, String(format: LS("All three channels follow each other (%.2f / %.2f): broadband light (or a dual-band image of a continuum object)."), f.corrRG, f.corrGB))
         }
-        return (.ho, false, "The channels do not show a clear pattern.")
+        return (.ho, false, LS("The channels do not show a clear pattern."))
     }
 
     /// Improves the guessed kinds from the features (and from comparing stacks with each other).
@@ -747,7 +747,7 @@ enum SourceAnalysis {
         for i in out.indices {
             guard let f = features[out[i].id] else { continue }
             if out[i].planes == 1 && out[i].bayer == nil && f.mosaic {
-                out[i].note = "Looks like an undebayered colour mosaic: set it to a colour kind to debayer it (RGGB assumed)."
+                out[i].note = LS("Looks like an undebayered colour mosaic: set it to a colour kind to debayer it (RGGB assumed).")
             }
             guard out[i].basis == "guess", out[i].effectivePlanes >= 3, out[i].kind != .ignore, out[i].kind != .sho, out[i].kind != .hos else { continue }
             let (k, sure, why) = classifyColour(f)
@@ -787,10 +787,10 @@ enum SourceAnalysis {
             if bestRed < 0 && bestO < 0 { continue }
             if bestO > bestRed + 0.1 {
                 out[i].kind = .monoO
-                out[i].note = String(format: "Its structure matches the OIII (green and blue) of the colour stack (%.2f vs %.2f).", bestO, bestRed)
+                out[i].note = String(format: LS("Its structure matches the OIII (green and blue) of the colour stack (%.2f vs %.2f)."), bestO, bestRed)
             } else if bestRed > bestO + 0.1 {
                 out[i].kind = redKind
-                out[i].note = String(format: "Its structure matches the red line of the colour stack (%.2f vs %.2f).", bestRed, bestO)
+                out[i].note = String(format: LS("Its structure matches the red line of the colour stack (%.2f vs %.2f)."), bestRed, bestO)
             } else { continue }
             out[i].basis = "image"
         }

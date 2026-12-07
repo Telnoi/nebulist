@@ -78,8 +78,8 @@ enum LocalAI {
     /// Starts llama-server, sends one chat request whose answer must follow `schema`, stops the server.
     static func chat(system: String, user: String, schema: [String: Any], temperature: Double = 0.9,
                      maxTokens: Int = 1800) async throws -> String {
-        guard let server = serverPath else { throw ServerError(message: "llama.cpp (llama-server) is not installed.") }
-        guard modelInstalled else { throw ServerError(message: "The local AI model is not installed.") }
+        guard let server = serverPath else { throw ServerError(message: LS("llama.cpp (llama-server) is not installed.")) }
+        guard modelInstalled else { throw ServerError(message: LS("The local AI model is not installed.")) }
         let port = Int.random(in: 20_000...45_000)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: server)
@@ -98,7 +98,7 @@ enum LocalAI {
             while Date() < deadline {
                 try Task.checkCancellation()
                 guard process.isRunning else {
-                    throw ServerError(message: "llama-server stopped while loading the model (exit code \(process.terminationStatus)).")
+                    throw ServerError(message: LS("llama-server stopped while loading the model (exit code {0}).", process.terminationStatus))
                 }
                 var req = URLRequest(url: base.appendingPathComponent("health"))
                 req.timeoutInterval = 2
@@ -106,7 +106,7 @@ enum LocalAI {
                    (resp as? HTTPURLResponse)?.statusCode == 200 { up = true; break }
                 try await Task.sleep(nanoseconds: 300_000_000)
             }
-            guard up else { throw ServerError(message: "The local AI model did not start within 3 minutes.") }
+            guard up else { throw ServerError(message: LS("The local AI model did not start within 3 minutes.")) }
             let body: [String: Any] = [
                 "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
                 "temperature": temperature,
@@ -122,13 +122,13 @@ enum LocalAI {
             req.timeoutInterval = 300
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                throw ServerError(message: "The local AI model returned an error: " + String(decoding: data.prefix(300), as: UTF8.self))
+                throw ServerError(message: LS("The local AI model returned an error: ") + String(decoding: data.prefix(300), as: UTF8.self))
             }
             guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let choices = obj["choices"] as? [[String: Any]],
                   let msg = choices.first?["message"] as? [String: Any],
                   let content = msg["content"] as? String else {
-                throw ServerError(message: "Unexpected answer from the local AI model.")
+                throw ServerError(message: LS("Unexpected answer from the local AI model."))
             }
             return content
         } onCancel: {
@@ -153,16 +153,16 @@ final class LocalAIInstaller: ObservableObject {
         guard !installing else { return }
         progress = 0
         defer { progress = nil; revision += 1 }
-        let job = Jobs.shared.begin("Installing the local AI model")
+        let job = Jobs.shared.begin(LS("Installing the local AI model"))
         defer { Jobs.shared.end(job) }
         do {
             try FileManager.default.createDirectory(at: LocalAI.folder, withIntermediateDirectories: true)
             if LocalAI.serverPath == nil {
-                status = "Downloading llama.cpp…"
+                status = LS("Downloading llama.cpp…")
                 try await installServer(job)
             }
             if !LocalAI.modelInstalled {
-                status = "Downloading \(LocalAI.modelName) (about 1.1 GB)…"
+                status = LS("Downloading {0} (about 1.1 GB)…", LocalAI.modelName)
                 let tmp = try await download(LocalAI.modelURL, job: job, from: 0.1, to: 1)
                 try? FileManager.default.removeItem(at: LocalAI.modelFile)
                 try FileManager.default.moveItem(at: tmp, to: LocalAI.modelFile)
@@ -175,7 +175,7 @@ final class LocalAIInstaller: ObservableObject {
 
     func remove() {
         try? FileManager.default.removeItem(at: LocalAI.folder)
-        status = "Local AI model removed."
+        status = LS("Local AI model removed.")
         revision += 1
     }
 
@@ -191,7 +191,7 @@ final class LocalAIInstaller: ObservableObject {
         let arch = "macos-x64"
         #endif
         guard let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw LocalAI.ServerError(message: "Could not read the llama.cpp releases from GitHub.")
+            throw LocalAI.ServerError(message: LS("Could not read the llama.cpp releases from GitHub."))
         }
         var asset: (name: String, url: URL)?
         for r in releases {
@@ -203,7 +203,7 @@ final class LocalAIInstaller: ObservableObject {
             }
             if asset != nil { break }
         }
-        guard let asset else { throw LocalAI.ServerError(message: "No llama.cpp build for this Mac (\(arch)) found on GitHub.") }
+        guard let asset else { throw LocalAI.ServerError(message: LS("No llama.cpp build for this Mac ({0}) found on GitHub.", arch)) }
         let file = try await download(asset.url, job: job, from: 0, to: 0.1)
         let dest = LocalAI.folder.appendingPathComponent("llama.cpp", isDirectory: true)
         try? FileManager.default.removeItem(at: dest)
@@ -220,7 +220,7 @@ final class LocalAIInstaller: ObservableObject {
         p.waitUntilExit()
         try? FileManager.default.removeItem(at: file)
         guard p.terminationStatus == 0, LocalAI.findServer(in: dest) != nil else {
-            throw LocalAI.ServerError(message: "The llama.cpp download could not be unpacked.")
+            throw LocalAI.ServerError(message: LS("The llama.cpp download could not be unpacked."))
         }
     }
 
@@ -234,7 +234,7 @@ final class LocalAIInstaller: ObservableObject {
             let task = URLSession.shared.downloadTask(with: req) { tmp, resp, err in
                 if let err { once.resume(.failure(err)); return }
                 guard let tmp, (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else {
-                    once.resume(.failure(LocalAI.ServerError(message: "Download failed: \(url.lastPathComponent)"))); return
+                    once.resume(.failure(LocalAI.ServerError(message: LS("Download failed: {0}", url.lastPathComponent)))); return
                 }
                 // the temporary file is removed when this handler returns: keep it
                 let keep = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
@@ -268,23 +268,23 @@ struct LocalAISettingsSection: View {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: LocalAI.ready ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(LocalAI.ready ? .green : .orange)
-                Text(LocalAI.ready ? "Installed: \(LocalAI.modelName) with llama.cpp."
-                                   : "Not installed. The Signature builder uses its simple built-in generator.")
+                Text(LocalAI.ready ? LS("Installed: {0} with llama.cpp.", LocalAI.modelName)
+                                   : LS("Not installed. The Signature builder uses its simple built-in generator."))
                 Spacer()
             }
             if let p = installer.progress {
-                ProgressView(value: p) { Text(installer.status ?? "Installing…").font(.caption) }
-                Text("Press Esc to stop.").font(.caption).foregroundStyle(.secondary)
+                ProgressView(value: p) { Text(installer.status ?? LS("Installing…")).font(.caption) }
+                Text(LS("Press Esc to stop.")).font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
                     if !LocalAI.ready {
-                        Button("Download and install (about 1.2 GB)") { Task { await installer.install() } }
+                        Button(LS("Download and install (about 1.2 GB)")) { Task { await installer.install() } }
                             .buttonStyle(.borderedProminent)
                     }
                     if LocalAI.modelInstalled || LocalAI.findServer(in: LocalAI.folder) != nil {
-                        Button("Remove…") { confirmRemove = true }
+                        Button(LS("Remove…")) { confirmRemove = true }
                     }
-                    Button("Show in Finder") {
+                    Button(LS("Show in Finder")) {
                         try? FileManager.default.createDirectory(at: LocalAI.folder, withIntermediateDirectories: true)
                         NSWorkspace.shared.activateFileViewerSelecting([LocalAI.folder])
                     }
@@ -293,25 +293,25 @@ struct LocalAISettingsSection: View {
                 if let s = installer.status { Text(s).font(.caption).foregroundStyle(.secondary) }
             }
             HStack {
-                TextField("llama-server path (empty = automatic)", text: $serverPath)
+                TextField(LS("llama-server path (empty = automatic)"), text: $serverPath)
                     .font(.system(.callout, design: .monospaced))
                     .onChange(of: serverPath) { LocalAI.customServerPath = $0 }
-                InfoButton(text: "Leave empty to use the downloaded llama.cpp, or Homebrew's (brew install llama.cpp) if you have it. Or enter the full path of another llama-server, for example your own build.")
+                InfoButton(text: LS("Leave empty to use the downloaded llama.cpp, or Homebrew's (brew install llama.cpp) if you have it. Or enter the full path of another llama-server, for example your own build."))
             }
-            Text("Engine: " + (LocalAI.serverPath ?? "not found") + "\nModel: " + (LocalAI.modelInstalled ? LocalAI.modelFile.path : "not installed"))
+            Text(LS("Engine: ") + (LocalAI.serverPath ?? "not found") + LS("\nModel: ") + (LocalAI.modelInstalled ? LocalAI.modelFile.path : "not installed"))
                 .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
         } header: {
-            Text("Local AI model (Signature builder)")
+            Text(LS("Local AI model (Signature builder)"))
         } footer: {
-            Text("A small open neural network (\(LocalAI.modelName), Apache-2.0, from Hugging Face) that runs on this computer with llama.cpp (official ggml-org builds from GitHub; skipped if Homebrew's llama.cpp is installed). It turns a style description into signature designs, works offline after the download and does not need Apple Intelligence.")
+            Text(LS("A small open neural network ({0}, Apache-2.0, from Hugging Face) that runs on this computer with llama.cpp (official ggml-org builds from GitHub; skipped if Homebrew's llama.cpp is installed). It turns a style description into signature designs, works offline after the download and does not need Apple Intelligence.", LocalAI.modelName))
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .alert("Remove the local AI model?", isPresented: $confirmRemove) {
-            Button("Remove", role: .destructive) { installer.remove() }
-            Button("Cancel", role: .cancel) {}
+        .alert(LS("Remove the local AI model?"), isPresented: $confirmRemove) {
+            Button(LS("Remove"), role: .destructive) { installer.remove() }
+            Button(LS("Cancel"), role: .cancel) {}
         } message: {
-            Text("The downloaded model and llama.cpp (about 1.2 GB) are deleted. The Signature builder then uses its built-in generator until you install it again.")
+            Text(LS("The downloaded model and llama.cpp (about 1.2 GB) are deleted. The Signature builder then uses its built-in generator until you install it again."))
         }
     }
 }

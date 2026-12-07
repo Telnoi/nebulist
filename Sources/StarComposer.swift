@@ -97,7 +97,7 @@ enum StarExtraction {
     static func prepareRGB(_ pair: (URL, URL), stretch: Stretch.Params) throws -> StarLines {
         let lin = try FITS.read(pair.0), sl = try FITS.read(pair.1)
         guard lin.width == sl.width, lin.height == sl.height, lin.channels == sl.channels else {
-            throw ImageFileError.unsupported("The linear and starless images do not match.")
+            throw ImageFileError.unsupported(LS("The linear and starless images do not match."))
         }
         let plan = HyperMetric.plan(lin, params: stretch)
         let starlessLinear = HyperMetric.invert(sl, plan: plan)
@@ -127,7 +127,7 @@ enum StarExtraction {
         func stars(_ p: (URL, URL)) throws -> (plane: [Float], curves: [Stretch.Curve], img: AstroImage) {
             let lin = try FITS.read(p.0), sl = try FITS.read(p.1)
             guard lin.width == sl.width, lin.height == sl.height else {
-                throw ImageFileError.unsupported("The linear and starless images do not match in size.")
+                throw ImageFileError.unsupported(LS("The linear and starless images do not match in size."))
             }
             let r = linearStars(denoised: lin, starlessStretched: sl, params: stretch)
             return (r.stars.plane(0), r.curves, lin)
@@ -137,7 +137,7 @@ enum StarExtraction {
         let H = hs.plane
         let O = oLines == hLines ? hs.plane : try stars(oLines).plane
         guard S.count == H.count, O.count == H.count else {
-            throw ImageFileError.unsupported("The lines differ in size.")
+            throw ImageFileError.unsupported(LS("The lines differ in size."))
         }
         // Fallback white balance (no Gaia): the average bright star becomes white.
         let n = S.count
@@ -497,10 +497,10 @@ final class StarComposerModel: ObservableObject {
     }
 
     func requirements(_ pipe: Pipeline) -> String? {
-        if pipe.settings.starMethod == .keep { return "Star removal is set to keep the stars, so there is no star layer." }
+        if pipe.settings.starMethod == .keep { return LS("Star removal is set to keep the stars, so there is no star layer.") }
         for item in pipe.workItems(.starRemoval) {
             if pipe.output(.denoise, item) == nil || pipe.output(.starRemoval, item) == nil {
-                return "Run the workflow through “Star removal” first."
+                return LS("Run the workflow through “Star removal” first.")
             }
         }
         return nil
@@ -525,12 +525,12 @@ final class StarComposerModel: ObservableObject {
             naturalStars = true
             let key = "\(p.0.path)|\(p.1.path)|\(pipe.settings.stretch)"
             if !force && key == preparedKey && linear != nil { return }
-            busy = "Extracting linear stars…"
+            busy = LS("Extracting linear stars…")
             defer { busy = nil }
             let stretch = pipe.settings.stretch
             let side = kDialogSide
             do {
-                let result = try await Jobs.run("Extracting linear stars") { () -> (StarLines, AstroImage) in
+                let result = try await Jobs.run(LS("Extracting linear stars")) { () -> (StarLines, AstroImage) in
                     let lines = try StarExtraction.prepareRGB(p, stretch: stretch)
                     return (lines, Preview.downsample(lines.image, maxSide: side))
                 }
@@ -541,17 +541,17 @@ final class StarComposerModel: ObservableObject {
                 if !ready { params.logD = autoLogD }
                 preparedKey = key
                 ready = true
-                status = "Stars extracted from the colour image (natural colours)."
+                status = LS("Stars extracted from the colour image (natural colours).")
                 pipe.addLog("Star composer: linear stars extracted from the broadband colour image; their colours are kept as they are.")
             } catch is AbortError {
-                status = "Star extraction stopped with Esc."
+                status = LS("Star extraction stopped with Esc.")
                 return
             } catch {
-                status = "Could not extract the stars: \(error.localizedDescription)"
+                status = LS("Could not extract the stars: {0}", error.localizedDescription)
                 return
             }
             params.colorMode = .keep
-            solveStatus = "Not needed: the star colours come from the broadband colour image."
+            solveStatus = LS("Not needed: the star colours come from the broadband colour image.")
             return
         }
         let rgbStars = pair("R") != nil && pair("G") != nil && pair("B") != nil
@@ -563,12 +563,12 @@ final class StarComposerModel: ObservableObject {
         let s = pipe.settings
         let key = [sP.0, sP.1, hP.0, hP.1, oP.0, oP.1].map(\.path).joined(separator: "|") + "\(s.stretch)"
         if !force && key == preparedKey && linear != nil { return }
-        busy = "Extracting linear stars…"
+        busy = LS("Extracting linear stars…")
         defer { busy = nil }
         let stretch = s.stretch
         let side = kDialogSide
         do {
-            let result = try await Jobs.run("Extracting linear stars") { () -> (StarLines, AstroImage) in
+            let result = try await Jobs.run(LS("Extracting linear stars")) { () -> (StarLines, AstroImage) in
                 let lines = try StarExtraction.prepare(s: sP, h: hP, o: oP, stretch: stretch)
                 return (lines, Preview.downsample(lines.image, maxSide: side))
             }
@@ -579,19 +579,19 @@ final class StarComposerModel: ObservableObject {
             if !ready { params.logD = autoLogD }
             preparedKey = key
             ready = true
-            status = rgbStars ? "Stars extracted from the RGB stack (natural colours)." : "Stars extracted."
+            status = rgbStars ? "Stars extracted from the RGB stack (natural colours)." : LS("Stars extracted.")
             pipe.addLog("Star composer: linear stars extracted" + (rgbStars ? " from the RGB stack: their colours are kept as they are." : "."))
         } catch is AbortError {
-            status = "Star extraction stopped with Esc."
+            status = LS("Star extraction stopped with Esc.")
             return
         } catch {
-            status = "Could not extract the stars: \(error.localizedDescription)"
+            status = LS("Could not extract the stars: {0}", error.localizedDescription)
             return
         }
         if rgbStars {
             // natural colours need no line-based colour mapping or calibration on the Draco bandpasses
             params.colorMode = .keep
-            solveStatus = "Not needed: the star colours come from the broadband RGB stack."
+            solveStatus = LS("Not needed: the star colours come from the broadband RGB stack.")
             return
         }
         await solveAndCalibrate(pipe: pipe)
@@ -600,22 +600,22 @@ final class StarComposerModel: ObservableObject {
     /// Plate solves the star layer against Gaia DR3 and runs SPCC on the Draco bandpasses.
     func solveAndCalibrate(pipe: Pipeline) async {
         guard let lin = linear else { return }
-        busy = "Plate solving with Gaia DR3…"
+        busy = LS("Plate solving with Gaia DR3…")
         defer { busy = nil }
         calibration = nil
         solution = nil
         let hints = SolveHints.from(header: lin.header)
         let logger: @Sendable (String) -> Void = { msg in Task { @MainActor in pipe.addLog(msg) } }
         do {
-            let sol = try await Jobs.run("Plate solving") { try await PlateSolver.solve(image: lin, hints: hints, log: logger) }
+            let sol = try await Jobs.run(LS("Plate solving")) { try await PlateSolver.solve(image: lin, hints: hints, log: logger) }
             solution = sol
             pipe.addLog("Plate solved: " + sol.summary)
-            busy = "Color calibration (SPCC) with Gaia DR3…"
-            let cal = try await Jobs.run("Colour calibration (SPCC)") { try await SPCC.calibrate(lines: lin, solution: sol, log: logger) }
+            busy = LS("Color calibration (SPCC) with Gaia DR3…")
+            let cal = try await Jobs.run(LS("Colour calibration (SPCC)")) { try await SPCC.calibrate(lines: lin, solution: sol, log: logger) }
             calibration = cal
             let f = SPCC.factors(cal, white: params.whiteRef.temperature ?? 4500)
             solveStatus = "Plate solved: \(sol.summary).\n" +
-                String(format: "SPCC from %d Gaia DR3 stars: SII × %.3f, OIII × %.3f (relative to Hα).", cal.stars, f.0, f.1)
+                String(format: LS("SPCC from %d Gaia DR3 stars: SII × %.3f, OIII × %.3f (relative to Hα)."), cal.stars, f.0, f.1)
             if params.whiteRef == .fieldAverage { params.whiteRef = .averageGalaxy }
         } catch is AbortError {
             solveStatus = "Plate solving / SPCC stopped with Esc. Using the field-average white balance; run it again with Re-solve or by preparing the stars again."
@@ -648,20 +648,20 @@ final class StarComposerModel: ObservableObject {
     func buildCatalogMap(pipe: Pipeline) async {
         guard let lin = linear else { return }
         guard let sol = solution else {
-            mapStatus = "Catalog colors need a plate solution."
+            mapStatus = LS("Catalog colors need a plate solution.")
             return
         }
-        busy = "Building the catalog star map…"
+        busy = LS("Building the catalog star map…")
         defer { busy = nil }
         let p = params
         let halfDiag = Double(max(lin.width, lin.height)) * sol.scale / 3600 * 0.75
         let logger: @Sendable (String) -> Void = { msg in Task { @MainActor in pipe.addLog(msg) } }
         do {
-            let cat = try await Jobs.run("Loading Gaia DR3 stars") {
+            let cat = try await Jobs.run(LS("Loading Gaia DR3 stars")) {
                 try await Gaia.cone(ra: sol.centerRA, dec: sol.centerDec, radius: halfDiag,
                                     maxMag: p.limitMag, top: 20_000, log: logger)
             }
-            let map = try await Jobs.run("Building the catalog star map") {
+            let map = try await Jobs.run(LS("Building the catalog star map")) {
                 CatalogColor.buildMap(linear: lin, solution: sol, catalog: cat,
                                       sensitivity: p.sensitivity, tolerance: p.matchTolerance)
             }
@@ -669,7 +669,7 @@ final class StarComposerModel: ObservableObject {
             mapStatus = "\(map.stars.count) stars detected, \(map.matched) matched to \(cat.count) Gaia DR3 stars (G < \(String(format: "%.1f", p.limitMag)))."
             pipe.addLog("Star composer: " + (mapStatus ?? ""))
         } catch is AbortError {
-            mapStatus = "Star map stopped with Esc."
+            mapStatus = LS("Star map stopped with Esc.")
         } catch {
             mapStatus = "Could not build the star map: \(error.localizedDescription)"
         }
@@ -687,13 +687,13 @@ final class StarComposerModel: ObservableObject {
 
     func save(starless: AstroImage, to url: URL, tiff: Bool, layerOnly: Bool, pipe: Pipeline) async {
         guard let lin = linear else { return }
-        busy = "Rendering full resolution…"
+        busy = LS("Rendering full resolution…")
         defer { busy = nil }
         let p = params
         let bal = balance
         let map = catalogMap
         do {
-            try await Jobs.run("Rendering full resolution") {
+            try await Jobs.run(LS("Rendering full resolution")) {
                 let r = StarComposerOp.render(starless: starless, linearStars: lin, balance: bal, map: map, p)
                 var img = layerOnly ? r.stars : r.final
                 img.header = starless.header
@@ -706,12 +706,12 @@ final class StarComposerModel: ObservableObject {
                 }
             }
             if !layerOnly { saved = true; savedURL = url; savedWith = (p, starlessRevision) }
-            status = "Saved \(url.lastPathComponent)."
+            status = LS("Saved {0}.", url.lastPathComponent)
             pipe.addLog("Star composer: saved \(url.path)")
         } catch is AbortError {
-            status = "Saving stopped with Esc (nothing written)."
+            status = LS("Saving stopped with Esc (nothing written).")
         } catch {
-            status = "Saving failed: \(error.localizedDescription)"
+            status = LS("Saving failed: {0}", error.localizedDescription)
         }
     }
 }
@@ -742,7 +742,7 @@ struct StarComposerView: View {
             VStack(spacing: 0) {
                 HStack {
                     Picker("", selection: $view) {
-                        ForEach(StarView.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(StarView.allCases) { Text(LS($0.rawValue)).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -757,7 +757,7 @@ struct StarComposerView: View {
                 .padding(8)
                 Divider()
                 ZoomPreview(image: shown, fullSize: proc.imageSize,
-                            placeholder: comp.requirements(pipe) ?? "Preparing…")
+                            placeholder: comp.requirements(pipe) ?? LS("Preparing…"))
                 Divider()
                 LogView().frame(height: 120)
             }
@@ -817,13 +817,13 @@ struct StarComposerView: View {
                 Button {
                     Task { await nextToSignature() }
                 } label: {
-                    Label("Next step: Signature builder", systemImage: "arrow.right").frame(maxWidth: .infinity)
+                    Label(LS("Next step: Signature builder"), systemImage: "arrow.right").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 // blue once the star layer is ready (the final image is saved on the way if needed)
                 .tint(comp.ready ? Color.accentColor : Color.gray)
                 .disabled(!comp.ready || comp.busy != nil || !proc.hasImage)
-                .info("Saves the final image with stars (16-bit TIFF, next to your image, unless you already saved it) and opens the Signature builder with it. The starless image is passed on as well, so you can sign either. The Save buttons below stay available if you don't want a signature.")
+                .info(LS("Saves the final image with stars (16-bit TIFF, next to your image, unless you already saved it) and opens the Signature builder with it. The starless image is passed on as well, so you can sign either. The Save buttons below stay available if you don't want a signature."))
             }
             Section {
                 CompactPicker("White reference", selection: $comp.params.whiteRef, options: WhiteReference.allCases,
@@ -832,31 +832,31 @@ struct StarComposerView: View {
                 if let s = comp.solveStatus {
                     Text(s).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                Button("Plate solve and calibrate again") { Task { await comp.solveAndCalibrate(pipe: pipe) } }
+                Button(LS("Plate solve and calibrate again")) { Task { await comp.solveAndCalibrate(pipe: pipe) } }
                     .disabled(comp.busy != nil)
             } header: {
-                Text("Plate solving & SPCC (Gaia DR3)")
+                Text(LS("Plate solving & SPCC (Gaia DR3)"))
             } footer: {
-                Text("The star layer is plate solved against Gaia DR3 from the header position, then each line is calibrated from Gaia stars through the Draco SHO bandpasses (13 nm at SII 671.6, Hα 656.3, OIII 500.7 nm).")
+                Text(LS("The star layer is plate solved against Gaia DR3 from the header position, then each line is calibrated from Gaia stars through the Draco SHO bandpasses (13 nm at SII 671.6, Hα 656.3, OIII 500.7 nm)."))
             }
             .disabled(!comp.ready)
 
             Section {
                 if GaiaLocal.folders.isEmpty {
-                    Text("Online Gaia services (no local database set).").font(.caption).foregroundStyle(.secondary)
+                    Text(LS("Online Gaia services (no local database set).")).font(.caption).foregroundStyle(.secondary)
                 } else {
                     ForEach(comp.gaiaSummary, id: \.self) { line in
                         Text(line).font(.caption).textSelection(.enabled)
                     }
                 }
-                Button("Settings…") { openSettings(.catalogue) }
+                Button(LS("Settings…")) { openSettings(.catalogue) }
             } header: {
-                Text("Gaia catalog")
+                Text(LS("Gaia catalog"))
             }
 
             Section {
                 IPicker("Star colors", selection: $comp.params.colorMode) {
-                    ForEach(StarColorMode.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(StarColorMode.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 switch comp.params.colorMode {
@@ -877,22 +877,22 @@ struct StarComposerView: View {
                     ValueRow(label: "Tolerance (px)", value: $comp.params.matchTolerance, range: 0.5...20, digits: 1, labelWidth: 90)
                     ValueRow(label: "Limit (G mag)", value: $comp.params.limitMag, range: 6...21.5, digits: 1, labelWidth: 90)
                     IPicker("Unmatched stars", selection: $comp.params.unmatched) {
-                        ForEach(UnmatchedStars.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(UnmatchedStars.allCases) { Text(LS($0.rawValue)).tag($0) }
                     }
                     if let s = comp.mapStatus {
                         Text(s).font(.caption).foregroundStyle(.secondary)
                     }
                 case .keep:
-                    Text("The stars keep their calibrated narrowband colors.").font(.caption).foregroundStyle(.secondary)
+                    Text(LS("The stars keep their calibrated narrowband colors.")).font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Star colors")
+                Text(LS("Star colors"))
             } footer: {
                 switch comp.params.colorMode {
                 case .planck:
-                    Text("Planck Star Color Mapping: each star's temperature comes from its own SII/OIII and Hα/OIII ratios, and its hue becomes that of a blackbody at that temperature. Lightness is kept.")
+                    Text(LS("Planck Star Color Mapping: each star's temperature comes from its own SII/OIII and Hα/OIII ratios, and its hue becomes that of a blackbody at that temperature. Lightness is kept."))
                 case .catalog:
-                    Text("Catalog colors (as PixInsight's CatalogStarColor): every star matched to Gaia DR3 gets the RGB color it would show, from its Gaia BP−RP color, relative to the white reference. Only color changes; each pixel's luminance stays the same.")
+                    Text(LS("Catalog colors (as PixInsight's CatalogStarColor): every star matched to Gaia DR3 gets the RGB color it would show, from its Gaia BP−RP color, relative to the white reference. Only color changes; each pixel's luminance stays the same."))
                 case .keep:
                     Text("")
                 }
@@ -903,7 +903,7 @@ struct StarComposerView: View {
                 HStack {
                     ValueRow(label: "Log D", value: $comp.params.logD, range: 0...25, digits: 1, labelWidth: 70)
                 }
-                Button("Match the image stretch (Log D \(String(format: "%.1f", comp.autoLogD)))") {
+                Button(LS("Match the image stretch (Log D {0})", String(format: "%.1f", comp.autoLogD))) {
                     comp.params.logD = comp.autoLogD
                 }
                 ValueRow(label: "Hardness", value: $comp.params.hardness, range: 0...100, digits: 0, labelWidth: 70)
@@ -912,18 +912,18 @@ struct StarComposerView: View {
                 ValueRow(label: "Reduction", value: $comp.params.starReduction, range: 0...1, digits: 2, labelWidth: 70)
                 ValueRow(label: "Healing", value: $comp.params.opticalHealing, range: 0...20, digits: 1, labelWidth: 70)
                 IPicker("Blend", selection: $comp.params.blend) {
-                    ForEach(StarBlendMode.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(StarBlendMode.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
             } header: {
-                Text("Star layer (StarComposer)")
+                Text(LS("Star layer (StarComposer)"))
             }
             .disabled(!comp.ready)
 
-            Section("Save") {
-                Button("Save final image (FITS)…") { save(tiff: false, layer: false) }
-                Button("Save final image (TIFF 16-bit)…") { save(tiff: true, layer: false) }
-                Button("Save star layer (FITS)…") { save(tiff: false, layer: true) }
-                Button("Extract the stars again") { Task { await comp.prepare(pipe: pipe, force: true) } }
+            Section(LS("Save")) {
+                Button(LS("Save final image (FITS)…")) { save(tiff: false, layer: false) }
+                Button(LS("Save final image (TIFF 16-bit)…")) { save(tiff: true, layer: false) }
+                Button(LS("Save star layer (FITS)…")) { save(tiff: false, layer: true) }
+                Button(LS("Extract the stars again")) { Task { await comp.prepare(pipe: pipe, force: true) } }
             }
             .disabled(!comp.ready || comp.busy != nil || !proc.hasImage)
 
@@ -1051,11 +1051,11 @@ struct ZoomPreview: View {
             }
             Divider()
             HStack(spacing: 4) {
-                Button("Fit") { zoomFit = true }
+                Button(LS("Fit")) { zoomFit = true }
                     .buttonStyle(.bordered)
                     .tint(zoomFit ? .accentColor : nil)
                 Button { setZoom(currentZoom / 2) } label: { Image(systemName: "minus.magnifyingglass") }
-                Text(zoomFit ? "Fit" : "\(Int((magnification * pixelScale * 100).rounded())) %")
+                Text(zoomFit ? LS("Fit") : "\(Int((magnification * pixelScale * 100).rounded())) %")
                     .monospacedDigit()
                     .frame(minWidth: 52)
                 Button { setZoom(currentZoom * 2) } label: { Image(systemName: "plus.magnifyingglass") }

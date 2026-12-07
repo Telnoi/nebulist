@@ -300,26 +300,26 @@ struct AstroBinBrowser: View {
                 ITextField("Filters / palette (e.g. SHO)", text: $filters)
                     .frame(width: 170)
                     .onSubmit { search() }
-                Button("Search") { search() }
+                Button(LS("Search")) { search() }
                     .disabled(target.trimmingCharacters(in: .whitespaces).isEmpty)
                 if web.loading { ProgressView().controlSize(.small) }
                 Spacer()
                 Button {
                     Task { await useAsReference() }
                 } label: {
-                    Label("Use as reference", systemImage: "sparkle.magnifyingglass")
+                    Label(LS("Use as reference"), systemImage: "sparkle.magnifyingglass")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!web.onImagePage || fetching)
-                .help(web.onImagePage ? "Use the image shown here for Match Reference"
-                                      : "Open an image from the results first")
+                .help(web.onImagePage ? LS("Use the image shown here for Match Reference")
+                                      : LS("Open an image from the results first"))
             }
             .padding(8)
             Divider()
             WebViewHost(web: web)
             Divider()
             HStack {
-                Text(status ?? "Open a result, then “Use as reference”. Images belong to their authors and are only analysed on this Mac.")
+                Text(status ?? LS("Open a result, then “Use as reference”. Images belong to their authors and are only analysed on this Mac."))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if let u = web.url { Text(u.host ?? "").font(.caption).foregroundStyle(.secondary) }
@@ -334,7 +334,7 @@ struct AstroBinBrowser: View {
     private func search() {
         let text = [target, filters].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
         guard !text.isEmpty else { return }
-        status = "Searching AstroBin for “\(text)”…"
+        status = LS("Searching AstroBin for “{0}”…", text)
         web.search(text)
     }
 
@@ -342,10 +342,10 @@ struct AstroBinBrowser: View {
         fetching = true
         defer { fetching = false }
         guard let page = web.url, let found = await web.currentImage() else {
-            status = "Could not find the image on this page."
+            status = LS("Could not find the image on this page.")
             return
         }
-        status = "Downloading “\(found.title)”…"
+        status = LS("Downloading “{0}”…", found.title)
         do {
             // The page's share image is only a small preview (about 620 px), too small to find stars in.
             // AstroBin also serves larger renderings of every image; take the largest that comes back.
@@ -381,10 +381,10 @@ struct AstroBinBrowser: View {
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
             ReferenceInbox.shared.item = .init(file: dest, title: found.title, page: page)
-            status = "“\(found.title)” is now the reference in Match Reference."
+            status = LS("“{0}” is now the reference in Match Reference.", found.title)
             openWindow(id: "match")
         } catch {
-            status = "Download failed: \(error.localizedDescription)"
+            status = LS("Download failed: {0}", error.localizedDescription)
         }
     }
 }

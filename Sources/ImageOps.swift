@@ -1119,7 +1119,7 @@ enum LumWeights: String, CaseIterable, Identifiable, Codable {
     var short: String {
         switch self {
         case .natural: return "Natural"
-        case .sensor: return "Colour sensor"
+        case .sensor: return LS("Colour sensor")
         case .dslr: return "DSLR"
         case .monoRGB: return "Mono + RGB"
         case .equal: return "Equal"

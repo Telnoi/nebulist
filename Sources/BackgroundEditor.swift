@@ -107,22 +107,22 @@ struct SampleStrip: View {
         let badCount = model.bad(count).count
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
-                Text("\(count) samples · " + (p.placement == .automatic ? "placed automatically" : "placed by hand")
+                Text(LS("{0} samples · ", count) + (p.placement == .automatic ? "placed automatically" : LS("placed by hand"))
                      + (p.shared && pipe.stacks.count > 1 ? " · shared by all lines" : ""))
                     .font(.caption.weight(.semibold))
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer(minLength: 0)
                 if p.placement == .manual && badCount > 0 {
-                    Button("Remove marked") {
+                    Button(LS("Remove marked")) {
                         let bad = model.bad(count)
                         let keep = model.samples(pipe, line).enumerated().filter { !bad.contains($0.offset) }.map(\.element)
                         model.set(pipe, line, keep)
                     }
-                    .help("Removes the samples marked orange (on nebulosity in at least one line)")
+                    .help(LS("Removes the samples marked orange (on nebulosity in at least one line)"))
                 }
-                Button("Place automatically") { pipe.settings.nativeBG.placement = .automatic }
+                Button(LS("Place automatically")) { pipe.settings.nativeBG.placement = .automatic }
                     .disabled(p.placement == .automatic)
-                Button("Clear") {
+                Button(LS("Clear")) {
                     pipe.settings.nativeBG.manual[p.key(line)] = []
                     pipe.settings.nativeBG.placement = .manual
                 }
@@ -130,10 +130,10 @@ struct SampleStrip: View {
             }
             .controlSize(.small)
             Text(count == 0 && p.placement == .manual
-                 ? "No samples: nothing is removed. On Before, click empty sky to add samples, or use Place automatically."
+                 ? LS("No samples: nothing is removed. On Before, click empty sky to add samples, or use Place automatically.")
                  : badCount > 0
-                 ? "\(badCount) sample\(badCount == 1 ? "" : "s") (orange) lie on nebulosity in \(badLines.joined(separator: ", ")): move or remove \(badCount == 1 ? "it" : "them")."
-                 : "On Before: click empty sky to add a sample, drag one to move it, double-click (or right-click) one to remove it.")
+                 ? LS("{0} sample{1} (orange) lie on nebulosity in {2}: move or remove {3}.", badCount, badCount == 1 ? "" : "s", badLines.joined(separator: ", "), badCount == 1 ? "it" : "them")
+                 : LS("On Before: click empty sky to add a sample, drag one to move it, double-click (or right-click) one to remove it."))
                 .font(.caption)
                 .foregroundStyle(badCount > 0 || (count == 0 && p.placement == .manual) ? Color.orange : Color.secondary)
                 .lineLimit(2)

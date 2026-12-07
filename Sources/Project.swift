@@ -68,22 +68,38 @@ final class ProjectManager: ObservableObject {
 
     func saveWithPanel(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
         let panel = NSSavePanel()
-        panel.title = "Save Project"
-        panel.message = "Choose where to save the project. A folder with this name is created, holding every image the workflow produced."
+        panel.title = LS("Save Project")
+        panel.message = LS("Choose where to save the project. A folder with this name is created, holding every image the workflow produced.")
         panel.prompt = "Save"
         let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
         panel.nameFieldStringValue = current?.lastPathComponent
-            ?? (name.isEmpty ? (pipe.combinedURL?.deletingPathExtension().lastPathComponent ?? "Nebulist project") : name)
+            ?? (name.isEmpty ? (pipe.combinedURL?.deletingPathExtension().lastPathComponent ?? LS("Nebulist project")) : name)
         panel.canCreateDirectories = true
-        if let dir = current?.deletingLastPathComponent() ?? pipe.combinedURL?.deletingLastPathComponent() {
-            panel.directoryURL = dir
-        }
+        panel.directoryURL = defaultSaveFolder(pipe: pipe, proc: proc)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await save(to: url, pipe: pipe, proc: proc, comp: comp) }
     }
 
+    /// Where the Save dialog opens: the folder holding the stacks (not inside an open project's own folder),
+    /// else next to the open project, else next to the image in Processing.
+    private func defaultSaveFolder(pipe: Pipeline, proc: Processor) -> URL? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path, isDirectory: &isDir) && isDir.boolValue }
+        if let stacks = pipe.combinedURL?.deletingLastPathComponent().standardizedFileURL, exists(stacks) {
+            // stacks kept inside the open project's folder: save beside the project, not into it
+            if let proj = current?.standardizedFileURL, stacks.path == proj.path || stacks.path.hasPrefix(proj.path + "/") {
+                return proj.deletingLastPathComponent()
+            }
+            return stacks
+        }
+        if let proj = current?.deletingLastPathComponent(), exists(proj) { return proj }
+        if let img = proc.sourceURL?.deletingLastPathComponent(), exists(img) { return img }
+        return nil
+    }
+
     func save(to folder: URL, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
-        busy = "Saving project…"
+        busy = LS("Saving project…")
         defer { busy = nil }
         pipe.addLog("Saving project to \(folder.path)…")
         let fm = FileManager.default
@@ -109,7 +125,7 @@ final class ProjectManager: ObservableObject {
                 if let r = copied[src.standardizedFileURL.path] { return r }
                 let dest = dir.appendingPathComponent(src.lastPathComponent)
                 if src.standardizedFileURL.path != dest.standardizedFileURL.path {
-                    busy = "Saving \(src.lastPathComponent)…"
+                    busy = LS("Saving {0}…", src.lastPathComponent)
                     try await Task.detached {
                         try? FileManager.default.removeItem(at: dest)
                         try FileManager.default.copyItem(at: src, to: dest)   // APFS: a fast clone
@@ -141,7 +157,7 @@ final class ProjectManager: ObservableObject {
 
             if let base = proc.projectBase, fm.fileExists(atPath: base.path) {
                 try fm.createDirectory(at: processing, withIntermediateDirectories: true)
-                busy = "Saving processing steps…"
+                busy = LS("Saving processing steps…")
                 let baseRel = try await store(base, in: processing, sub: "Processing")
                 var lines: [String]? = nil
                 if let ls = proc.projectLines {
@@ -170,7 +186,7 @@ final class ProjectManager: ObservableObject {
         } catch {
             pipe.addLog("Saving the project failed: \(error.localizedDescription)")
             let alert = NSAlert()
-            alert.messageText = "The project could not be saved"
+            alert.messageText = LS("The project could not be saved")
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
@@ -180,8 +196,8 @@ final class ProjectManager: ObservableObject {
 
     func openWithPanel(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
         let panel = NSOpenPanel()
-        panel.title = "Open Project"
-        panel.message = "Choose a project folder (or its project.json)"
+        panel.title = LS("Open Project")
+        panel.message = LS("Choose a project folder (or its project.json)")
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.json, .folder]
@@ -192,7 +208,7 @@ final class ProjectManager: ObservableObject {
     }
 
     func open(_ folder: URL, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
-        busy = "Opening project…"
+        busy = LS("Opening project…")
         defer { busy = nil }
         do {
             let data = try Data(contentsOf: folder.appendingPathComponent("project.json"))
@@ -269,7 +285,7 @@ final class ProjectManager: ObservableObject {
             pipe.addLog("Opened project \(folder.lastPathComponent) (saved \(file.savedAt.formatted(date: .abbreviated, time: .shortened))).")
         } catch {
             let alert = NSAlert()
-            alert.messageText = "The project could not be opened"
+            alert.messageText = LS("The project could not be opened")
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }

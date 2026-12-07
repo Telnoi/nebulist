@@ -308,6 +308,7 @@ struct GlossaryView: View {
         return Glossary.terms.filter {
             $0.name.lowercased().contains(q) || $0.aliases.contains { $0.lowercased().contains(q) }
                 || $0.long.lowercased().contains(q)
+                || LS($0.name).lowercased().contains(q) || LS($0.long).lowercased().contains(q)
         }
     }
 
@@ -315,7 +316,7 @@ struct GlossaryView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search a term, e.g. deconvolution", text: $search)
+                TextField(LS("Search a term, e.g. deconvolution"), text: $search)
                     .textFieldStyle(.plain)
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -333,13 +334,13 @@ struct GlossaryView: View {
                     ForEach(Glossary.groups, id: \.self) { g in
                         let items = filtered.filter { $0.group == g }
                         if !items.isEmpty {
-                            Text(g.uppercased())
+                            Text(LS(g).uppercased())
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 .padding(.top, 4)
                             ForEach(items) { t in
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(t.name).font(.headline)
-                                    Text(t.long)
+                                    Text(LS(t.name)).font(.headline)
+                                    Text(LS(t.long))
                                         .font(.callout)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .textSelection(.enabled)
@@ -348,7 +349,7 @@ struct GlossaryView: View {
                         }
                     }
                     if filtered.isEmpty {
-                        Text("No term matches “\(search)”.").foregroundStyle(.secondary)
+                        Text(LS("No term matches “{0}”.", search)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

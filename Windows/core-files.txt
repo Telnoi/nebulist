@@ -1,0 +1,14 @@
+# The Mac sources that make up the engine (copied into Core/Engine by sync.sh / sync.ps1).
+Channels.swift
+CatalogColor.swift
+GaiaLocal.swift
+Gradient.swift
+ImageFiles.swift
+ImageOps.swift
+PlateSolve.swift
+ProcessingOps.swift
+RCAstro.swift
+Selection.swift
+StarAlign.swift
+Pipeline.swift
+Tools.swift

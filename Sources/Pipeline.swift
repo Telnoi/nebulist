@@ -20,39 +20,39 @@ enum Stage: Int, CaseIterable, Identifiable, Codable, Comparable {
 
     var title: String {
         switch self {
-        case .input: return "Load stacks"
-        case .crop: return "Crop"
-        case .background: return "Background extraction"
-        case .colour: return "Colour calibration"
-        case .deconvolution: return "Deconvolution"
-        case .denoise: return "Noise reduction"
-        case .stretch: return "Stretch"
-        case .starRemoval: return "Star removal"
-        case .extract: return "Generate S, H, O"
-        case .combine: return "LRGB combination"
-        case .processing: return "Processing"
-        case .starComposer: return "Star composer"
-        case .signature: return "Signature builder"
-        case .social: return "Social Media"
+        case .input: return LS("Load stacks")
+        case .crop: return LS("Crop")
+        case .background: return LS("Background extraction")
+        case .colour: return LS("Colour calibration")
+        case .deconvolution: return LS("Deconvolution")
+        case .denoise: return LS("Noise reduction")
+        case .stretch: return LS("Stretch")
+        case .starRemoval: return LS("Star removal")
+        case .extract: return LS("Generate S, H, O")
+        case .combine: return LS("LRGB combination")
+        case .processing: return LS("Processing")
+        case .starComposer: return LS("Star composer")
+        case .signature: return LS("Signature builder")
+        case .social: return LS("Social Media")
         }
     }
 
     var tool: String {
         switch self {
-        case .input: return "Draco, colour, RGB, three-plane or mono stacks"
-        case .crop: return "DynamicCrop"
-        case .background: return "GraXpert · DeepGradient · built-in"
-        case .colour: return "Gaia SPCC · broadband colour"
-        case .deconvolution: return "BlurX · GraXpert · Parallax"
-        case .denoise: return "NoiseX · GraXpert · Prism"
-        case .stretch: return "Adaptive stretch"
-        case .starRemoval: return "StarX · StarNet2 · Axiom"
-        case .extract: return "Lines from each stack, noise-weighted"
-        case .combine: return "SHO · HOO · RGB · mono"
-        case .processing: return "NBN · Curves · Vector Color Grading"
-        case .starComposer: return "PSCM star colors · StarComposer"
-        case .signature: return "AI signature designs"
-        case .social: return "Captions and posting"
+        case .input: return LS("Draco, colour, RGB, three-plane or mono stacks")
+        case .crop: return LS("DynamicCrop")
+        case .background: return LS("GraXpert · DeepGradient · built-in")
+        case .colour: return LS("Gaia SPCC · broadband colour")
+        case .deconvolution: return LS("BlurX · GraXpert · Parallax")
+        case .denoise: return LS("NoiseX · GraXpert · Prism")
+        case .stretch: return LS("Adaptive stretch")
+        case .starRemoval: return LS("StarX · StarNet2 · Axiom")
+        case .extract: return LS("Lines from each stack, noise-weighted")
+        case .combine: return LS("SHO · HOO · RGB · mono")
+        case .processing: return LS("NBN · Curves · Vector Color Grading")
+        case .starComposer: return LS("PSCM star colors · StarComposer")
+        case .signature: return LS("AI signature designs")
+        case .social: return LS("Captions and posting")
         }
     }
 
@@ -132,10 +132,10 @@ enum BackgroundMethod: String, Codable, CaseIterable, Identifiable {
     /// Short name for the menu.
     var menuTitle: String {
         switch self {
-        case .graxpert: return "GraXpert AI"
-        case .graxpertSampleFree: return "GraXpert sample-free"
-        case .deepGradient: return "SyQon DeepGradient"
-        case .native: return "Built-in (samples)"
+        case .graxpert: return LS("GraXpert AI")
+        case .graxpertSampleFree: return LS("GraXpert sample-free")
+        case .deepGradient: return LS("SyQon DeepGradient")
+        case .native: return LS("Built-in (samples)")
         }
     }
 }
@@ -408,10 +408,10 @@ struct DracoLayer: Identifiable, Equatable {
 
     var label: String {
         var parts = ["#\(index + 1)"]
-        if !filter.isEmpty { parts.append("FILTER \(filter)") }
-        if !extname.isEmpty { parts.append("EXTNAME \(extname)") }
-        if let f = frames { parts.append("\(f) frames") }
-        if let e = exposure { parts.append(String(format: "%.0f min", e / 60)) }
+        if !filter.isEmpty { parts.append(LS("FILTER {0}", filter)) }
+        if !extname.isEmpty { parts.append(LS("EXTNAME {0}", extname)) }
+        if let f = frames { parts.append(LS("{0} frames", f)) }
+        if let e = exposure { parts.append(String(format: LS("%.0f min"), e / 60)) }
         return parts.joined(separator: " · ")
     }
 
@@ -560,18 +560,18 @@ final class Pipeline: ObservableObject {
     func stageTool(_ stage: Stage) -> String {
         if stage == .colour {
             if activeSources.isEmpty { return stage.tool }
-            if !colourWorkflow { return "Not needed: narrowband (stars are calibrated in the Star composer)" }
-            if !settings.colourCalibration { return "Off" }
+            if !colourWorkflow { return LS("Not needed: narrowband (stars are calibrated in the Star composer)") }
+            if !settings.colourCalibration { return LS("Off") }
             return stage.tool
         }
-        if stage == .extract && monoLinesOnly { return "Not needed: each line has its own stack" }
+        if stage == .extract && monoLinesOnly { return LS("Not needed: each line has its own stack") }
         guard colourWorkflow else { return stage.tool }
         switch stage {
         case .extract:
-            if haRGB { return "Hα and the colour image from the stacks" }
-            return activeSources.count == 1 ? "Not needed: one colour stack" : "R, G, B from the stacks, merged"
-        case .stretch: return haRGB ? "Hα added, HyperMetric stretch" : "HyperMetric stretch (colour-preserving)"
-        case .combine: return "Not needed: already a colour image"
+            if haRGB { return LS("Hα and the colour image from the stacks") }
+            return activeSources.count == 1 ? "Not needed: one colour stack" : LS("R, G, B from the stacks, merged")
+        case .stretch: return haRGB ? "Hα added, HyperMetric stretch" : LS("HyperMetric stretch (colour-preserving)")
+        case .combine: return LS("Not needed: already a colour image")
         default: return stage.tool
         }
     }
@@ -1065,7 +1065,7 @@ final class Pipeline: ObservableObject {
         }
         previewCache = previewCache.filter { (Int($0.key.split(separator: "|").first ?? "") ?? 0) < first.rawValue }
         running = true
-        let job = Jobs.shared.begin(first == end ? first.title : "Workflow (steps \(first.rawValue + 1)–\(end.rawValue + 1))") { [weak self] in
+        let job = Jobs.shared.begin(first == end ? first.title : LS("Workflow (steps {0}–{1})", first.rawValue + 1, end.rawValue + 1)) { [weak self] in
             self?.cancel()
         }
         task = Task { [weak self] in
@@ -1117,7 +1117,7 @@ final class Pipeline: ObservableObject {
 
     private func require(_ stage: Stage, _ item: String) throws -> URL {
         if let u = output(stage, item) { return u }
-        throw ImageFileError.io("Missing output of “\(stage.title)” (\(item)). Run the earlier steps first.")
+        throw ImageFileError.io(LS("Missing output of “{0}” ({1}). Run the earlier steps first.", stage.title, item))
     }
 
     /// Progress of one stack inside a step that handles several (each stack is its share of the ring).
@@ -1166,7 +1166,7 @@ final class Pipeline: ObservableObject {
             break
         case .input:
             let list = activeSources
-            guard let ref = referenceSource else { throw ImageFileError.io("Load the stacks first.") }
+            guard let ref = referenceSource else { throw ImageFileError.io(LS("Load the stacks first.")) }
             let align = s.alignInputs, forceLinear = s.forceLinear
             let total = list.count
             let result = try await Task.detached { () throws -> (files: [(String, URL)], stretched: [String], notes: [String]) in
@@ -1193,16 +1193,16 @@ final class Pipeline: ObservableObject {
                                 logger("\(src.name): too few stars to check the alignment with \(ref.name)"
                                        + (sameFile ? " (same file, so most likely aligned)." : "; it is used as it is."))
                             } else {
-                                throw ImageFileError.unsupported("\(src.name) and \(ref.name) differ in size and could not be aligned on their stars. Align them before loading.")
+                                throw ImageFileError.unsupported(LS("{0} and {1} differ in size and could not be aligned on their stars. Align them before loading.", src.name, ref.name))
                             }
                         } else if img.width != refImg.width || img.height != refImg.height {
-                            throw ImageFileError.unsupported("\(src.name) (\(img.width)×\(img.height)) and \(ref.name) (\(refImg.width)×\(refImg.height)) differ in size. Turn on alignment, or align them before loading.")
+                            throw ImageFileError.unsupported(LS("{0} ({1}×{2}) and {3} ({4}×{5}) differ in size. Turn on alignment, or align them before loading.", src.name, img.width, img.height, ref.name, refImg.width, refImg.height))
                         }
                     }
                     let (bg, sig) = Registration.background(img)
                     let looks = Registration.looksStretched(img)
                     if !forceLinear && looks { stretched.append(src.name) }
-                    notes.append(String(format: "%@: %@ (background at %.2f %% of the range, %.0f× its noise)",
+                    notes.append(String(format: LS("%@: %@ (background at %.2f %% of the range, %.0f× its noise)"),
                                         src.name, looks ? "looks stretched" : "linear", Double(bg) * 100, Double(bg / max(1e-7, sig))))
                     let url = work.appendingPathComponent("00_input_\(src.name.replacingOccurrences(of: " ", with: "_")).fits")
                     // Single-image 32-bit copies: the external tools read these reliably.
@@ -1391,7 +1391,7 @@ final class Pipeline: ObservableObject {
                 } else if isDeconv {
                     // SyQon Parallax
                     guard s.parallaxCorrection || s.parallaxReduction || s.parallaxDeblur else {
-                        throw ToolError.failed("Parallax", 5, "Turn on at least one of star correction, star reduction or deblur.")
+                        throw ToolError.failed(LS("Parallax"), 5, LS("Turn on at least one of star correction, star reduction or deblur."))
                     }
                     var opts: [String] = []
                     if s.parallaxModel == "parallax" { opts += ["--family", s.parallaxFamily] }
@@ -1462,13 +1462,13 @@ final class Pipeline: ObservableObject {
                     res.header = img.header
                     let c = plan.curve
                     let mode = p.scientific ? "Scientific" : "Ready-to-use"
-                    var how = String(format: "%@, Log D %.2f, background %.3f, black points %@", mode, plan.logD,
+                    var how = String(format: LS("%@, Log D %.2f, background %.3f, black points %@"), mode, plan.logD,
                                      c.background, plan.c0.map { String(format: "%.5f", $0) }.joined(separator: " / "))
                     if p.scientific {
-                        how += String(format: ", protect b %.1f, colour grip %.2f, linear expansion %.2f",
+                        how += String(format: LS(", protect b %.1f, colour grip %.2f, linear expansion %.2f"),
                                       p.protectB, Double(plan.grip), Double(plan.expansion))
                     } else {
-                        how += String(format: ", colour strategy %+.2f, star core recovery %.1f, brightest nebulosity at %.2f",
+                        how += String(format: LS(", colour strategy %+.2f, star core recovery %.1f, brightest nebulosity at %.2f"),
                                       p.colorStrategy, Double(plan.starCore), c.peak)
                             + (c.protected ? " (bright areas protected)" : "")
                     }
@@ -1533,8 +1533,8 @@ final class Pipeline: ObservableObject {
                         stretched = BackgroundContrast.apply(stretched, sky: curves.map(\.background), strength: bgc)
                     }
                     let c = curves[0]
-                    let how = String(format: "background %.3f, black point %.5f", c.background > 0 ? c.background : Float(lineParams.targetBackground), c.c0)
-                        + (c.protected ? String(format: ", bright areas protected (brightest nebulosity at %.2f)", c.peak) : (lineParams.protectHighlights ? String(format: ", brightest nebulosity at %.2f", c.peak) : ""))
+                    let how = String(format: LS("background %.3f, black point %.5f"), c.background > 0 ? c.background : Float(lineParams.targetBackground), c.c0)
+                        + (c.protected ? String(format: LS(", bright areas protected (brightest nebulosity at %.2f)"), c.peak) : (lineParams.protectHighlights ? String(format: LS(", brightest nebulosity at %.2f"), c.peak) : ""))
                     try FITS.write(stretched, to: out, history: ["Nebulist stretch: " + how])
                     let meds = st.map { String(format: "%.5f", $0.median) }.joined(separator: " / ")
                     return "median before stretch \(meds); " + how
@@ -1673,15 +1673,15 @@ final class Pipeline: ObservableObject {
             let mapping = try await Task.detached { () throws -> String in
                 var img: [Line: AstroImage] = [:]
                 for (l, u) in lineURLs { img[l] = try FITS.read(u) }
-                guard let firstImg = img.values.first else { throw ImageFileError.io("No lines to combine.") }
+                guard let firstImg = img.values.first else { throw ImageFileError.io(LS("No lines to combine.")) }
                 let (out1, mapping, mono) = Pipeline.combineLines(img, have: have, params: params)
                 var result = out1
                 result.header = firstImg.header
                 try FITS.write(result, to: out, history: [
                     "Nebulist LRGB combination " + mapping,
                     params.chrominanceNoiseReduction && !mono
-                        ? String(format: "Nebulist chrominance noise reduction sigma %.1f", params.chromaSigma)
-                        : "Nebulist no chrominance noise reduction",
+                        ? String(format: LS("Nebulist chrominance noise reduction sigma %.1f"), params.chromaSigma)
+                        : LS("Nebulist no chrominance noise reduction"),
                 ])
                 return mapping
             }.value
@@ -1704,15 +1704,15 @@ final class Pipeline: ObservableObject {
     var combineMappingText: String {
         let have = Set(combineLines)
         let lum = settings.lrgb.useLuminance
-        if have == [.R, .G, .B] { return "R, G, B as they are (natural colour), no separate lightness." }
-        if have.count == 1 { return "One line: a mono image." }
+        if have == [.R, .G, .B] { return LS("R, G, B as they are (natural colour), no separate lightness.") }
+        if have.count == 1 { return LS("One line: a mono image.") }
         if have.contains(.S) && have.contains(.H) && have.contains(.O) {
             return "R = S, G = H, B = O" + (lum ? ", lightness from H." : ".")
         }
-        if have.contains(.H) && have.contains(.O) { return "R = H, G = O, B = O (HOO)" + (lum ? ", lightness from H." : ".") }
+        if have.contains(.H) && have.contains(.O) { return LS("R = H, G = O, B = O (HOO)") + (lum ? ", lightness from H." : ".") }
         if have.contains(.S) && have.contains(.O) { return "R = S, G = O, B = O" + (lum ? ", lightness from S." : ".") }
         if have.contains(.S) && have.contains(.H) { return "R = S, G = H, B = H" + (lum ? ", lightness from H." : ".") }
-        return "The lines as they are."
+        return LS("The lines as they are.")
     }
 
     /// The LRGB combination of the starless, stretched lines (also used for the live preview):
@@ -1723,9 +1723,9 @@ final class Pipeline: ObservableObject {
         let S = img[.S], H = img[.H], O = img[.O]
         var r = firstImg, g = firstImg, b = firstImg
         var lum: AstroImage? = nil
-        var name = "mono (R=G=B)", lText = ""
+        var name = LS("mono (R=G=B)"), lText = ""
         if let rr = img[.R], let gg = img[.G], let bb = img[.B], S == nil, H == nil, O == nil {
-            r = rr; g = gg; b = bb; name = "RGB (natural colour)"
+            r = rr; g = gg; b = bb; name = LS("RGB (natural colour)")
         } else if let sl = S, let hl = H, let ol = O {
             r = sl; g = hl; b = ol; lum = hl; name = "R=S G=H B=O"; lText = " L=H"
         } else if let hl = H, let ol = O {
@@ -1785,7 +1785,7 @@ final class Pipeline: ObservableObject {
         var factors: [Float]
         var how: String
         do {
-            guard let T = white.temperature else { throw ImageFileError.unsupported("field average chosen") }
+            guard let T = white.temperature else { throw ImageFileError.unsupported(LS("field average chosen")) }
             let hints = SolveHints.from(header: img.header)
             let sol = try await PlateSolver.solve(image: img, hints: hints, log: log)
             log("Plate solved: " + sol.summary)
@@ -1818,21 +1818,21 @@ final class Pipeline: ObservableObject {
         if let ha {
             let r = ColourTools.haBlend(rgb: img, ha: ha, strength: Float(s.haStrength))
             img = r.0
-            notes.append(String(format: "Hα added to red (strength %.1f, continuum %.3f of red subtracted)", s.haStrength, r.1))
+            notes.append(String(format: LS("Hα added to red (strength %.1f, continuum %.3f of red subtracted)"), s.haStrength, r.1))
         }
         let green: GreenRemoval = s.stretch.scientific ? .off : s.greenRemoval
         switch green {
         case .off: break
         case .always:
             img = ColourTools.scnr(img)
-            notes.append("green cast removed")
+            notes.append(LS("green cast removed"))
         case .automatic:
             let e = ColourTools.greenExcess(img)
             if e > 0.05 {
                 img = ColourTools.scnr(img)
-                notes.append(String(format: "green cast of %.0f %% found and removed", e * 100))
+                notes.append(String(format: LS("green cast of %.0f %% found and removed"), e * 100))
             } else {
-                notes.append("no green cast")
+                notes.append(LS("no green cast"))
             }
         }
         return (img, notes.joined(separator: ", "))
@@ -1874,7 +1874,7 @@ final class Pipeline: ObservableObject {
             guard let first = images.first?.1 else { return [] }
             let w = first.width, h = first.height
             for (src, img) in images where img.width != w || img.height != h {
-                throw ImageFileError.unsupported("\(src.name) differs in size from the other stacks after cropping.")
+                throw ImageFileError.unsupported(LS("{0} differs in size from the other stacks after cropping.", src.name))
             }
             var out: [(String, URL)] = []
             for line in want {
@@ -1884,7 +1884,7 @@ final class Pipeline: ObservableObject {
                     .sorted { Pipeline.sourceRank($0.0.kind) < Pipeline.sourceRank($1.0.kind) }
                 for (src, img) in ordered {
                     let (plane, what) = Pipeline.plane(of: line, in: img, kind: src.kind, autoGB: autoGB, gw: gw, bw: bw)
-                    var part = LinePart(label: "\(line.rawValue) from \(src.name)", pixels: plane,
+                    var part = LinePart(label: LS("{0} from {1}", LS(line.rawValue), src.name), pixels: plane,
                                         noise: LineStats.noise(plane, width: w, height: h))
                     if !what.isEmpty { log("\(part.label): \(what)") }
                     if line == .O && oMode == .preferSO && src.kind.isColourDualBand {
@@ -1949,14 +1949,14 @@ final class Pipeline: ObservableObject {
                          LinePart(label: "blue", pixels: B, noise: LineStats.noise(B, width: w, height: h),
                                   weight: autoGB ? nil : bw)]
             let (o, desc) = LineMerge.merge(parts, width: w, height: h)
-            return (o, "OIII from green and blue, " + desc)
+            return (o, LS("OIII from green and blue, ") + desc)
         }
     }
 
     // MARK: Crop detection
 
     func detectCrop() async throws -> CropRect {
-        guard inputsReady else { throw ImageFileError.io("Load the stacks first.") }
+        guard inputsReady else { throw ImageFileError.io(LS("Load the stacks first.")) }
         let margin = settings.cropMargin
         let source = settings.cropSource
         // the aligned copies from "Load stacks" when there are any, else the stacks themselves
