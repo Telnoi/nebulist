@@ -97,13 +97,14 @@ enum GitHubKeychain {
     @Published var userCode: String?
     @Published var verificationURL: URL?
 
-    private var token: String?
+    /// Read from the Keychain only when the bug tracker first needs it (not at launch), so macOS asks
+    /// for Keychain access only when the bug tracker is used.
+    private lazy var token: String? = GitHubKeychain.read()
     private var signInTask: Task<Void, Never>?
 
     private init() {
         repo = UserDefaults.standard.string(forKey: "bugTrackerRepo") ?? Self.defaultRepo
         clientID = UserDefaults.standard.string(forKey: "bugTrackerClientID") ?? ""
-        token = GitHubKeychain.read()
     }
 
     var owner: String { String(repo.split(separator: "/").first ?? "") }

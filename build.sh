@@ -8,8 +8,6 @@
 #
 #   bash build.sh             universal app (Apple Silicon + Intel)
 #   bash build.sh --native    only for the processor of this Mac (faster, for testing)
-#   bash build.sh --dev       fastest rebuild for testing on this Mac: this processor only, the compiler's
-#                             module cache kept between builds, optimisation spread over all cores
 #   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.tar.xz / .zip (+ .sha256)
 #
 # Needs Xcode or the Command Line Tools (xcode-select --install).
@@ -26,27 +24,19 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-EXTRA=()
-if [ "$MODE" = "--native" ] || [ "$MODE" = "--dev" ]; then
+if [ "$MODE" = "--native" ]; then
   ARCHS="$(uname -m)"
 else
   ARCHS="arm64 x86_64"
 fi
 
-if [ "$MODE" = "--dev" ]; then
-  # keep build/obj (the module cache: SwiftUI and AppKit are not prepared again every time)
-  rm -rf "$APP"
-  # one optimisation pass over the whole program, its code generation on every core
-  EXTRA=(-wmo -num-threads "$(sysctl -n hw.ncpu)")
-else
-  rm -rf build
-fi
+rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/obj
 
 SLICES=()
 for ARCH in $ARCHS; do
   echo "Compiling for ${ARCH} (macOS ${MIN_MACOS} and later)..."
-  swiftc -O ${EXTRA[@]+"${EXTRA[@]}"} -swift-version 5 -parse-as-library \
+  swiftc -O -swift-version 5 -parse-as-library \
     -target "${ARCH}-apple-macos${MIN_MACOS}" \
     -module-cache-path "build/obj/cache-${ARCH}" \
     -framework SwiftUI -framework AppKit -framework Accelerate -framework ImageIO -framework CoreGraphics -lcompression \
@@ -66,7 +56,23 @@ if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$APP/Contents/
 for f in LICENSE THIRD_PARTY_NOTICES.md README.md; do
   if [ -f "$f" ]; then cp "$f" "$APP/Contents/Resources/$f"; fi
 done
-codesign --force --sign - "$APP" >/dev/null
+# Sign with a stable certificate when there is one, so macOS recognises every new build as the same app
+# (Keychain "Always Allow" then lasts across rebuilds). Order: $NEBULIST_SIGN_IDENTITY, a certificate
+# named "Nebulist Development", an Apple Development or Developer ID certificate, else ad hoc ("-").
+SIGN_ID="${NEBULIST_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  IDS=$(security find-identity -p codesigning 2>/dev/null || true)
+  for want in "Nebulist Development" "Apple Development" "Developer ID Application"; do
+    SIGN_ID=$(printf '%s\n' "$IDS" | grep -m1 "\"$want" | sed -E 's/^ *[0-9]+\) ([0-9A-F]{40}) .*/\1/' || true)
+    [ -n "$SIGN_ID" ] && break
+  done
+fi
+if [ -n "$SIGN_ID" ] && codesign --force --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
+  echo "Signed with: $(security find-identity -p codesigning 2>/dev/null | grep -m1 "$SIGN_ID" | sed -E 's/.*"(.*)".*/\1/')"
+else
+  codesign --force --sign - "$APP" >/dev/null
+  echo "Signed ad hoc (macOS may ask for Keychain access again after each build; see README: Development signing)."
+fi
 
 echo
 echo "Built: $(pwd)/$APP"
