@@ -23,11 +23,11 @@ struct CreditEntry: Identifiable {
 }
 
 enum Credits {
-    /// The version number alone (e.g. "1.1.0").
-    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+    /// The version number alone (e.g. "1.2.0").
+    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
 
     static let version: String = {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return b.isEmpty ? v : "\(v) (\(b))"
     }()

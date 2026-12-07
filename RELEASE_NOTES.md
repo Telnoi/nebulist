@@ -5,22 +5,23 @@
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
-### What's new in 1.1.0
+### What's new in 1.2.0
 
-- **Any mix of stacks:** Draco dual-band files, separate S/H/O mono stacks, three-plane files,
-  broadband RGB and HaRGB; FITS and TIFF; drag several files in at once.
-- **14 steps:** Generate S, H, O right after Crop (still linear) and a new **Colour calibration**
-  step (Gaia SPCC, green cast removal, Hα into RGB). Steps that do not apply are greyed out and skipped.
-- **Built-in background extraction** with automatic, editable samples; GraXpert 4 and SyQon
-  DeepGradient as alternatives. More tools for deconvolution, noise and star removal (SyQon Studio, StarNet2).
-- **Stretch:** per-line settings, GHS-based highlight protection, and the **HyperMetric stretch**
-  (after VeraLux) for broadband colour images.
-- **Processing:** new Green Cast Removal tool, Large scale contrast, reorderable tools, and
-  selection tools (rectangle, ellipse, custom, Magic Fill) that combine with each tool's range,
-  colour and Shadow Authority masks.
-- **Match Reference:** broadband support and a much closer match in colour and contrast, with a
-  detailed log of what it tried.
-- Many interface fixes; projects from 1.0 open and are migrated automatically.
+- **Undo and Redo for all of Processing** (⌘Z / ⇧⌘Z, and buttons above the preview), separate
+  from each tool window's own Undo, with a **history menu** to jump back or forward to any step.
+  Kept in memory in compressed form: fast, without a large memory overhead. Works with recipes.
+- **Resizable settings panel** in the tool windows; labels wrap between words, at most two lines.
+- **Fixes:** faster Range Limiting in Local Contrast & Texture; the Curves window no longer breaks
+  when made smaller; Vector Color Grading's *Link neighboring colors* links and unlinks reliably,
+  and Reset resets every option and value.
+- **Interface:** one-color title bar (window and full screen, no flicker), language and bug tracker
+  buttons next to the name, American spelling, and a visible gray recipe menu.
+- **Projects:** Save Project opens in the folder of your stacks; projects and recipes use the same
+  files as the coming Windows version.
+- **Bug tracker:** the list refreshes after posting; sign-in explains its setup; the Keychain is
+  only asked when the bug tracker is used.
+- **In development:** Nebulist for Windows, with the same image engine (identical results). Not yet
+  available as a download.
 
 The full list is in the app under **Settings → Version changelist**.
 
