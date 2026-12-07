@@ -25,12 +25,38 @@ final class SocialModel {
     func reset() {}
 }
 
-/// Running jobs are shown in the Mac app's status bar; the command-line tool prints the log instead.
+/// Stopped by the user (Esc in the Mac app).
+struct AbortError: LocalizedError {
+    var errorDescription: String? { "Stopped with Esc." }
+}
+
+/// Running jobs are shown in the Mac app's status bar; here they simply run.
 final class Jobs {
     static let shared = Jobs()
-    struct Token: Hashable { let id = UUID() }
-    func begin(_ name: String, onCancel: (() -> Void)? = nil) -> Token { Token() }
-    func end(_ t: Token) {}
+    static func run<T: Sendable>(_ name: String, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated, operation: work).value
+    }
+    final class Token {
+        let name: String
+        fileprivate(set) var cancelled = false
+        fileprivate var onCancel: [() -> Void] = []
+        init(_ name: String) { self.name = name }
+        func addCancel(_ f: @escaping () -> Void) { if cancelled { f() } else { onCancel.append(f) } }
+    }
+    private let lock = NSLock()
+    private var active: [Token] = []
+    func begin(_ name: String, onCancel: (() -> Void)? = nil) -> Token {
+        let t = Token(name)
+        if let onCancel { t.onCancel.append(onCancel) }
+        lock.lock(); active.append(t); lock.unlock()
+        return t
+    }
+    func end(_ t: Token) { lock.lock(); active.removeAll { $0 === t }; lock.unlock() }
+    /// Stop: cancels every running job.
+    func cancelAll() {
+        lock.lock(); let jobs = active; active = []; lock.unlock()
+        for t in jobs { t.cancelled = true; let h = t.onCancel; t.onCancel = []; h.forEach { $0() } }
+    }
 }
 
 /// The Mac app marks its work folders so "Clear Cache" finds them.

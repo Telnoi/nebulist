@@ -11,29 +11,6 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Recipe (recorded Processing actions and Star composer settings)
-
-struct Recipe: Codable {
-    var format = LS("DracoSHO recipe")   // format name kept, so older recipes still load
-    var version = 1
-    var created = Date()
-    /// Processing actions in the order they were applied.
-    var processing: [ToolOp]
-    /// Star composer settings (nil = keep the current ones).
-    var starComposer: StarParams?
-
-    var summary: String {
-        var parts: [String] = []
-        let counts = Dictionary(grouping: processing, by: { $0.tool }).mapValues(\.count)
-        for tool in [ProcDialog.nbn, .curves, .vectra, .lct, .nxt] {
-            if let c = counts[tool] { parts.append(c == 1 ? tool.title : "\(tool.title) ×\(c)") }
-        }
-        if parts.isEmpty { parts.append(LS("no processing actions")) }
-        if let s = starComposer { parts.append(LS("star colors: {0}", LS(s.colorMode.rawValue))) }
-        return parts.joined(separator: ", ")
-    }
-}
-
 // MARK: - Automation
 
 @MainActor
@@ -50,10 +27,7 @@ final class AutomationModel: ObservableObject {
         panel.message = LS("Choose a Nebulist recipe")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try Data(contentsOf: url)
-            let dec = JSONDecoder()
-            dec.dateDecodingStrategy = .iso8601
-            let r = try dec.decode(Recipe.self, from: data)
+            let r = try Recipe.read(url)
             recipe = r
             recipeName = url.deletingPathExtension().lastPathComponent
             status = LS("Recipe loaded: {0}.", r.summary)
@@ -78,10 +52,7 @@ final class AutomationModel: ObservableObject {
         panel.message = LS("Save the Processing actions and Star composer settings as a recipe")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            enc.dateEncodingStrategy = .iso8601
-            try enc.encode(r).write(to: url)
+            try r.write(to: url)
             recipe = r
             recipeName = url.deletingPathExtension().lastPathComponent
             status = LS("Recipe saved: {0}.", r.summary)

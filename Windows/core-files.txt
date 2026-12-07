@@ -13,3 +13,6 @@ StarAlign.swift
 Pipeline.swift
 Tools.swift
 Spelling.swift
+ProcessingModel.swift
+ProcessHistory.swift
+ProjectModel.swift

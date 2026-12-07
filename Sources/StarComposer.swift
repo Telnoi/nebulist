@@ -20,38 +20,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Settings
 
-enum StarBlendMode: String, CaseIterable, Identifiable, Codable {
-    case screen = "Screen"
-    case linearAdd = "Linear add"
-    var id: String { rawValue }
-}
-
-struct StarParams: Equatable, Codable {
-    // Planck Star Color Mapping (PSCM)
-    var colorMode: StarColorMode = .planck
-    // Catalog star colors
-    var catAmount = 1.0
-    var catSaturation = 2.5
-    var starGrowth = 1.0
-    var sensitivity = 0.5
-    var matchTolerance = 3.0
-    var unmatched: UnmatchedStars = .leave
-    var limitMag = 16.0
-    var saturation = 1.0
-    var protectBackground = 1.5
-    var unphysical = false
-    var spread = 1.0
-    // VeraLux StarComposer
-    var logD = 7.0
-    var hardness = 50.0
-    var colorGrip = 0.5
-    var shadowConvergence = 0.0
-    var starReduction = 0.0
-    var opticalHealing = 0.0
-    var blend: StarBlendMode = .screen
-    var whiteRef: WhiteReference = .averageGalaxy
-}
-
 /// Linear star images of the three lines (S, H, O), not yet color calibrated.
 struct StarLines {
     var image: AstroImage   // R = S, G = H, B = O (linear)

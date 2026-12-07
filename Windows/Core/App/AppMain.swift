@@ -26,7 +26,7 @@ enum AppMode {
         hideOwnConsole()
         let pipe = Pipeline()
         applyFirstStartDefaults(pipe)
-        let app = AppServer(pipe: pipe, version: version)
+        let app = AppServer(pipe: pipe, processor: Processor(), version: version)
         let server = HTTPServer { app.handle($0) }
         let p: UInt16
         do { p = try server.start(port: port) }

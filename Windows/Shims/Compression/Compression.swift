@@ -3,6 +3,16 @@
 public struct compression_algorithm: Equatable { public let rawValue: Int32 }
 public let COMPRESSION_ZLIB = compression_algorithm(rawValue: 0x205)
 public let COMPRESSION_LZ4_RAW = compression_algorithm(rawValue: 0x101)
+/// Here the same as LZ4_RAW (one block): only data compressed in this program is ever read back with it.
+public let COMPRESSION_LZ4 = compression_algorithm(rawValue: 0x100)
+
+/// Compresses into `dst` (LZ4 block format); 0 when it does not fit, like compression_encode_buffer.
+public func compression_encode_buffer(_ dst: UnsafeMutablePointer<UInt8>, _ dstSize: Int,
+                                      _ src: UnsafePointer<UInt8>, _ srcSize: Int,
+                                      _ scratch: UnsafeMutableRawPointer?, _ algorithm: compression_algorithm) -> Int {
+    guard algorithm == COMPRESSION_LZ4 || algorithm == COMPRESSION_LZ4_RAW else { return 0 }
+    return LZ4.encode(UnsafeBufferPointer(start: src, count: srcSize), UnsafeMutableBufferPointer(start: dst, count: dstSize)) ?? 0
+}
 
 public func compression_decode_buffer(_ dst: UnsafeMutablePointer<UInt8>, _ dstSize: Int,
                                       _ src: UnsafePointer<UInt8>, _ srcSize: Int,
@@ -11,13 +21,61 @@ public func compression_decode_buffer(_ dst: UnsafeMutablePointer<UInt8>, _ dstS
     let output = UnsafeMutableBufferPointer(start: dst, count: dstSize)
     switch algorithm {
     case COMPRESSION_ZLIB: return Inflate.run(input, output) ?? 0
-    case COMPRESSION_LZ4_RAW: return LZ4.run(input, output) ?? 0
+    case COMPRESSION_LZ4_RAW, COMPRESSION_LZ4: return LZ4.run(input, output) ?? 0
     default: return 0
     }
 }
 
 /// LZ4 block format (no frame).
 enum LZ4 {
+    /// Greedy LZ4 block compression with a 64 k-entry hash table (fast, decent ratio).
+    static func encode(_ s: UnsafeBufferPointer<UInt8>, _ d: UnsafeMutableBufferPointer<UInt8>) -> Int? {
+        let n = s.count
+        var o = 0
+        func put(_ b: UInt8) -> Bool { guard o < d.count else { return false }; d[o] = b; o += 1; return true }
+        func putLength(_ v: Int) -> Bool {
+            var r = v
+            while r >= 255 { guard put(255) else { return false }; r -= 255 }
+            return put(UInt8(r))
+        }
+        func emit(literals from: Int, _ to: Int, match off: Int, length: Int) -> Bool {
+            let lit = to - from
+            let ml = length - 4
+            let token = UInt8(min(lit, 15) << 4 | (length > 0 ? min(ml, 15) : 0))
+            guard put(token) else { return false }
+            if lit >= 15 { guard putLength(lit - 15) else { return false } }
+            guard o + lit <= d.count else { return false }
+            for k in 0..<lit { d[o + k] = s[from + k] }
+            o += lit
+            guard length > 0 else { return true }
+            guard put(UInt8(off & 0xFF)), put(UInt8(off >> 8)) else { return false }
+            if ml >= 15 { guard putLength(ml - 15) else { return false } }
+            return true
+        }
+        if n < 13 { return emit(literals: 0, n, match: 0, length: 0) ? o : nil }
+        var table = [Int](repeating: -1, count: 1 << 16)
+        func read32(_ i: Int) -> UInt32 { UInt32(s[i]) | UInt32(s[i + 1]) << 8 | UInt32(s[i + 2]) << 16 | UInt32(s[i + 3]) << 24 }
+        func hash(_ v: UInt32) -> Int { Int((v &* 2654435761) >> 16) }
+        var anchor = 0, i = 0
+        let limit = n - 12          // the last bytes are always literals (LZ4 rule)
+        while i < limit {
+            let v = read32(i)
+            let h = hash(v)
+            let ref = table[h]
+            table[h] = i
+            if ref >= 0, i - ref <= 65535, read32(ref) == v {
+                var len = 4
+                while i + len < n - 5, s[ref + len] == s[i + len] { len += 1 }
+                guard emit(literals: anchor, i, match: i - ref, length: len) else { return nil }
+                i += len
+                anchor = i
+            } else {
+                i += 1
+            }
+        }
+        return emit(literals: anchor, n, match: 0, length: 0) ? o : nil
+    }
+
     static func run(_ s: UnsafeBufferPointer<UInt8>, _ d: UnsafeMutableBufferPointer<UInt8>) -> Int? {
         var i = 0, o = 0
         while i < s.count {

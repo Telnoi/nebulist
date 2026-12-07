@@ -21,7 +21,8 @@ let pan = { x: 0, y: 0 };
 let imgKey = "";
 let fullSize = null;        // [w, h] of the image at full size
 let lastLogCount = -1;
-const LAST = 9;             // steps available here: 1–10
+const LAST = 10;            // steps available here: 1–11 (11 = Processing)
+const LAST_RUN = 9;         // the default "Run through": LRGB combination (11. Processing applies the recipe)
 
 const ICONS = [
   '<path d="M4 14v4.5h16V14M8 9.5l4 4 4-4M12 4v9.5"/>',
@@ -178,6 +179,21 @@ function renderSteps() {
   const busy = S.running || !S.canRun;
   $("runSteps").disabled = busy; $("runFromSel").disabled = busy || sel > runThrough || !S.stages[sel].available;
   $("runAuto").disabled = busy;
+  renderSession();
+}
+
+// projects and recipes (the same files as the Mac app)
+function renderSession() {
+  const ss = (S && S.session) || {};
+  $("projectName").textContent = ss.project || "";
+  const rn = $("recipeName");
+  rn.textContent = ss.recipe || "No recipe";
+  rn.classList.toggle("set", !!ss.recipe);
+  $("recipeRow").title = ss.recipeSummary || "A recipe holds the Processing actions to apply (and the Star composer settings of the Mac app)";
+  $("miClearRecipe").classList.toggle("disabled", !ss.recipe);
+  $("miSaveRecipe").classList.toggle("disabled", !(typeof PS !== "undefined" && PS && PS.steps && PS.steps.length));
+  $("autoStatus").textContent = ss.busy || ss.status || "";
+  $("runAuto").innerHTML = ss.autoRunning ? `${I.play} Running…` : `${I.play} Run automatically`;
 }
 
 function renderRunThrough() {
@@ -216,7 +232,8 @@ function renderInspector() {
   $("stepTool").textContent = st.tool;
   const stat = $("stepStatus");
   stat.className = "status " + st.state;
-  stat.textContent = !st.available ? "This step is in the Mac app; on Windows it follows in a later version."
+  stat.textContent = sel === LAST ? "Apply tools one after another; Undo / Redo take back any step."
+    : !st.available ? "This step is in the Mac app; on Windows it follows in a later version."
     : st.state === "done" ? "Done." : st.state === "failed" ? "Failed: " + (st.message || "")
     : st.state === "running" ? `Running… ${Math.round((st.progress || 0) * 100)} %`
     : st.state === "skipped" ? "Skipped." : (st.notApplicable && S.inputsReady ? "Not needed for these stacks." : "");
@@ -414,19 +431,27 @@ function currentZoom() {
 // ---------- actions ----------
 function select(i) {
   sel = i; api("/api/select", { stage: i });
+  if (i === LAST && window.procEnter) procEnter();
   imgKey = "__"; render(); renderSettings(true);
 }
 function run(from, through) { api("/api/run", { from, through }).then(poll); }
 
 function nextApplicable(i) {
-  for (let k = i + 1; k <= LAST; k++) if (!S.stages[k].notApplicable) return k;
+  for (let k = i + 1; k <= LAST; k++) if (k === LAST || !S.stages[k].notApplicable) return k;
   return Math.min(LAST, i + 1);
 }
 
 function render() {
   if (!S) return;
-  renderRunThrough(); renderSteps(); renderStacks(); renderInspector(); renderImageBar(); renderLog(); renderRerun();
-  loadImage(); markStep(sel);
+  renderRunThrough(); renderSteps(); renderStacks(); renderInspector(); renderLog(); renderRerun();
+  const inProc = sel === LAST;
+  $("imageBar").classList.toggle("hidden", inProc); $("viewer").classList.toggle("hidden", inProc);
+  $("procView").classList.toggle("hidden", !inProc); $("procPanel").classList.toggle("hidden", !inProc);
+  $("settings").classList.toggle("hidden", inProc);
+  for (const id of ["runThis", "nextStep", "runFromHere"]) if (inProc) $(id).classList.add("hidden");
+  if (!inProc) { renderImageBar(); loadImage(); }
+  if (window.procRender) procRender(inProc);
+  markStep(sel);
 }
 
 async function poll() {
@@ -462,6 +487,15 @@ function wire() {
   $("chooseOutput").onclick = () => api("/api/output-folder", {}).then(poll);
   $("resetOutput").onclick = () => api("/api/output-folder", { reset: true }).then(poll);
   $("runAuto").onclick = () => run(0, runThrough);
+  const menus = [["projectBtn", "projectMenu"], ["recipeBtn", "recipeMenu"]];
+  for (const [b, m] of menus) $(b).onclick = (e) => { e.stopPropagation(); for (const [, o] of menus) if (o !== m) $(o).classList.add("hidden"); $(m).classList.toggle("hidden"); };
+  document.addEventListener("click", () => { for (const [, m] of menus) $(m).classList.add("hidden"); });
+  const act = (path) => () => api(path, {}).then(poll).then(() => window.procPoll && procPoll());
+  $("miOpenProject").onclick = act("/api/project/open");
+  $("miSaveProject").onclick = act("/api/project/save");
+  $("miLoadRecipe").onclick = act("/api/recipe/load");
+  $("miSaveRecipe").onclick = act("/api/recipe/save");
+  $("miClearRecipe").onclick = act("/api/recipe/clear");
   $("runSteps").onclick = () => run(0, runThrough);
   $("runFromSel").onclick = () => run(sel, runThrough);
   $("runThis").onclick = () => run(sel, sel);
@@ -500,8 +534,11 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
+    if (window.procKey && procKey(e)) return;
     if (e.key === "Escape") { if (!$("modal").classList.contains("hidden")) $("dlgCancel").click(); else if (S && S.running) api("/api/stop", {}); }
     else if (ctrl && e.key.toLowerCase() === "o" && !e.shiftKey) { e.preventDefault(); $("openStacks").click(); }
+    else if (ctrl && e.key.toLowerCase() === "o" && e.shiftKey) { e.preventDefault(); $("miOpenProject").click(); }
+    else if (ctrl && e.key.toLowerCase() === "s" && !e.altKey) { e.preventDefault(); $("miSaveProject").click(); }
     else if (ctrl && e.key.toLowerCase() === "r") { e.preventDefault(); if (S && S.canRun) run(0, runThrough); }
     else if (ctrl && e.key.toLowerCase() === "n") { e.preventDefault(); api("/api/new", {}).then(poll); }
     else if (ctrl && (e.key === "+" || e.key === "=")) { e.preventDefault(); setZoom(currentZoom() * 1.5); }
@@ -514,7 +551,7 @@ function wire() {
   });
   document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input")) e.preventDefault(); });
 
-  const keys = [["Ctrl+N", "New"], ["Ctrl+O", "Open stacks"], ["Ctrl+R", "Run steps"], ["↑ / ↓", "Previous / next step"],
+  const keys = [["Ctrl+N", "New"], ["Ctrl+O", "Open stacks"], ["Ctrl+S", "Save project"], ["Ctrl+R", "Run steps"], ["↑ / ↓", "Previous / next step"],
     ["Ctrl + scroll", "Zoom"], ["Ctrl 0", "Fit"], ["Drag", "Move around (zoomed)"], ["Double-click", "Fit / 1:1"], ["Esc", "Stop a running step"]];
   $("footer").innerHTML = keys.map(([k, t]) => `<span><span class="k">${k}</span>${t}</span>`).join("");
 }
@@ -569,7 +606,7 @@ function drawMark() {
 }
 
 // ---------- start ----------
-runThrough = Math.min(LAST, +(localStorage.getItem("runThrough") ?? LAST));
+runThrough = Math.min(LAST, +(localStorage.getItem("runThrough") ?? LAST_RUN));
 { const m = location.hash.match(/step=(\d+)/); if (m) sel = Math.min(LAST, +m[1]); }
 wire();
 poll();

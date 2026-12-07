@@ -23,17 +23,23 @@ func onMainAsync<T>(_ work: @escaping @MainActor () async -> T) -> T {
 
 final class AppServer {
     let pipe: Pipeline
+    let processor: Processor
+    let previews = ToolPreviews()
+    let session = ProjectSession()
     let version: String
     private(set) var lastContact = Date()
     private(set) var everConnected = false
 
-    init(pipe: Pipeline, version: String) {
+    init(pipe: Pipeline, processor: Processor, version: String) {
         self.pipe = pipe
+        self.processor = processor
         self.version = version
     }
 
     func handle(_ r: HTTPRequest) -> HTTPResponse {
         if r.path.hasPrefix("/api/") { lastContact = Date(); everConnected = true }
+        if r.path.hasPrefix("/api/proc/") || r.path.hasPrefix("/api/tool/"), let res = handleProcessing(r) { return res }
+        if r.path.hasPrefix("/api/project/") || r.path.hasPrefix("/api/recipe/"), let res = handleProject(r) { return res }
         switch (r.method, r.path) {
         case ("GET", "/"), ("GET", "/index.html"): return asset("index.html")
         case ("GET", let p) where !p.hasPrefix("/api/"): return asset(String(p.dropFirst()))
@@ -76,6 +82,14 @@ final class AppServer {
         case ("POST", "/api/run"):
             let body = r.json()
             guard let from = stage(body["from"]), let through = stage(body["through"]) else { return .error("bad steps") }
+            if through >= .processing {
+                // through Processing: the automatic run with the recipe, as on the Mac
+                onMain {
+                    if from > .combine { Task { @MainActor in await self.autoRun(from: from) } }
+                    else { self.pipe.confirmRerun(from: from, through: .combine) { Task { @MainActor in await self.autoRun(from: from) } } }
+                }
+                return .ok
+            }
             onMain {
                 self.pipe.confirmRerun(from: from, through: through) { self.pipe.runAll(from: from, through: through) }
             }
@@ -88,7 +102,7 @@ final class AppServer {
             }
             return .ok
         case ("POST", "/api/stop"):
-            onMain { self.pipe.cancel() }
+            onMain { Jobs.shared.cancelAll(); self.pipe.cancel() }
             return .ok
         case ("POST", "/api/new"):
             onMain { self.pipe.newSession() }
@@ -119,7 +133,7 @@ final class AppServer {
             var stages: [[String: Any]] = []
             for s in Stage.allCases {
                 var e: [String: Any] = ["id": s.rawValue, "title": s.title, "tool": p.stageTool(s),
-                                        "available": s <= .combine, "notApplicable": p.notApplicable(s)]
+                                        "available": s <= .processing, "notApplicable": p.notApplicable(s)]
                 switch p.states[s] ?? .pending {
                 case .pending: e["state"] = "pending"
                 case .running(let f): e["state"] = "running"; e["progress"] = f
@@ -157,6 +171,8 @@ final class AppServer {
             out["outputFolder"] = p.outputFolder?.path ?? ""
             out["inputFolder"] = p.inputFolder?.path ?? ""
             if let r = p.rerunRequest { out["rerun"] = ["steps": r.steps, "later": r.later] }
+            out["session"] = self.projectInfo()
+            if self.session.autoRunning { out["running"] = true }
             if full {
                 if let d = try? JSONEncoder().encode(p.settings),
                    let o = try? JSONSerialization.jsonObject(with: d) { out["settings"] = o }
