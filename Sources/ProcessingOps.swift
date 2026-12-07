@@ -1999,6 +1999,71 @@ struct LCTParams: Equatable, Codable {
 enum LocalContrastOp {
     static let b3: [Float] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
 
+    // MARK: Prepared image (cached)
+
+    /// The expensive parts that depend only on the image: lightness and colour, the wavelet planes, and the
+    /// protection masks per Shadow Authority / Isolate Stars setting. Kept for the last image, so moving a
+    /// slider that only changes the mix (texture, structure, range, selection) does not decompose it again.
+    final class Prepared {
+        let key: Int
+        let L: [Float], A: [Float], B: [Float]
+        let planes: [[Float]], residual: [Float]
+        private var maskCache: [String: ([Float], [Float])] = [:]
+        private let lock = NSLock()
+        init(key: Int, L: [Float], A: [Float], B: [Float], planes: [[Float]], residual: [Float]) {
+            self.key = key; self.L = L; self.A = A; self.B = B; self.planes = planes; self.residual = residual
+        }
+        func masks(_ w: Int, _ h: Int, _ p: LCTParams) -> ([Float], [Float]) {
+            let k = "\(p.shadowAuthority)|\(p.isolateStars)"
+            lock.lock(); let hit = maskCache[k]; lock.unlock()
+            if let hit { return hit }
+            let m = LocalContrastOp.masks(L, planes: planes, w, h, p)
+            lock.lock(); if maskCache.count > 8 { maskCache.removeAll() }; maskCache[k] = m; lock.unlock()
+            return m
+        }
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cached: Prepared?
+    /// Only images up to this size are kept (the tool's preview; the full image is applied once).
+    private static let cacheLimit = 8_000_000
+
+    /// A checksum of every pixel and the size, so any change to the image is noticed.
+    static func fingerprint(_ img: AstroImage) -> Int {
+        let parts = img.pixels.withUnsafeBufferPointer { buf -> [UInt64] in
+            let n = buf.count, chunks = 64
+            var out = [UInt64](repeating: 0, count: chunks)
+            out.withUnsafeMutableBufferPointer { o in
+                DispatchQueue.concurrentPerform(iterations: chunks) { c in
+                    var hsh: UInt64 = 0xcbf29ce484222325 &+ UInt64(c)
+                    let a = c * n / chunks, b = (c + 1) * n / chunks
+                    var i = a
+                    while i < b { hsh = (hsh ^ UInt64(buf[i].bitPattern)) &* 0x100000001b3; i += 1 }
+                    o[c] = hsh
+                }
+            }
+            return out
+        }
+        var hasher = Hasher()
+        hasher.combine(img.width); hasher.combine(img.height); hasher.combine(img.channels)
+        for p in parts { hasher.combine(p) }
+        return hasher.finalize()
+    }
+
+    static func prepared(_ img: AstroImage) -> Prepared {
+        let small = img.pixels.count <= cacheLimit
+        let key = small ? fingerprint(img) : 0
+        if small {
+            cacheLock.lock(); let c = cached; cacheLock.unlock()
+            if let c, c.key == key { return c }
+        }
+        let (L, A, B) = luminance(img)
+        let (planes, residual) = decompose(L, width: img.width, height: img.height)
+        let p = Prepared(key: key, L: L, A: A, B: B, planes: planes, residual: residual)
+        if small { cacheLock.lock(); cached = p; cacheLock.unlock() }
+        return p
+    }
+
     /// À trous (undecimated) B3-spline wavelet planes and residual.
     static func decompose(_ L: [Float], width w: Int, height h: Int, scales: Int = 6) -> (planes: [[Float]], residual: [Float]) {
         var current = L
@@ -2099,9 +2164,10 @@ enum LocalContrastOp {
     static func apply(_ img: AstroImage, _ p: LCTParams) -> AstroImage {
         guard !p.isIdentity else { return img }
         let w = img.width, h = img.height, n = img.planeSize
-        let (L, A, B) = luminance(img)
-        var (planes, residual) = decompose(L, width: w, height: h)
-        var (mTex, mStr) = masks(L, planes: planes, w, h, p)
+        let prep = prepared(img)
+        let L = prep.L, A = prep.A, B = prep.B
+        var planes = prep.planes, residual = prep.residual
+        var (mTex, mStr) = prep.masks(w, h, p)
         let lim = limits(img, L, p)
         if let lim {
             Par.update(&mTex) { i, v in v * lim[i] }
@@ -2161,9 +2227,9 @@ enum LocalContrastOp {
     /// The active protection mask (white = enhanced), as Revela's "Render Protection Mask".
     static func mask(_ img: AstroImage, _ p: LCTParams) -> AstroImage {
         let w = img.width, h = img.height
-        let (L, _, _) = luminance(img)
-        let (planes, _) = decompose(L, width: w, height: h, scales: 4)
-        let (tex, str) = masks(L, planes: planes, w, h, p)
+        let prep = prepared(img)
+        let L = prep.L
+        let (tex, str) = prep.masks(w, h, p)
         // Show the mask of the stronger enhancement.
         var m = p.texture * 1.5 >= p.structure ? tex : str
         if let lim = limits(img, L, p) { Par.update(&m) { i, v in v * lim[i] } }

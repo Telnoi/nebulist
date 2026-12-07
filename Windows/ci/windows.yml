@@ -16,6 +16,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare the log
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          "windows: swift setup failed" | Out-File -Encoding utf8 logs\windows.status
+          "Swift setup did not finish; see the run page." | Out-File -Encoding utf8 logs\windows.txt
       - uses: compnerd/gha-setup-swift@main
         with:
           branch: swift-6.0.3-release
@@ -23,8 +29,8 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force logs | Out-Null
-          & Windows\sync.ps1 *>&1 | Tee-Object -FilePath logs\windows.txt
+          swift --version *>&1 | Tee-Object -FilePath logs\windows.txt
+          & Windows\sync.ps1 *>&1 | Tee-Object -FilePath logs\windows.txt -Append
           Set-Location Windows
           swift build -c release *>&1 | Tee-Object -FilePath ..\logs\windows.txt -Append
           $code = $LASTEXITCODE
@@ -44,6 +50,7 @@ jobs:
           "windows: $code" | Out-File -Encoding utf8 ..\logs\windows.status
           exit 0
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: logs-windows, path: logs }
       - uses: actions/upload-artifact@v4
         if: hashFiles('dist/Nebulist-Windows/nebulist.exe') != ''
@@ -70,6 +77,7 @@ jobs:
           echo "linux: $code" > ../logs/linux.status
         shell: bash
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: logs-linux, path: logs }
 
   macos:
@@ -84,6 +92,7 @@ jobs:
           echo "macos: ${PIPESTATUS[0]}" > logs/macos.status
         shell: bash
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: logs-macos, path: logs }
 
   logs:

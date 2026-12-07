@@ -6,7 +6,7 @@
 // This package is not used by the Mac build (build.sh compiles Sources/ directly).
 import PackageDescription
 
-let shims = ["SwiftUI", "AppKit", "Accelerate", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Compression"]
+let shims = ["NebulistPortable", "SwiftUI", "AppKit", "Accelerate", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Compression"]
 
 let package = Package(
     name: "NebulistWindows",
