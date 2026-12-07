@@ -224,9 +224,26 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: in, pattern: logs-*, merge-multiple: true }
+      - uses: actions/checkout@v4
+        with: { path: src, sparse-checkout: Info.plist, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: Nebulist-Windows, path: win/Nebulist }
       - name: Publish the logs to the ci-logs branch
         run: |
           mkdir out && cp in/* out/ 2>/dev/null || true
+          # the Windows app as one zip (a preview build), next to the logs
+          if [ -f win/Nebulist/nebulist.exe ]; then
+            ver=$(grep -A1 CFBundleShortVersionString src/Info.plist | tail -1 | sed -E 's/.*<string>(.*)<\/string>.*/\1/')
+            printf '%s\r\n' "Nebulist ${ver} for Windows - preview" "" \
+              "Unzip this folder anywhere and double-click nebulist.exe: Nebulist opens in its own window." \
+              "Needs Windows 10 or 11 (64-bit) with the Microsoft Edge WebView2 Runtime (built into Windows 11 and current Windows 10)." \
+              "Windows may warn that the app is from an unknown publisher: More info > Run anyway." \
+              "" "Preview: the workflow, Processing with Undo, Redo and history, the tool windows, and projects and recipes" \
+              "shared with the Mac app. The Star composer and other later steps are in the Mac app only for now." \
+              "" "Licence: GNU GPL v3.0 or later. Source: https://github.com/${GITHUB_REPOSITORY}" > win/Nebulist/README.txt
+            (cd win && zip -qr "../out/Nebulist-${ver}-Windows-preview.zip" Nebulist)
+          fi
           cd out
           {
             echo "commit: ${GITHUB_SHA}"
