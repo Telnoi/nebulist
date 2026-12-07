@@ -95,7 +95,8 @@ enum FileDialog {
         var info = BROWSEINFOW()
         info.hwndOwner = GetForegroundWindow()
         info.ulFlags = UINT(BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE)
-        let pidl = title.withUnsafeBufferPointer { t -> PIDLIST_ABSOLUTE? in
+        // the item list's type is a C macro (PIDLIST_ABSOLUTE) that Swift does not see: let it be inferred
+        let pidl = title.withUnsafeBufferPointer { t in
             info.lpszTitle = t.baseAddress
             return SHBrowseForFolderW(&info)
         }
