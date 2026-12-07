@@ -2815,6 +2815,9 @@ struct VectraDialog: View {
     @AppStorage("vectraAutoMask") private var autoMask = false
     /// With the eyedropper: link the vectors that carry the colours around the spot, and limit to its colour family.
     @AppStorage("vectraAutoLink") private var autoLink = true
+    /// The last links (with the hue limit they came with), kept while "Link neighbouring colours" is off so
+    /// switching it on again restores them; forgotten by Reset and Apply.
+    @State private var keptLinks: (linked: [Bool], limitEnabled: Bool, limitStart: Double, limitLength: Double)?
     @State private var base: AstroImage?
     @State private var before: CGImage?
     @State private var after: CGImage?
@@ -2854,7 +2857,7 @@ struct VectraDialog: View {
                         tool: .vectra, applying: applying,
                         onUndo: { history { await proc.undo(.vectra); return true } },
                         onRedo: { history { await proc.redo(.vectra); return true } },
-                        onReset: { clearVectors() },
+                        onReset: { resetAll() },
                         onApply: { apply() }) {
             if scopeShown {
                 FloatingScope(image: scopeAfter, params: p, focus: picked?.vector, onClose: { scopeShown = false })
@@ -2970,6 +2973,29 @@ struct VectraDialog: View {
                 if !hasOtherMask { showMask = false }
                 if pickedPoint != nil { pickNote = LS("Automatic masking off: Range Limiting switched off.") }
             }
+        }
+        // Link neighbouring colours off: unlink (the links are kept); on again: the kept links come back,
+        // or the vectors around the picked spot are linked
+        .onChange(of: autoLink) { on in
+            if on {
+                if !p.hasGroup, let k = keptLinks, k.linked.contains(true) {
+                    p.linked = k.linked
+                    p.limitEnabled = k.limitEnabled; p.limitStart = k.limitStart; p.limitLength = k.limitLength
+                    if let lead = p.groupLead { for j in 0..<6 where p.linked[j] { copyValues(from: lead, to: j) } }
+                    pickNote = LS("Linked {0} again.", p.linkedVectors.map { VectraParams.shown[$0] }.joined(separator: " + "))
+                } else if !p.hasGroup, let pt = pickedPoint, let k = picked?.vector {
+                    autoLinkVectors(at: pt, picked: k)
+                }
+            } else if p.hasGroup {
+                keptLinks = (p.linked, p.limitEnabled, p.limitStart, p.limitLength)
+                p.linked = [Bool](repeating: false, count: 6)
+                p.limitEnabled = false
+                pickNote = LS("Vectors unlinked; switch Link neighbouring colours on to link them again.")
+            }
+        }
+        // remember every link set made while linking is on
+        .onChange(of: p.linked) { l in
+            if autoLink && l.contains(true) { keptLinks = (l, p.limitEnabled, p.limitStart, p.limitLength) }
         }
         .onChange(of: p.colourRange.enabled) { on in
             if !on && !p.rangeEnabled && !hasOtherMask { showMask = false }
@@ -3279,6 +3305,25 @@ struct VectraDialog: View {
         pickNote = (pickNote ?? "") + String(format: " Range Limiting set to %.3f–%.3f, feather %.3f (brightness of the area around the spot).", p.rangeMin, p.rangeMax, p.feather)
     }
 
+    /// Reset: every setting of the tool back to its start — the vectors and their links, the limits, Range
+    /// Limiting, Colour Range, the protections, the switches and the mask views. Only the selection stays
+    /// (Esc removes it).
+    private func resetAll() {
+        let selection = p.selection
+        keptLinks = nil
+        autoLink = false
+        autoMask = false
+        p = VectraParams()
+        p.selection = selection
+        picked = nil
+        pickedPoint = nil
+        pickNote = nil
+        pickedRangeHue = nil
+        picking = false
+        showMask = false
+        showClipping = false
+    }
+
     private func clearVectors() {
         let zero = [Double](repeating: 0, count: 6)
         p.hue = zero
@@ -3322,6 +3367,7 @@ struct VectraDialog: View {
             if await action() {
                 if fullReset {
                     p = VectraParams()
+                    keptLinks = nil
                     picked = nil
                     pickedPoint = nil
                     pickNote = nil

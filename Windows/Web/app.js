@@ -67,7 +67,7 @@ const SETTINGS = {
         P("Detect from", "cropSource", { when: () => get("cropEnabled") }),
         R("Min. frame coverage (%)", "cropMinCoverage", 30, 95, 0, { when: () => get("cropEnabled") }),
         T("Find low-overlap band by noise", "cropNoiseProfile", { when: () => get("cropEnabled") }),
-        T("Also check each colour channel", "cropCheckChannels", { when: () => get("cropEnabled") }),
+        T("Also check each color channel", "cropCheckChannels", { when: () => get("cropEnabled") }),
         N("Search depth", "cropSearchDepth", 100, 1000, 50, "px", { when: () => get("cropEnabled") }) ] }],
   2: [{ title: "Line weights", items: [
         T("Weight green and blue by noise", "autoGreenBlue"),
@@ -93,8 +93,8 @@ const SETTINGS = {
         R("Smoothing", "graxpertSmoothing", 0, 1, 2),
         P("Correction", "graxpertCorrection", { choices: ["Subtraction", "Division"] }),
         T("Use the graphics chip (GPU)", "graxpertGPU") ] }],
-  4: [{ title: "Colour", items: [
-        T("Colour calibration", "colourCalibration"),
+  4: [{ title: "Color", items: [
+        T("Color calibration", "colourCalibration"),
         P("White reference", "colourWhite", { when: () => get("colourCalibration") }),
         T("Add Hα to the RGB image (HaRGB)", "haIntoRGB"),
         R("Hα strength", "haStrength", 0, 6, 1, { when: () => get("haIntoRGB") }) ] }],
@@ -112,7 +112,7 @@ const SETTINGS = {
         R("Log D", "stretch.logD", 0, 7, 2),
         R("Target background", "stretch.targetBackground", 0.02, 0.5, 3),
         R("Protect b", "stretch.protectB", 0.5, 15, 1),
-        R("Colour grip", "stretch.colorGrip", 0, 1, 2),
+        R("Color grip", "stretch.colorGrip", 0, 1, 2),
         R("Linear expansion", "stretch.linearExpansion", 1, 3, 2),
         T("Neutral background", "stretch.neutralBackground"),
         P("Green cast removal", "greenRemoval") ] },
@@ -133,7 +133,7 @@ const SETTINGS = {
         T("Use H as luminance (L = H)", "lrgb.useLuminance"),
         T("Chrominance noise reduction", "lrgb.chrominanceNoiseReduction"),
         R("Strength (blur σ)", "lrgb.chromaSigma", 0.5, 5, 1, { when: () => get("lrgb.chrominanceNoiseReduction") }),
-        P("Bright colours", "lrgb.protection"),
+        P("Bright colors", "lrgb.protection"),
         R("Shoulder knee", "lrgb.knee", 0.5, 0.98, 2),
         X("File name", "outputName") ] }],
 };
@@ -205,7 +205,7 @@ function renderStacks() {
     d.querySelector(".x").onclick = () => api("/api/remove-source", { id: src.id }).then(poll);
     list.appendChild(d);
   }
-  $("sourceMessage").textContent = S.analysing ? "Recognising the stacks…" : (S.sourceMessage || (S.sources.length ? `Palette: ${S.palette}` : ""));
+  $("sourceMessage").textContent = S.analysing ? "Recognizing the stacks…" : (S.sourceMessage || (S.sources.length ? `Palette: ${S.palette}` : ""));
   $("outputFolder").textContent = S.outputFolder || "The folder of your stacks";
   $("resetOutput").classList.toggle("hidden", !S.outputFolder);
 }

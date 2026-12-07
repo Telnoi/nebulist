@@ -12,3 +12,4 @@ Selection.swift
 StarAlign.swift
 Pipeline.swift
 Tools.swift
+Spelling.swift

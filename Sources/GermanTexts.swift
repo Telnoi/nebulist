@@ -9,7 +9,7 @@ import Foundation
 enum GermanTexts {
     /// English text → German text.
     static let table: [String: String] = {
-        var d = [String: String](minimumCapacity: 1915)
+        var d = [String: String](minimumCapacity: 1917)
         part0(&d)
         part1(&d)
         part2(&d)
@@ -837,6 +837,7 @@ enum GermanTexts {
         d["Link this vector to the others, so they act as one colour band"] = "Diesen Vektor mit den anderen verknüpfen, damit sie als ein Farbband wirken"
         d["Link views"] = "Ansichten verknüpfen"
         d["Linked"] = "Verknüpft"
+        d["Linked {0} again."] = "{0} wieder verknüpft."
         d["Linked: moves together with the other linked vectors. Click to unlink."] = "Verknüpft: bewegt sich mit den anderen verknüpften Vektoren. Klicken zum Lösen."
         d["Linked: {0}"] = "Verknüpft: {0}"
         d["Live combination"] = "Live-Kombination"
@@ -951,10 +952,10 @@ enum GermanTexts {
         d["Next step: Star composer"] = "Nächster Schritt: Sternkomposition"
         d["Next to the output (a “DracoSHO work” folder)"] = "Neben der Ausgabe (ein Ordner „DracoSHO work“)"
         d["No Gaia service answered. "] = "Kein Gaia-Dienst hat geantwortet. "
-        d["No address on the clipboard: copy the address from your browser's address bar first."] = "Keine Adresse in der Zwischenablage: Kopiere zuerst die Adresse aus der Adressleiste deines Browsers."
     }
 
     private static func part6(_ d: inout [String: String]) {
+        d["No address on the clipboard: copy the address from your browser's address bar first."] = "Keine Adresse in der Zwischenablage: Kopiere zuerst die Adresse aus der Adressleiste deines Browsers."
         d["No changes needed."] = "Keine Änderungen nötig."
         d["No channels chosen yet."] = "Noch keine Kanäle gewählt."
         d["No closed issues."] = "Keine geschlossenen Issues."
@@ -1104,10 +1105,10 @@ enum GermanTexts {
         d["PSCM star colors · StarComposer"] = "PSCM-Sternfarben · StarComposer"
         d["Pacman Nebula"] = "Pacman-Nebel"
         d["Paid tools from rc-astro.com with their own licence. Install RC-Astro's command-line tools and activate your licence; Nebulist then reads each tool's settings from rc-astro and shows them in its step."] = "Kostenpflichtige Werkzeuge von rc-astro.com mit eigener Lizenz. Installiere die Kommandozeilen-Werkzeuge von RC-Astro und aktiviere deine Lizenz; Nebulist liest dann die Einstellungen jedes Werkzeugs aus rc-astro und zeigt sie in seinem Schritt."
-        d["Paints the signature in one colour (usually white, silver or gold so it reads on the dark sky). Off keeps the colours of the file; dark ink from paper is then lifted so it stays visible."] = "Malt die Signatur in einer Farbe (meist Weiß, Silber oder Gold, damit sie auf dem dunklen Himmel lesbar ist). Aus behält die Farben der Datei; dunkle Tinte auf Papier wird dann aufgehellt, damit sie sichtbar bleibt."
     }
 
     private static func part7(_ d: inout [String: String]) {
+        d["Paints the signature in one colour (usually white, silver or gold so it reads on the dark sky). Off keeps the colours of the file; dark ink from paper is then lifted so it stays visible."] = "Malt die Signatur in einer Farbe (meist Weiß, Silber oder Gold, damit sie auf dem dunklen Himmel lesbar ist). Aus behält die Farben der Datei; dunkle Tinte auf Papier wird dann aufgehellt, damit sie sichtbar bleibt."
         d["Palette {0} of {1}: "] = "Palette {0} von {1}: "
         d["Palette, channel balance and adjustments"] = "Palette, Kanalbalance und Anpassungen"
         d["Paper removal"] = "Papier entfernen"
@@ -1257,10 +1258,10 @@ enum GermanTexts {
         d["Rendering the signed image"] = "Das signierte Bild wird gerendert"
         d["Rendering…"] = "Wird gerendert…"
         d["Reopen"] = "Wieder öffnen"
-        d["Repairs star shapes: egg-shaped or slightly doubled stars become round."] = "Repariert Sternformen: Eiförmige oder leicht doppelte Sterne werden rund."
     }
 
     private static func part8(_ d: inout [String: String]) {
+        d["Repairs star shapes: egg-shaped or slightly doubled stars become round."] = "Repariert Sternformen: Eiförmige oder leicht doppelte Sterne werden rund."
         d["Replace"] = "Ersetzen"
         d["Replace the current processing?"] = "Die aktuelle Bearbeitung ersetzen?"
         d["Replace the lightness with that of the original image, of one line, or of a mix of the lines"] = "Die Helligkeit durch die des Originalbildes, einer Linie oder einer Mischung der Linien ersetzen"
@@ -1410,10 +1411,10 @@ enum GermanTexts {
         d["Shadow point:"] = "Schattenpunkt:"
         d["Shadow size"] = "Schattengröße"
         d["Shadows"] = "Schatten"
-        d["Shadows clipping (σ)"] = "Schatten-Clipping (σ)"
     }
 
     private static func part9(_ d: inout [String: String]) {
+        d["Shadows clipping (σ)"] = "Schatten-Clipping (σ)"
         d["Shadows, midtones, highlights"] = "Schatten, Mitteltöne, Lichter"
         d["Shape of the simplified model: 1 = a tilted plane (a one-sided gradient), 2 = one bend (e.g. vignetting), higher = more complex gradients but more risk of removing nebula. Default 1."] = "Form des vereinfachten Modells: 1 = eine geneigte Ebene (ein einseitiger Gradient), 2 = eine Krümmung (z. B. Vignettierung), höher = komplexere Gradienten, aber mehr Risiko, Nebel zu entfernen. Standard 1."
         d["Share…"] = "Teilen…"
@@ -1563,10 +1564,10 @@ enum GermanTexts {
         d["Steps 1 up to this one run one after another; each starts when the previous one has finished"] = "Die Schritte 1 bis zu diesem laufen nacheinander; jeder beginnt, wenn der vorherige fertig ist"
         d["Steps that do not apply to the loaded stacks are greyed out, with a note why, and are skipped by Next step and by Run (for example Generate S, H, O for separate mono lines, or Colour calibration for narrowband)."] = "Schritte, die für die geladenen Stacks nicht gelten, sind ausgegraut, mit einem Hinweis warum, und werden von „Nächster Schritt“ und „Ausführen“ übersprungen (zum Beispiel „S, H, O erzeugen“ bei getrennten Mono-Linien oder die Farbkalibrierung bei Schmalband)."
         d["Stop"] = "Stopp"
-        d["Stop a running step"] = "Einen laufenden Schritt stoppen"
     }
 
     private static func part10(_ d: inout [String: String]) {
+        d["Stop a running step"] = "Einen laufenden Schritt stoppen"
         d["Stop the analysis"] = "Die Analyse stoppen"
         d["Stop the running steps first."] = "Stoppe zuerst die laufenden Schritte."
         d["Stopped in Processing: {0}."] = "In der Bearbeitung gestoppt: {0}."
@@ -1716,10 +1717,10 @@ enum GermanTexts {
         d["The way two layers are combined, for example stars on top of the nebula."] = "Die Art, wie zwei Ebenen kombiniert werden, zum Beispiel Sterne über dem Nebel."
         d["The {0} reference image(s) kept{1} are moved to the Trash (you can restore them from there). The reference shown now and its analysis are closed too; a match you already applied stays (Undo match still works). References of other objects are not touched."] = "Die {0} gespeicherten Referenzbilder{1} werden in den Papierkorb gelegt (du kannst sie dort wiederherstellen). Die jetzt gezeigte Referenz und ihre Analyse werden ebenfalls geschlossen; ein bereits angewendeter Abgleich bleibt (Abgleich rückgängig machen funktioniert weiterhin). Referenzen anderer Objekte bleiben unberührt."
         d["The ‘Hubble palette’: SII shown as red, Hα as green, OIII as blue."] = "Die „Hubble-Palette“: SII als Rot, Hα als Grün, OIII als Blau."
-        d["The ‘empty’ dark sky between nebula and stars."] = "Der „leere“ dunkle Himmel zwischen Nebel und Sternen."
     }
 
     private static func part11(_ d: inout [String: String]) {
+        d["The ‘empty’ dark sky between nebula and stars."] = "Der „leere“ dunkle Himmel zwischen Nebel und Sternen."
         d["There are no work files to remove."] = "Es gibt keine Arbeitsdateien zu entfernen."
         d["These sliders are the same as on each linked vector below (Primary and Secondary tabs)."] = "Diese Regler sind dieselben wie bei jedem verknüpften Vektor unten (Reiter Primär und Sekundär)."
         d["Thin-plate spline"] = "Thin-Plate-Spline"
@@ -1805,6 +1806,7 @@ enum GermanTexts {
         d["Vector Scope"] = "Vektorskop"
         d["Vector color grading & chromatic surgery in LCH space"] = "Vektor-Farbkorrektur & chromatische Chirurgie im LCH-Raum"
         d["Vector scope"] = "Vektorskop"
+        d["Vectors unlinked; switch Link neighbouring colours on to link them again."] = "Vektoren getrennt; schalte „Benachbarte Farben verknüpfen“ ein, um sie wieder zu verknüpfen."
         d["Version changelist"] = "Versionsverlauf"
         d["Version, licence, and the people and projects Nebulist is based on, with links to their original sources."] = "Version, Lizenz sowie die Menschen und Projekte, auf denen Nebulist aufbaut, mit Links zu ihren Originalquellen."
         d["View only: turn and scale your image to the reference's framing. Apply is not affected."] = "Nur Ansicht: dein Bild auf den Ausschnitt der Referenz drehen und skalieren. „Anwenden“ ist davon nicht betroffen."
@@ -1868,11 +1870,11 @@ enum GermanTexts {
         d["Working out exactly which part of the sky the image shows by matching its star pattern with a catalogue."] = "Genau ermitteln, welchen Himmelsausschnitt das Bild zeigt, indem sein Sternmuster mit einem Katalog abgeglichen wird."
         d["Works with broadband colour images too (no NarrowbandNormalization there)."] = "Funktioniert auch mit Breitband-Farbbildern (dort ohne Schmalband-Normalisierung)."
         d["Writes the caption again from the stack's header: object and common name, integration time, number of subs per filter, date and time, and (as set in Settings) equipment and coordinates."] = "Schreibt den Bildtext neu aus dem Header des Stacks: Objekt und gebräuchlicher Name, Integrationszeit, Anzahl der Subs pro Filter, Datum und Uhrzeit sowie (je nach Einstellung) Ausrüstung und Koordinaten."
-        d["Writes the text in capital letters."] = "Schreibt den Text in Großbuchstaben."
-        d["Yellow"] = "Gelb"
     }
 
     private static func part12(_ d: inout [String: String]) {
+        d["Writes the text in capital letters."] = "Schreibt den Text in Großbuchstaben."
+        d["Yellow"] = "Gelb"
         d["Your data has little {0} where the reference shows it, so those colours cannot be matched fully."] = "Deine Daten haben wenig {0}, wo die Referenz es zeigt, daher lassen sich diese Farben nicht vollständig angleichen."
         d["Your groups on Facebook: open one, then “Add this group”"] = "Deine Gruppen auf Facebook: Öffne eine, dann „Diese Gruppe hinzufügen“"
         d["Your groups on Facebook…"] = "Deine Gruppen auf Facebook…"

@@ -8,8 +8,9 @@
 #ifdef _WIN32
 
 #define COBJMACROS
-#define WIN32_LEAN_AND_MEAN
+// the full Windows headers: WebView2.h needs the COM definitions (objbase.h: `interface`, …)
 #include <windows.h>
+#include <objbase.h>
 #include <dwmapi.h>
 #include <stdio.h>
 #include <stdlib.h>

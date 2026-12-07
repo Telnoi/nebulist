@@ -4,9 +4,9 @@
 
 import Foundation
 
-/// The text to show (English in the command-line tool), with {0}, {1} … filled in.
+/// The text to show (English, in American spelling), with {0}, {1} … filled in.
 func LS(_ s: String, _ args: Any...) -> String {
-    var t = s
+    var t = American.spelling(s)
     for (i, a) in args.enumerated() { t = t.replacingOccurrences(of: "{\(i)}", with: "\(a)") }
     return t
 }

@@ -76,8 +76,9 @@ final class Lang: ObservableObject {
 func LS(_ s: String, _ args: Any...) -> String { localized(s, args) }
 
 private func localized(_ s: String, _ args: [Any]) -> String {
-    var t = s
+    var t: String
     if Lang.isGerman, let g = GermanTexts.table[s] { t = g }
+    else { t = American.spelling(s) }        // English in American spelling (the texts are written British)
     for (i, a) in args.enumerated() { t = t.replacingOccurrences(of: "{\(i)}", with: "\(a)") }
     return t
 }
