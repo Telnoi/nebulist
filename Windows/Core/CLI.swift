@@ -92,17 +92,8 @@ struct NebulistCLI {
             print(pipe.sourceMessage ?? "These stacks cannot be processed.")
             return false
         }
-        // print the log as it grows
-        var printed = 0
-        let printer = Task { @MainActor in
-            while !Task.isCancelled {
-                while printed < pipe.log.count { print(pipe.log[printed]); printed += 1 }
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-        }
+        // the workflow prints its log as it goes
         let ok = await pipe.runAllAndWait(through: through)
-        printer.cancel()
-        while printed < pipe.log.count { print(pipe.log[printed]); printed += 1 }
         if let f = pipe.finalFile { print("Result: \(f.path)") }
         else if let w = pipe.workDir { print("Results in: \(w.path)") }
         print(ok ? "Done." : "Stopped: a step did not finish (see above).")

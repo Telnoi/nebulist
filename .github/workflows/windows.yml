@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - name: Prepare the log
@@ -22,14 +22,31 @@ jobs:
           New-Item -ItemType Directory -Force logs | Out-Null
           "windows: swift setup failed" | Out-File -Encoding utf8 logs\windows.status
           "Swift setup did not finish; see the run page." | Out-File -Encoding utf8 logs\windows.txt
-      - uses: compnerd/gha-setup-swift@main
-        with:
-          branch: swift-6.0.3-release
-          tag: 6.0.3-RELEASE
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Swift (official installer from swift.org)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $log = "logs\windows.txt"
+          $url = "https://download.swift.org/swift-6.0.3-release/windows10/swift-6.0.3-RELEASE/swift-6.0.3-RELEASE-windows10.exe"
+          "Downloading $url" | Tee-Object -FilePath $log
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\swift.exe" *>&1 | Tee-Object -FilePath $log -Append
+          "Installing…" | Tee-Object -FilePath $log -Append
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\swift.exe" -ArgumentList "/quiet", "/norestart", "/log", "$env:RUNNER_TEMP\swift-install.log" -Wait -PassThru
+          "Installer exit code: $($p.ExitCode)" | Tee-Object -FilePath $log -Append
+          Get-Content "$env:RUNNER_TEMP\swift-install.log" -Tail 25 -ErrorAction SilentlyContinue | Tee-Object -FilePath $log -Append
+          # the installer sets the paths for the user; hand them to the next steps
+          foreach ($scope in "User", "Machine") {
+            $path = [Environment]::GetEnvironmentVariable("Path", $scope)
+            if ($path) { $path.Split(";") | Where-Object { $_ -like "*Swift*" } | ForEach-Object { $_ | Add-Content $env:GITHUB_PATH; "PATH += $_" | Tee-Object -FilePath $log -Append } }
+            $sdk = [Environment]::GetEnvironmentVariable("SDKROOT", $scope)
+            if ($sdk) { "SDKROOT=$sdk" | Add-Content $env:GITHUB_ENV; "SDKROOT = $sdk" | Tee-Object -FilePath $log -Append }
+          }
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift" -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" } | Tee-Object -FilePath $log -Append
       - name: Build
         shell: pwsh
         run: |
-          swift --version *>&1 | Tee-Object -FilePath logs\windows.txt
+          swift --version *>&1 | Tee-Object -FilePath logs\windows.txt -Append
           & Windows\sync.ps1 *>&1 | Tee-Object -FilePath logs\windows.txt -Append
           Set-Location Windows
           swift build -c release *>&1 | Tee-Object -FilePath ..\logs\windows.txt -Append
@@ -43,8 +60,7 @@ jobs:
             Copy-Item "$bin\nebulist.exe" ..\dist\Nebulist-Windows\
             Get-ChildItem "$bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination ..\dist\Nebulist-Windows\
             # the Swift runtime and Foundation DLLs, so it runs on a PC without Swift
-            $rt = Split-Path (Get-Command swift).Source
-            Get-ChildItem "$rt\..\..\..\..\Runtimes\*\usr\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination ..\dist\Nebulist-Windows\ -ErrorAction SilentlyContinue
+            Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Runtimes\*\usr\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination ..\dist\Nebulist-Windows\ -ErrorAction SilentlyContinue
             Copy-Item ..\LICENSE ..\dist\Nebulist-Windows\ -ErrorAction SilentlyContinue
           }
           "windows: $code" | Out-File -Encoding utf8 ..\logs\windows.status
