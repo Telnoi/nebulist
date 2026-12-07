@@ -120,7 +120,19 @@ jobs:
           mkdir -p logs
           set +e
           bash build.sh --native 2>&1 | tee logs/macos.txt
-          echo "macos: ${PIPESTATUS[0]}" > logs/macos.status
+          code=${PIPESTATUS[0]}
+          # the same command-line tool, built against Apple's own frameworks (no stand-ins), for comparison
+          files=$(grep -v '^#' Windows/core-files.txt | sed '/^$/d; s#^#Sources/#' | tr '\n' ' ')
+          swiftc -O -swift-version 5 -parse-as-library -target "$(uname -m)-apple-macos13.0" \
+            -module-cache-path build/obj/cli-cache \
+            $files Windows/Core/Compat.swift Windows/Core/CLI.swift -o build/nebulist-cli 2>&1 | tee logs/macos-cli.txt
+          if [ ${PIPESTATUS[0]} -eq 0 ]; then
+            ./build/nebulist-cli --self-test 2>&1 | tee -a logs/macos-cli.txt
+            [ ${PIPESTATUS[0]} -eq 0 ] || code=3
+          else
+            code=4
+          fi
+          echo "macos: $code" > logs/macos.status
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
@@ -142,8 +154,32 @@ jobs:
             echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             date -u +"time: %Y-%m-%d %H:%M UTC"
             cat *.status 2>/dev/null
+            echo "--- results (mean of each image; Mac with Apple's frameworks / Windows / Linux) ---"
+            python3 - <<'PY'
+          import re
+          runs = {"mac": "macos-cli.txt", "win": "windows.txt", "linux": "linux.txt"}
+          res = {}
+          for k, f in runs.items():
+              try:
+                  for line in open(f, encoding="utf-8", errors="replace"):
+                      m = re.match(r"result (.+?): (\S+) mean ([0-9.]+)", line.strip())
+                      if m: res.setdefault(m.group(1), {})[k] = float(m.group(3))
+              except FileNotFoundError:
+                  pass
+          worst = 0.0
+          for name in sorted(res):
+              v = res[name]; base = v.get("mac")
+              cells = []
+              for k in ("mac", "win", "linux"):
+                  if k not in v: cells.append(f"{k} -"); continue
+                  d = "" if base is None or k == "mac" else f" (Δ {abs(v[k] - base):.1e})"
+                  if base is not None and k != "mac": worst = max(worst, abs(v[k] - base))
+                  cells.append(f"{k} {v[k]:.6f}{d}")
+              print(f"{name:34} " + "  ".join(cells))
+          print(f"largest difference from the Mac: {worst:.1e}" if res else "no results")
+          PY
             echo "--- first errors ---"
-            grep -h -m 40 "error:" windows.txt linux.txt macos.txt 2>/dev/null || echo "none"
+            grep -h -m 40 "error:" windows.txt linux.txt macos.txt macos-cli.txt 2>/dev/null || echo "none"
           } > summary.txt
           git init -q -b ci-logs
           git config user.name "github-actions[bot]"
