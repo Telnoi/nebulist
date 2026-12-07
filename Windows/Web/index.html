@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nebulist</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141a2e'/%3E%3Cpath d='M6 22 L13 12 L19 18 L26 8' stroke='%239ab8ff' stroke-width='1.4' fill='none'/%3E%3Ccircle cx='6' cy='22' r='2' fill='%239ab8ff'/%3E%3Ccircle cx='13' cy='12' r='2.4' fill='%23bba6ff'/%3E%3Ccircle cx='19' cy='18' r='1.8' fill='%2380d9ff'/%3E%3Ccircle cx='26' cy='8' r='2.6' fill='%23e8efff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="tb-left">
+      <button class="icon-btn" id="toggleSidebar" title="Hide or show the sidebar (Ctrl+Alt+S)">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><line x1="9.5" y1="5" x2="9.5" y2="19"/><line x1="5.6" y1="8.5" x2="7.6" y2="8.5"/><line x1="5.6" y1="11" x2="7.6" y2="11"/><line x1="5.6" y1="13.5" x2="7.6" y2="13.5"/></svg>
+      </button>
+    </div>
+    <div class="tb-title">Nebulist</div>
+    <div class="tb-spacer"></div>
+    <div class="tb-mark" title="Nebulist">
+      <canvas id="mark" width="200" height="28"></canvas>
+      <span id="version" class="mono"></span>
+    </div>
+  </header>
+
+  <div id="main">
+    <aside id="sidebar">
+      <div class="side-scroll">
+        <div class="side-section">
+          <div class="side-head">Automatic processing</div>
+          <div class="row">
+            <label class="lbl">Run through</label>
+            <select id="runThrough"></select>
+          </div>
+          <button class="btn wide" id="runAuto"><span class="play">▶</span> Run automatically</button>
+        </div>
+
+        <div class="side-section">
+          <div class="side-head">Stacks</div>
+          <div class="row gap">
+            <button class="btn" id="openStacks">Open…</button>
+            <button class="btn" id="addStacks">Add…</button>
+          </div>
+          <div id="stackList"></div>
+          <div id="sourceMessage" class="note"></div>
+          <div class="sub-head">Default output folder</div>
+          <div class="folder-row"><span class="fold-icon">▭</span><span id="outputFolder">The folder of your stacks</span></div>
+          <div class="row gap">
+            <button class="btn small" id="chooseOutput">Alternative output folder…</button>
+            <button class="btn small hidden" id="resetOutput">Use the stacks' folder</button>
+          </div>
+        </div>
+
+        <div class="side-section">
+          <div class="side-head">Workflow</div>
+          <ul id="steps"></ul>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="btn wide" id="runSteps">▶ Run steps 1–10</button>
+        <button class="btn wide" id="runFromSel">⏩ Run from “Load stacks”</button>
+      </div>
+    </aside>
+
+    <section id="center">
+      <div id="imageBar">
+        <label class="lbl">Image</label>
+        <select id="imageItem"></select>
+        <label class="lbl">Display</label>
+        <select id="display"></select>
+        <div class="seg" id="channel">
+          <button data-v="RGB" class="on">RGB</button><button data-v="R">R</button><button data-v="G">G</button><button data-v="B">B</button>
+        </div>
+        <button class="btn small" id="zFit">Fit</button>
+        <button class="btn small icon" id="zOut" title="Zoom out (Ctrl −)">−</button>
+        <span id="zoomLabel" class="zlabel">Fit</span>
+        <button class="btn small icon" id="zIn" title="Zoom in (Ctrl +)">+</button>
+        <button class="btn small" id="z11">1:1</button>
+      </div>
+      <div id="viewer">
+        <div id="placeholder">Open your stacks to begin.</div>
+        <img id="preview" alt="" draggable="false">
+        <div id="imgInfo" class="mono"></div>
+      </div>
+      <div id="logPane">
+        <div class="log-head"><span>Log</span><button class="link" id="toggleLog">Hide</button></div>
+        <pre id="log"></pre>
+      </div>
+    </section>
+
+    <aside id="inspector">
+      <div class="card" id="stepCard">
+        <div class="card-title"><span id="stepTitle">Load stacks</span></div>
+        <div class="card-sub" id="stepTool"></div>
+        <div id="stepStatus" class="status"></div>
+        <button class="btn wide" id="runThis">▶ Run this step</button>
+        <button class="btn wide" id="nextStep">→ Next step</button>
+        <button class="btn wide" id="runFromHere">⏩ Run from here</button>
+        <button class="btn wide danger hidden" id="stopRun">■ Stop</button>
+      </div>
+      <div id="settings"></div>
+    </aside>
+  </div>
+
+  <footer id="footer"></footer>
+</div>
+
+<div id="modal" class="hidden">
+  <div class="dialog">
+    <div class="dlg-title" id="dlgTitle"></div>
+    <div class="dlg-text" id="dlgText"></div>
+    <div class="dlg-buttons">
+      <button class="btn" id="dlgCancel">Cancel</button>
+      <button class="btn primary" id="dlgOK">Run again</button>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

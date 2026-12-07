@@ -17,7 +17,16 @@ let package = Package(
             name: "nebulist",
             dependencies: shims.map { .target(name: $0) },
             path: "Core",
-            exclude: ["README.md"]
+            exclude: ["README.md"],
+            linkerSettings: [
+                // sockets, the Open / Browse for Folder dialogs, COM, and the console
+                .linkedLibrary("ws2_32", .when(platforms: [.windows])),
+                .linkedLibrary("comdlg32", .when(platforms: [.windows])),
+                .linkedLibrary("shell32", .when(platforms: [.windows])),
+                .linkedLibrary("ole32", .when(platforms: [.windows])),
+                .linkedLibrary("user32", .when(platforms: [.windows])),
+                .linkedLibrary("kernel32", .when(platforms: [.windows])),
+            ]
         ),
     ]
 )

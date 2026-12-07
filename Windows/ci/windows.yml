@@ -66,6 +66,41 @@ jobs:
               & "$bin\nebulist.exe" --version *>&1 | Tee-Object -FilePath $log -Append
               & "$bin\nebulist.exe" --self-test *>&1 | Tee-Object -FilePath $log -Append
               if ($LASTEXITCODE -ne 0) { $code = 3 }
+
+              # the app: start it without a window, load a stack through its API, run steps 1-8, take screenshots
+              "--- app test ---" | Tee-Object -FilePath $log -Append
+              $stack = "$env:RUNNER_TEMP\apptest\Pelican_RGB.fits"
+              New-Item -ItemType Directory -Force (Split-Path $stack) | Out-Null
+              & "$bin\nebulist.exe" --make-test-stack $stack *>&1 | Tee-Object -FilePath $log -Append
+              $app = Start-Process -FilePath "$bin\nebulist.exe" -ArgumentList "--app", "--no-window", "--port", "8765" -PassThru `
+                       -RedirectStandardOutput "$env:RUNNER_TEMP\app-out.txt" -RedirectStandardError "$env:RUNNER_TEMP\app-err.txt"
+              Start-Sleep -Seconds 3
+              try {
+                $base = "http://127.0.0.1:8765"
+                Invoke-RestMethod -Method Post -Uri "$base/api/open" -ContentType "application/json" -Body (@{ paths = @($stack) } | ConvertTo-Json) | Out-Null
+                for ($i = 0; $i -lt 60; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.analysing) { break }; Start-Sleep -Milliseconds 500 }
+                "stacks: $($st.sources.Count), palette $($st.palette), can run: $($st.canRun)" | Tee-Object -FilePath $log -Append
+                Invoke-RestMethod -Method Post -Uri "$base/api/run" -ContentType "application/json" -Body '{"from":0,"through":7}' | Out-Null
+                Start-Sleep -Seconds 1
+                for ($i = 0; $i -lt 240; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.running) { break }; Start-Sleep -Milliseconds 500 }
+                $states = ($st.stages | Select-Object -First 8 | ForEach-Object { "$($_.id + 1):$($_.state)" }) -join " "
+                "app steps: $states" | Tee-Object -FilePath $log -Append
+                $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+                if (-not (Test-Path $edge)) { $edge = "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
+                foreach ($s in @(@{ n = "app-step1.png"; h = "step=0" }, @{ n = "app-step8.png"; h = "step=7" }, @{ n = "app-step4.png"; h = "step=3" })) {
+                  $out = "$root\logs\$($s.n)"
+                  $p = Start-Process -FilePath $edge -ArgumentList "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                         "--window-size=1500,950", "--virtual-time-budget=6000", "--screenshot=$out", "$base/#$($s.h)" -PassThru -Wait
+                  "screenshot $($s.n): $(Test-Path $out)" | Tee-Object -FilePath $log -Append
+                }
+                if (($st.stages | Where-Object { $_.id -le 7 -and $_.state -eq "failed" }).Count -gt 0) { $code = 6 }
+              } catch {
+                "APP TEST ERROR: $_" | Tee-Object -FilePath $log -Append
+                $code = 6
+              }
+              Get-Content "$env:RUNNER_TEMP\app-out.txt", "$env:RUNNER_TEMP\app-err.txt" -ErrorAction SilentlyContinue | Select-Object -Last 60 | Tee-Object -FilePath $log -Append
+              Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+
               $dist = "$root\dist\Nebulist-Windows"
               New-Item -ItemType Directory -Force $dist | Out-Null
               Copy-Item "$bin\nebulist.exe" $dist
@@ -123,9 +158,11 @@ jobs:
           code=${PIPESTATUS[0]}
           # the same command-line tool, built against Apple's own frameworks (no stand-ins), for comparison
           files=$(grep -v '^#' Windows/core-files.txt | sed '/^$/d; s#^#Sources/#' | tr '\n' ' ')
+          bash Windows/web-assets.sh
           swiftc -O -swift-version 5 -parse-as-library -target "$(uname -m)-apple-macos13.0" \
             -module-cache-path build/obj/cli-cache \
-            $files Windows/Core/Compat.swift Windows/Core/CLI.swift -o build/nebulist-cli 2>&1 | tee logs/macos-cli.txt
+            $files Windows/Core/*.swift Windows/Core/App/*.swift Windows/Core/Generated/*.swift \
+            -o build/nebulist-cli 2>&1 | tee logs/macos-cli.txt
           if [ ${PIPESTATUS[0]} -eq 0 ]; then
             ./build/nebulist-cli --self-test 2>&1 | tee -a logs/macos-cli.txt
             [ ${PIPESTATUS[0]} -eq 0 ] || code=3

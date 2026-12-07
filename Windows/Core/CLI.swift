@@ -10,6 +10,7 @@ struct NebulistCLI {
     Nebulist \(version) — narrowband and broadband astrophotography processing (command line)
 
     Usage:
+      nebulist                      Opens the app (also: --app [--port N] [--no-window])
       nebulist [options] <stack> [<stack> …]
 
     Stacks: FITS (.fits, .fit, .fts) or TIFF (.tif, .tiff): a Draco, colour, RGB, three-plane or mono stacks.
@@ -33,6 +34,17 @@ struct NebulistCLI {
 
     static func main() async {
         var args = Array(CommandLine.arguments.dropFirst())
+        // no arguments (a double-click) or --app: the app with its window
+        if args.isEmpty || args.first == "--app" {
+            var port: UInt16 = 0
+            if let i = args.firstIndex(of: "--port"), i + 1 < args.count { port = UInt16(args[i + 1]) ?? 0 }
+            await AppMode.run(version: version, port: port, openWindow: !args.contains("--no-window"))
+            return
+        }
+        if args.first == "--make-test-stack", args.count > 1 {
+            do { try makeTestStack(URL(fileURLWithPath: args[1])); print("Test stack: \(args[1])"); exit(0) }
+            catch { fail("Cannot write the test stack: \(error)") }
+        }
         var through: Stage = .combine
         var settingsFile: URL?
         var outFolder: URL?
@@ -105,6 +117,31 @@ struct NebulistCLI {
     static func selfTest() async -> Bool {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nebulist-self-test-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stack = dir.appendingPathComponent("selftest_RGB.fits")
+        do { try makeTestStack(stack) }
+        catch { print("Self-test: cannot write the test stack: \(error)"); return false }
+        // a FITS that is read back the same proves the reader and writer
+        guard let back = try? FITS.read(stack) else { print("Self-test: cannot read the test stack back"); return false }
+        print("Self-test stack: \(back.width)×\(back.height)×\(back.channels), mean \(mean(back.pixels))")
+
+        var s = PipelineSettings()
+        s.backgroundMethod = .native
+        s.bxtEnabled = false
+        s.nxtEnabled = false
+        s.colourCalibration = false
+        let ok = await run(files: [stack], settings: s, out: dir, through: .stretch)
+        let results = (try? FileManager.default.subpathsOfDirectory(atPath: dir.path)) ?? []
+        for f in results.sorted() where f.lowercased().hasSuffix(".fits") || f.lowercased().hasSuffix(".fit") {
+            if let img = try? FITS.read(dir.appendingPathComponent(f)) {
+                print("result \(f): \(img.width)×\(img.height)×\(img.channels) mean \(mean(img.pixels))")
+            }
+        }
+        print(ok ? "Self-test passed." : "Self-test FAILED.")
+        return ok
+    }
+
+    /// A synthetic colour stack: stars, a gradient and noise, always the same (fixed seed).
+    static func makeTestStack(_ url: URL) throws {
         let w = 640, h = 420, n = w * h
         var rng = SplitMix(seed: 42)
         var px = [Float](repeating: 0, count: n * 3)
@@ -129,27 +166,7 @@ struct NebulistCLI {
             }
         }
         for i in px.indices { px[i] = min(1, max(0, px[i])) }
-        let stack = dir.appendingPathComponent("selftest_RGB.fits")
-        do { try FITS.write(AstroImage(width: w, height: h, channels: 3, pixels: px), to: stack) }
-        catch { print("Self-test: cannot write the test stack: \(error)"); return false }
-        // a FITS that is read back the same proves the reader and writer
-        guard let back = try? FITS.read(stack) else { print("Self-test: cannot read the test stack back"); return false }
-        print("Self-test stack: \(back.width)×\(back.height)×\(back.channels), mean \(mean(back.pixels))")
-
-        var s = PipelineSettings()
-        s.backgroundMethod = .native
-        s.bxtEnabled = false
-        s.nxtEnabled = false
-        s.colourCalibration = false
-        let ok = await run(files: [stack], settings: s, out: dir, through: .stretch)
-        let results = (try? FileManager.default.subpathsOfDirectory(atPath: dir.path)) ?? []
-        for f in results.sorted() where f.lowercased().hasSuffix(".fits") || f.lowercased().hasSuffix(".fit") {
-            if let img = try? FITS.read(dir.appendingPathComponent(f)) {
-                print("result \(f): \(img.width)×\(img.height)×\(img.channels) mean \(mean(img.pixels))")
-            }
-        }
-        print(ok ? "Self-test passed." : "Self-test FAILED.")
-        return ok
+        try FITS.write(AstroImage(width: w, height: h, channels: 3, pixels: px), to: url)
     }
 
     static func mean(_ p: [Float]) -> String {

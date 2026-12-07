@@ -127,7 +127,9 @@ enum GitHubKeychain {
 
     private func request(_ path: String, method: String = "GET", body: Any? = nil) async throws -> Data {
         guard let url = URL(string: "https://api.github.com" + path) else { throw APIError(message: "Bad address") }
-        var r = URLRequest(url: url)
+        // always ask GitHub itself: its lists are marked cacheable for a minute, so a cached answer would
+        // hide a report that was just sent, a change of state, or a refresh
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         r.httpMethod = method
         r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         r.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -159,17 +161,30 @@ enum GitHubKeychain {
     // MARK: Reading
 
     func refresh() {
-        run(LS("Loading issues…")) { [self] in
-            if token != nil, login == nil { try await loadUser() }
-            let state = showClosed ? "closed" : "open"
-            let data = try await request("/repos/\(repo)/issues?state=\(state)&per_page=100&sort=updated")
-            let all = try JSONDecoder().decode([GHIssue].self, from: data)
-            issues = all.filter { $0.pull_request == nil }
-            if let s = selected { selected = issues.first { $0.id == s.id } ?? s }
-            if repoLabels.isEmpty, let ld = try? await request("/repos/\(repo)/labels?per_page=100") {
-                repoLabels = (try? JSONDecoder().decode([GHLabel].self, from: ld)) ?? []
-            }
+        run(LS("Loading issues…")) { [self] in try await loadIssues() }
+    }
+
+    /// Loads the open or closed issues (and the labels once).
+    private func loadIssues() async throws {
+        if token != nil, login == nil { try await loadUser() }
+        let state = showClosed ? "closed" : "open"
+        let data = try await request("/repos/\(repo)/issues?state=\(state)&per_page=100&sort=updated")
+        let all = try JSONDecoder().decode([GHIssue].self, from: data)
+        var list = all.filter { $0.pull_request == nil }
+        // GitHub's list can lag a moment behind a change: keep the selected issue in it when it belongs there
+        if let s = selected, (s.state == "closed") == showClosed, !list.contains(where: { $0.id == s.id }) {
+            list.insert(s, at: 0)
         }
+        issues = list
+        if let s = selected { selected = issues.first { $0.id == s.id } ?? s }
+        if repoLabels.isEmpty, let ld = try? await request("/repos/\(repo)/labels?per_page=100") {
+            repoLabels = (try? JSONDecoder().decode([GHLabel].self, from: ld)) ?? []
+        }
+    }
+
+    private func loadComments(_ issue: GHIssue) async throws {
+        let data = try await request("/repos/\(repo)/issues/\(issue.number)/comments?per_page=100")
+        comments = try JSONDecoder().decode([GHComment].self, from: data)
     }
 
     func open(_ issue: GHIssue) {
@@ -299,11 +314,15 @@ enum GitHubKeychain {
             if let log, !log.isEmpty { text += "\n<details><summary>Log (last \(log.count) lines)</summary>\n\n```\n" + log.joined(separator: "\n") + "\n```\n</details>" }
             let d = try await request("/repos/\(repo)/issues", method: "POST", body: ["title": title, "body": text, "labels": ["bug"]])
             let issue = try JSONDecoder().decode(GHIssue.self, from: d)
-            status = LS("Reported as #{0}. Thank you!", issue.number)
-            showClosed = false
-            refresh()
-            open(issue)
             done(true)
+            // show it at once, then load the list and its (empty) comments in this same job
+            showClosed = false
+            selected = issue
+            comments = []
+            if !issues.contains(where: { $0.id == issue.id }) { issues.insert(issue, at: 0) }
+            try await loadIssues()
+            try await loadComments(issue)
+            status = LS("Reported as #{0}. Thank you!", issue.number)
         }
     }
 
@@ -311,7 +330,7 @@ enum GitHubKeychain {
         guard let s = selected else { return }
         run(LS("Sending the comment…")) { [self] in
             _ = try await request("/repos/\(repo)/issues/\(s.number)/comments", method: "POST", body: ["body": text])
-            open(s)
+            try await loadComments(s)
         }
     }
 
@@ -322,7 +341,7 @@ enum GitHubKeychain {
         run(LS("Updating #{0}…", s.number)) { [self] in
             let d = try await request("/repos/\(repo)/issues/\(s.number)", method: "PATCH", body: fields)
             selected = try JSONDecoder().decode(GHIssue.self, from: d)
-            refresh()
+            try await loadIssues()
         }
     }
 

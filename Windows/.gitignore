@@ -1,3 +1,4 @@
 .build/
 Core/Engine/
+Core/Generated/
 *.resolved

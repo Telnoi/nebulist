@@ -2431,8 +2431,11 @@ struct CurvesDialog: View {
             .help(LS("• marks domains whose curve has been changed"))
 
             SectionTitle("Curve")
+            // a square as wide as the settings panel (which can be resized)
             CurveEditor(points: points, histogram: histogram, color: curveColor, selected: $selected)
-                .frame(width: 380, height: 380)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(LS("Drag the curve to add or move points. Right-click an interior point to remove it."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
