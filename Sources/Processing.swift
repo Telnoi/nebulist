@@ -2963,24 +2963,34 @@ struct NXTDialog: View {
     @State private var base: AstroImage?
     @State private var before: CGImage?
     @State private var after: CGImage?
-    @State private var computing = false
     @State private var applying = false
-    @State private var baseRev = 0
     @State private var previewError: String?
+    /// The preview run in progress (stopped with Esc or Stop).
+    @State private var previewTask: Task<Void, Never>?
+    @State private var running = false
+    /// The settings and size the shown preview was made with (nil: none yet).
+    @State private var previewKey: String?
+    /// Longest side of the preview copy NoiseXTerminator works on (remembered).
+    @AppStorage("nxtPreviewSide") private var previewSide = 1024
 
     private var args: [String] {
         guard let product = pipe.rcProducts["nxt"] else { return Tools.splitArgs(extra) }
         return RCLogic.arguments(product: product, settings: settings) + Tools.splitArgs(extra)
     }
 
+    private var currentKey: String { args.joined(separator: " ") + "|\(previewSide)" }
+
     var body: some View {
         ToolDialogFrame(title: LS("Noise Reduction"), subtitle: LS("NoiseXTerminator"),
-                        before: before, after: after, computing: computing,
+                        before: before, after: after, computing: running,
+                        afterLabel: previewKey == nil ? LS("Original (no preview yet)")
+                            : (previewKey == currentKey ? LS("Preview") : LS("Preview (older settings)")),
                         tool: .nxt, applying: applying,
                         onUndo: { history { await proc.undo(.nxt); return true } },
                         onRedo: { history { await proc.redo(.nxt); return true } },
                         onReset: { settings = RCSettings(); extra = "" },
                         onApply: {
+                            stopPreview()
                             let op = ToolOp.nxt(args, pipe.settings.tools.rcAstro)
                             history { await proc.apply(op) }
                         }) {
@@ -2991,10 +3001,30 @@ struct NXTDialog: View {
             }
             .formStyle(.grouped)
             .frame(minHeight: 420)
+            SectionTitle("Preview")
+            Picker(LS("Preview size"), selection: $previewSide) {
+                Text(LS("Low (1024 px, fastest)")).tag(1024)
+                Text(LS("Medium (1536 px)")).tag(1536)
+                Text(LS("High (2048 px)")).tag(2048)
+            }
+            .help(LS("How large the copy is that the preview runs on. Smaller runs much faster. A smaller copy has less visible noise than the full image, so judge the final strength on a larger preview or after Apply."))
+            HStack(spacing: 8) {
+                if running {
+                    Button { stopPreview() } label: { Label(LS("Stop (Esc)"), systemImage: "stop.fill") }
+                } else {
+                    Button { runPreview() } label: { Label(LS("Run preview"), systemImage: "play.fill") }
+                        .disabled(base == nil || applying || proc.busy != nil)
+                }
+                Spacer(minLength: 0)
+            }
+            if previewKey != nil && previewKey != currentKey && !running {
+                Text(LS("The settings have changed since this preview: run it again to see them."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let e = previewError {
                 Text(e).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Text(LS("The preview runs NoiseXTerminator on the reduced preview copy a moment after you change a setting. Apply runs it on the full image; you can apply it again on the result as often as needed."))
+            Text(LS("Nothing runs until you press Run preview: NoiseXTerminator then works on a reduced copy at the preview size, and Esc stops it. Apply runs it on the full image; you can apply it again on the result as often as needed."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3003,27 +3033,46 @@ struct NXTDialog: View {
             settings = pipe.settings.nxt
             extra = pipe.settings.nxtArgs
         }
-        .onDisappear { before = nil; after = nil }   // release the kept images when the tool closes
+        .onDisappear {
+            stopPreview()
+            before = nil; after = nil   // release the kept images when the tool closes
+        }
         .task {
             if pipe.rcProducts["nxt"] == nil { await pipe.loadRCProducts() }
             await loadBase()
         }
-        .task(id: RevKey(params: args, rev: baseRev)) {
-            guard let b = base else { return }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if Task.isCancelled { return }
-            computing = true
-            previewError = nil
-            let a = args, path = pipe.settings.tools.rcAstro
+    }
+
+    private func runPreview() {
+        guard let b = base, !running else { return }
+        let a = args, path = pipe.settings.tools.rcAstro, side = previewSide, key = currentKey
+        previewError = nil
+        running = true
+        let job = Jobs.shared.begin(LS("Noise reduction preview"))
+        let task = Task { @MainActor in
+            defer { running = false; previewTask = nil; Jobs.shared.end(job) }
             do {
-                let img = try await Task.detached { try await NoiseReduction.run(b, args: a, toolPath: path) }.value
-                if Task.isCancelled { return }
+                let small = await Task.detached { () -> AstroImage in
+                    max(b.width, b.height) > side ? Preview.downsample(b, maxSide: side) : b
+                }.value
+                if Task.isCancelled || job.cancelled { previewError = LS("Preview stopped."); return }
+                // awaited in this task, so stopping it (Esc) stops NoiseXTerminator too
+                let img = try await NoiseReduction.run(small, args: a, toolPath: path)
+                if Task.isCancelled || job.cancelled { return }
                 after = await renderPlain(img)
+                previewKey = key
             } catch {
-                previewError = "Preview failed: \(error.localizedDescription)"
+                if Task.isCancelled || job.cancelled { previewError = LS("Preview stopped."); return }
+                previewError = LS("Preview failed: {0}", error.localizedDescription)
             }
-            computing = false
         }
+        previewTask = task
+        job.addCancel { task.cancel() }
+    }
+
+    private func stopPreview() {
+        previewTask?.cancel()
+        previewTask = nil
     }
 
     private func loadBase() async {
@@ -3032,7 +3081,7 @@ struct NXTDialog: View {
         // it is kept while this window is open.
         if before == nil { before = await renderPlain(base) }
         after = before
-        baseRev += 1
+        previewKey = nil
     }
 
     private func history(_ action: @escaping () async -> Bool) {
