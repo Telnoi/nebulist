@@ -32,7 +32,7 @@ struct InfoButton: View {
                 .imageScale(.medium)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Information")
+        .accessibilityLabel(LS("Information"))
         // Hover opens it almost at once (the system tooltip waits about a second).
         .onHover { inside in
             hoverTask?.cancel()
@@ -54,21 +54,22 @@ struct InfoPopoverContent: View {
     let text: String
 
     var body: some View {
-        let terms = Glossary.terms(in: text)
+        // the terms are found in the English text (the glossary's names and aliases are English)
+        let terms = Glossary.terms(in: GermanTexts.english(for: text))
         VStack(alignment: .leading, spacing: 10) {
-                Text(text)
+                Text(LS(text))
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 if !terms.isEmpty {
                     Divider()
-                    Text("Terms used").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(LS("Terms used")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(terms) { t in
-                        (Text(t.name).fontWeight(.semibold) + Text(" – " + t.short))
+                        (Text(LS(t.name)).fontWeight(.semibold) + Text(" – " + LS(t.short)))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("More in the Glossary…") { openSettings(.glossary) }
+                    Button(LS("More in the Glossary…")) { openSettings(.glossary) }
                         .buttonStyle(.link)
                         .font(.caption)
                 }
@@ -108,7 +109,7 @@ struct IToggle: View {
         self.title = title; self.isOn = isOn; self.infoText = info
     }
     var body: some View {
-        Toggle(title, isOn: isOn).info(infoText ?? HelpTexts.lookup(title))
+        Toggle(LS(title), isOn: isOn).info(infoText ?? HelpTexts.lookup(title))
     }
 }
 
@@ -122,7 +123,7 @@ struct IPicker<V: Hashable, Content: View>: View {
         self.title = title; self.selection = selection; self.infoText = info; self.content = content()
     }
     var body: some View {
-        Picker(title, selection: selection) { content }.info(infoText ?? HelpTexts.lookup(title))
+        Picker(LS(title), selection: selection) { content }.info(infoText ?? HelpTexts.lookup(title))
     }
 }
 
@@ -150,19 +151,19 @@ struct CompactPicker<V: Hashable>: View {
                         selection.wrappedValue = o
                     } label: {
                         if o == selection.wrappedValue {
-                            Label(full(o), systemImage: "checkmark")
+                            Label(LS(full(o)), systemImage: "checkmark")
                         } else {
-                            Text(full(o))
+                            Text(LS(full(o)))
                         }
                     }
                 }
             } label: {
-                Text(short(selection.wrappedValue))
+                Text(LS(short(selection.wrappedValue)))
             }
             .fixedSize()
-            .help(full(selection.wrappedValue))
+            .help(LS(full(selection.wrappedValue)))
         } label: {
-            Text(title)
+            Text(LS(title))
         }
         .info(infoText ?? HelpTexts.lookup(title))
     }
@@ -182,7 +183,7 @@ struct ITextField: View {
     }
     var body: some View {
         Group {
-            if vertical { TextField(title, text: text, axis: .vertical) } else { TextField(title, text: text) }
+            if vertical { TextField(LS(title), text: text, axis: .vertical) } else { TextField(LS(title), text: text) }
         }
         .info(infoText ?? HelpTexts.lookup(title))
     }
@@ -198,7 +199,31 @@ enum HelpTexts {
         return t.trimmingCharacters(in: .whitespaces)
     }
 
+    /// The help text for a label, in the interface language. The label may be the English one or its
+    /// German translation (texts are looked up by their English labels).
     static func lookup(_ label: String) -> String? {
+        if let t = englishLookup(label) { return LS(t) }
+        let en = GermanTexts.english(for: label)
+        if en != label, let t = englishLookup(en) { return LS(t) }
+        // a German label: its English one
+        if let k = germanLabels[normalise(label)], let t = englishLookup(k) { return LS(t) }
+        if let colon = label.firstIndex(of: ":"), let k = germanLabels[normalise(String(label[..<colon]))],
+           let t = englishLookup(k) { return LS(t) }
+        return nil
+    }
+
+    /// The German translation of every label (normalised) → its English label.
+    private static let germanLabels: [String: String] = {
+        var d: [String: String] = [:]
+        for (k, _) in entries {
+            if let g = GermanTexts.table[k] { d[normalise(g)] = k }
+            // labels are often shown with a colon or a value ("Correction passes: 3")
+            if let g = GermanTexts.table[k + ":"] { d[normalise(g)] = k }
+        }
+        return d
+    }()
+
+    private static func englishLookup(_ label: String) -> String? {
         let k = normalise(label)
         guard !k.isEmpty else { return nil }
         if let t = table[k] { return t }
@@ -215,7 +240,7 @@ enum HelpTexts {
 
     private static let entries: [(String, String)] = [
         // Selection toolbar (Curves, Vector Color Grading, Local Contrast & Texture)
-        ("Selection", "Limits the tool to part of the image. Pick a tool in the bar above the preview:\n• Rectangle / Ellipse: drag across the area.\n• Custom: draw around the area. Let go anywhere: the outline closes itself with a smooth curve back to where you started.\n• Magic Fill: click a spot; everything connected to it with a similar colour is selected. Click more spots, or hold the button and drag across areas, to add them. Tolerance sets how similar (higher = a larger area).\n• Pointer: no selection tool, so clicks go to the tool again (for example the colour picker).\n\nFeather softens the edge (% of the image's shorter side), so the adjustment fades out instead of stopping at a hard line. Invert selects everything except the area. Outside sets how visible the image stays outside the selection while you work (remembered for all tools; it does not change the result).\n\nThe selection combines with the tool's own mask: in Curves it narrows range limiting and the colour range, in Vector Color Grading the picked colour or automatic mask (or it is the mask on its own), and in Local Contrast & Texture the Shadow Authority mask. Show mask (M) shows the combined result.\n\nBefore → after: the whole image changes → only the selected area changes, with a soft transition.\n\nRemove it with Esc, the Remove button, or a click outside the selection (not with Magic Fill, where a click adds). Zooming and panning keep working with a selection; the outline follows the image."),
+        ("Selection", "Limits the tool to part of the image. Pick a tool in the bar above the preview:\n• Rectangle / Ellipse: drag across the area.\n• Custom: draw around the area. Let go anywhere: the outline closes itself with a smooth curve back to where you started.\n• Magic Fill: click a spot; everything connected to it with a similar colour is selected. Hold the button and drag across areas to take them too. Tolerance sets how similar (higher = a larger area).\n• Pointer: no selection tool, so clicks go to the tool again (for example the colour picker).\n\nShift + drag or click adds to the selection; Control (or Option) + drag or click cuts out of it. Without either, a new drawing starts a new selection. The selection stays when you switch between the selection tools. Arming the colour picker hides it (it still applies); choosing a selection tool shows it again.\n\nFeather softens the edge (% of the image's shorter side), so the adjustment fades out instead of stopping at a hard line. Invert selects everything except the area. Outside sets how visible the image stays outside the selection while you work (remembered for all tools; it does not change the result).\n\nThe selection combines with the tool's own mask: in Curves it narrows range limiting and the colour range, in Vector Color Grading the picked colour or automatic mask (or it is the mask on its own), and in Local Contrast & Texture the Shadow Authority mask. Show mask (M) shows the combined result.\n\nBefore → after: the whole image changes → only the selected area changes, with a soft transition.\n\nRemove it with Esc, the Remove button, or a plain click outside the selection (not with Magic Fill, where a plain click starts a new selection). Zooming and panning keep working with a selection; the outline follows the image."),
         // Workflow steps
         ("step: Load stacks", "Reads your stacks and checks them. Any mix works: a Draco file (SO + HO), a single dual-band colour stack, a file with S, H and O planes, or mono Hα, OIII and SII stacks. Stacks from different files are aligned to the Hα stack on their stars, and the data is checked to be linear (not yet stretched).\n\nNothing else is changed: the preview shows the linear data with a temporary display stretch, so it looks brighter than the file really is."),
         ("step: Crop", "Cuts off the ragged, noisy borders of the stacks, where fewer subs overlap because the telescope moved slightly between frames.\n\nBefore → after: thin bright or noisy bands and odd colours along the edges → clean edges. Without this, the edges confuse background extraction and the stretch."),

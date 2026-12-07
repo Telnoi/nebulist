@@ -14,3 +14,10 @@ DracoSHO work/
 
 # test run output
 run-log.txt
+
+# private working notes
+notes/
+
+# build and run logs
+build-log.txt
+run-log.txt

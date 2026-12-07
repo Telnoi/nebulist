@@ -171,7 +171,7 @@ final class SocialWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
     /// image, exactly as ⌘V would (the site handles them as a paste of yours).
     @MainActor
     func fill(_ f: Fill) async {
-        fillStatus = "Filling in the post…"
+        fillStatus = LS("Filling in the post…")
         fillImages = f.images
         fillImagesAdded = false
         fillUntil = .distantFuture
@@ -183,7 +183,7 @@ final class SocialWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
             try? await Task.sleep(nanoseconds: attempt < 2 ? 1_200_000_000 : 800_000_000)
         }
         guard state == "ok" else {
-            fillStatus = "Could not find the post box on this page. Open it yourself, then press “Fill in the post”."
+            fillStatus = LS("Could not find the post box on this page. Open it yourself, then press “Fill in the post”.")
             return
         }
         // a draft Facebook kept from an earlier, unsent post (with its older photos) is emptied first
@@ -225,9 +225,9 @@ final class SocialWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
                 check = " ⚠️ The post box shows \(n) photo\(n == 1 ? "" : "s") instead of \(f.images.count): remove any extra ones before posting."
             }
         }
-        fillStatus = "Post filled in" + (f.images.isEmpty ? "" : " with \(f.images.count) image\(f.images.count == 1 ? "" : "s")")
+        fillStatus = LS("Post filled in") + (f.images.isEmpty ? "" : " with \(f.images.count) image\(f.images.count == 1 ? "" : "s")")
             + (removed > 0 ? " (an older draft's \(removed) photo\(removed == 1 ? " was" : "s were") removed first)" : "")
-            + ". Check it, then press the site's Post button yourself." + check
+            + LS(". Check it, then press the site's Post button yourself.") + check
             + (f.openComposer && f.images.count > 1
                ? " Facebook's preview of several photos shows only their middles; “Edit all” shows them whole, signature included."
                : "")
@@ -359,7 +359,7 @@ final class SocialWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         if let d = uploadFolder { panel.directoryURL = d }
-        panel.message = "Choose the image(s) to post (prepared by Nebulist)"
+        panel.message = LS("Choose the image(s) to post (prepared by Nebulist)")
         if let w = webView.window {
             panel.beginSheetModal(for: w) { r in completionHandler(r == .OK ? panel.urls : nil) }
         } else {
@@ -394,7 +394,7 @@ struct SocialBrowser: View {
             : URL(string: "https://www.facebook.com/search/groups/?q=\(enc)")
         if let u { web.load(u) }
         note = searchReddit ? "Open a subreddit from the results, then “Add this subreddit”."
-                            : "Open a group from the results (join it if needed), then “Add this group”."
+                            : LS("Open a group from the results (join it if needed), then “Add this group”.")
     }
 
     var body: some View {
@@ -403,7 +403,7 @@ struct SocialBrowser: View {
                 Button { web.view.goBack() } label: { Image(systemName: "chevron.left") }.disabled(!web.canGoBack)
                 Button { web.view.goForward() } label: { Image(systemName: "chevron.right") }.disabled(!web.canGoForward)
                 Button { web.view.reload() } label: { Image(systemName: "arrow.clockwise") }
-                TextField("Address", text: $address)
+                TextField(LS("Address"), text: $address)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         var a = address.trimmingCharacters(in: .whitespaces)
@@ -414,33 +414,33 @@ struct SocialBrowser: View {
                 // quick group search: Facebook groups or subreddits
                 HStack(spacing: 4) {
                     Picker("", selection: $searchReddit) {
-                        Text("Facebook").tag(false)
-                        Text("Reddit").tag(true)
+                        Text(LS("Facebook")).tag(false)
+                        Text(LS("Reddit")).tag(true)
                     }
                     .labelsHidden()
                     .frame(width: 92)
-                    TextField(searchReddit ? "Find a subreddit…" : "Find a group…", text: $groupQuery)
+                    TextField(searchReddit ? LS("Find a subreddit…") : LS("Find a group…"), text: $groupQuery)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 170)
                         .onSubmit { searchGroups() }
                     Button { searchGroups() } label: { Image(systemName: "magnifyingglass") }
                         .disabled(groupQuery.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .help(searchReddit ? "Search Reddit for subreddits" : "Search Facebook for groups (signed in)")
+                        .help(searchReddit ? LS("Search Reddit for subreddits") : LS("Search Facebook for groups (signed in)"))
                 }
-                Menu("Sign in") {
+                Menu(LS("Sign in")) {
                     ForEach(SocialSignIn.pages, id: \.kind) { p in
                         Button((web.signedIn.contains(p.kind.rawValue) ? "✓ " : "") + p.name) { web.load(p.url) }
                     }
                 }
                 .frame(width: 100)
-                .help("Opens the sign-in page of a channel. You sign in yourself; Nebulist never sees your password.")
+                .help(LS("Opens the sign-in page of a channel. You sign in yourself; Nebulist never sees your password."))
                 if let g = web.facebookGroup {
-                    addButton(g, kind: .facebookGroups, label: "Add this group")
+                    addButton(g, kind: .facebookGroups, label: LS("Add this group"))
                 } else if let r = web.subreddit {
-                    addButton(r, kind: .reddit, label: "Add this subreddit")
+                    addButton(r, kind: .reddit, label: LS("Add this subreddit"))
                 } else if web.url?.host?.contains("facebook.com") == true {
-                    Button("My groups") { web.load(URL(string: "https://www.facebook.com/groups/joins/")!) }
-                        .help("Your groups on Facebook: open one, then “Add this group”")
+                    Button(LS("My groups")) { web.load(URL(string: "https://www.facebook.com/groups/joins/")!) }
+                        .help(LS("Your groups on Facebook: open one, then “Add this group”"))
                 }
             }
             .padding(8)
@@ -450,14 +450,14 @@ struct SocialBrowser: View {
                 Divider()
                 HStack(spacing: 10) {
                     Image(systemName: "person.3")
-                    Text("Group \(i + 1) of \(web.queue.count): \(web.queue[i].target.name)").bold().lineLimit(1)
-                    Text("Check the post, press Post on Facebook, then:").foregroundStyle(.secondary).lineLimit(1)
+                    Text(LS("Group {0} of {1}: {2}", i + 1, web.queue.count, web.queue[i].target.name)).bold().lineLimit(1)
+                    Text(LS("Check the post, press Post on Facebook, then:")).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Button(i + 1 < web.queue.count ? "Posted – next group" : "Posted – finish") { web.nextInQueue(skip: false) }
+                    Button(i + 1 < web.queue.count ? LS("Posted – next group") : LS("Posted – finish")) { web.nextInQueue(skip: false) }
                         .buttonStyle(.borderedProminent)
-                        .help("Opens the next ticked group and fills in its post")
-                    Button("Skip this group") { web.nextInQueue(skip: true) }
-                    Button("Stop") { web.stopQueue() }
+                        .help(LS("Opens the next ticked group and fills in its post"))
+                    Button(LS("Skip this group")) { web.nextInQueue(skip: true) }
+                    Button(LS("Stop")) { web.stopQueue() }
                 }
                 .font(.callout)
                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -465,15 +465,15 @@ struct SocialBrowser: View {
             }
             Divider()
             HStack(spacing: 10) {
-                Button("Copy caption") {
+                Button(LS("Copy caption")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.caption, forType: .string)
-                    note = "Caption copied: paste it with ⌘V."
+                    note = LS("Caption copied: paste it with ⌘V.")
                 }
                 .disabled(model.caption.isEmpty)
-                Button("Show images in Finder") { NSWorkspace.shared.activateFileViewerSelecting(model.exported) }
+                Button(LS("Show images in Finder")) { NSWorkspace.shared.activateFileViewerSelecting(model.exported) }
                     .disabled(model.exported.isEmpty)
-                Button("Fill in the post") {
+                Button(LS("Fill in the post")) {
                     Task {
                         await web.fill(SocialWeb.Fill(text: model.caption.isEmpty ? nil : model.caption, images: model.exported,
                                                       openComposer: web.url?.host?.contains("facebook.com") == true,
@@ -481,8 +481,8 @@ struct SocialBrowser: View {
                     }
                 }
                 .disabled(model.exported.isEmpty)
-                .help("Opens the post box if needed and pastes the caption and the image(s) into it, as ⌘V would. You then check the post and send it yourself.")
-                Text(web.fillStatus ?? note ?? "“Open & post” fills in the post by itself; you check and send it yourself.")
+                .help(LS("Opens the post box if needed and pastes the caption and the image(s) into it, as ⌘V would. You then check the post and send it yourself."))
+                Text(web.fillStatus ?? note ?? LS("“Open & post” fills in the post by itself; you check and send it yourself."))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
                 if let u = web.url { Text(u.host ?? "").font(.caption).foregroundStyle(.secondary) }
@@ -500,9 +500,9 @@ struct SocialBrowser: View {
 
     private func addButton(_ t: SocialTarget, kind: SocialKind, label: String) -> some View {
         let known = store.settings.channels.first { $0.kind == kind }?.targets.contains { $0.address.lowercased() == t.address.lowercased() } ?? false
-        return Button(known ? "✓ In your channels" : label) {
+        return Button(known ? LS("✓ In your channels") : label) {
             SocialChannelsEdit.add(t, to: kind)
-            note = "Added “\(t.name)” to your \(kind == .reddit ? "subreddits" : "Facebook groups") (preselected)."
+            note = LS("Added “{0}” to your {1} (preselected).", t.name, kind == .reddit ? "subreddits" : LS("Facebook groups"))
         }
         .buttonStyle(.borderedProminent)
         .disabled(known)
@@ -549,7 +549,7 @@ final class RedditImport: ObservableObject {
     /// Signs in with Reddit (in the sign-in browser) and adds the subreddits you joined.
     func start(clientID: String, openBrowser: () -> Void) {
         let id = clientID.trimmingCharacters(in: .whitespaces)
-        guard !id.isEmpty else { status = "Enter your Reddit app ID first (see “How to get an app ID”)."; return }
+        guard !id.isEmpty else { status = LS("Enter your Reddit app ID first (see “How to get an app ID”)."); return }
         state = UUID().uuidString
         var c = URLComponents(string: "https://www.reddit.com/api/v1/authorize")!
         c.queryItems = [URLQueryItem(name: "client_id", value: id), URLQueryItem(name: "response_type", value: "code"),
@@ -557,7 +557,7 @@ final class RedditImport: ObservableObject {
                         URLQueryItem(name: "duration", value: "temporary"), URLQueryItem(name: "scope", value: "mysubreddits")]
         guard let u = c.url else { return }
         busy = true
-        status = "Sign in to Reddit and press Allow in the browser window."
+        status = LS("Sign in to Reddit and press Allow in the browser window.")
         SocialWeb.shared.intercept(prefix: Self.redirect) { [weak self] back in
             Task { await self?.finish(back, clientID: id) }
         }
@@ -574,7 +574,7 @@ final class RedditImport: ObservableObject {
         }
         guard q.first(where: { $0.name == "state" })?.value == state,
               let code = q.first(where: { $0.name == "code" })?.value else {
-            status = "Reddit's answer did not match; please try again."
+            status = LS("Reddit's answer did not match; please try again.")
             return
         }
         let agent = "macos:Nebulist:1.0 (subreddit import)"
@@ -589,7 +589,7 @@ final class RedditImport: ObservableObject {
             req.httpBody = "grant_type=authorization_code&code=\(code)&redirect_uri=\(redirect)".data(using: .utf8)
             let (d, _) = try await URLSession.shared.data(for: req)
             guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any], let token = o["access_token"] as? String else {
-                status = "Reddit did not give access. Check that the app ID is right and the app's redirect URI is \(Self.redirect)."
+                status = LS("Reddit did not give access. Check that the app ID is right and the app's redirect URI is {0}.", Self.redirect)
                 return
             }
             defer { Task { await Self.revoke(token, clientID: clientID, agent: agent) } }
@@ -624,7 +624,7 @@ final class RedditImport: ObservableObject {
             status = names.isEmpty ? "No joined subreddits found."
                 : "\(names.count) subreddits found, \(added) new added; astrophotography ones are ticked."
         } catch {
-            status = "Reddit import failed: \(error.localizedDescription)"
+            status = LS("Reddit import failed: {0}", error.localizedDescription)
         }
     }
 
@@ -650,20 +650,20 @@ struct RedditImportControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                TextField("Reddit app ID", text: $clientID).textFieldStyle(.roundedBorder).frame(width: 200)
-                Button("Import my subreddits") {
+                TextField(LS("Reddit app ID"), text: $clientID).textFieldStyle(.roundedBorder).frame(width: 200)
+                Button(LS("Import my subreddits")) {
                     importer.start(clientID: clientID) { openWindow(id: "social-browser") }
                 }
                 .disabled(importer.busy || clientID.trimmingCharacters(in: .whitespaces).isEmpty)
-                InfoButton(text: "Signs in with Reddit's own sign-in page and adds the subreddits you joined. This always uses the Nebulist browser window (whatever browser you chose), because the app has to receive Reddit's answer there. Astrophotography ones are ticked; the others are added unticked. Your password is typed on Reddit's page only, and the access is given back right after the import.")
+                InfoButton(text: LS("Signs in with Reddit's own sign-in page and adds the subreddits you joined. This always uses the Nebulist browser window (whatever browser you chose), because the app has to receive Reddit's answer there. Astrophotography ones are ticked; the others are added unticked. Your password is typed on Reddit's page only, and the access is given back right after the import."))
             }
-            DisclosureGroup("How to get an app ID", isExpanded: $showHelp) {
+            DisclosureGroup(LS("How to get an app ID"), isExpanded: $showHelp) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("1. Open reddit.com/prefs/apps (signed in) and click “create another app…”.")
-                    Text("2. Name: Nebulist. Type: installed app.")
-                    Text("3. Redirect URI: \(RedditImport.redirect)")
-                    Text("4. Click “create app” and copy the ID shown under the app's name (a short code).")
-                    Button("Open reddit.com/prefs/apps") {
+                    Text(LS("1. Open reddit.com/prefs/apps (signed in) and click “create another app…”."))
+                    Text(LS("2. Name: Nebulist. Type: installed app."))
+                    Text(LS("3. Redirect URI: {0}", RedditImport.redirect))
+                    Text(LS("4. Click “create app” and copy the ID shown under the app's name (a short code)."))
+                    Button(LS("Open reddit.com/prefs/apps")) {
                         let u = URL(string: "https://www.reddit.com/prefs/apps")!
                         if UserDefaults.standard.object(forKey: "socialUseAppBrowser") as? Bool ?? true {
                             SocialWeb.shared.load(u)

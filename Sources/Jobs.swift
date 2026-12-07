@@ -150,7 +150,7 @@ struct JobStatusBar: View {
                 pill {
                     ProgressView().controlSize(.small)
                     Text(name).lineLimit(1)
-                    Text("— press Esc to stop").foregroundStyle(.secondary)
+                    Text(LS("— press Esc to stop")).foregroundStyle(.secondary)
                 }
             } else if let m = jobs.stoppedMessage {
                 pill {

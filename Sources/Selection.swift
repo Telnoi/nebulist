@@ -7,7 +7,8 @@
 // License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY.
 // See the LICENSE file or <https://www.gnu.org/licenses/>.
 
-import SwiftUI
+import Foundation
+import CoreGraphics
 
 // MARK: - Selection masks (Curves, Vector Color Grading, Local Contrast & Texture)
 //
@@ -33,12 +34,55 @@ enum SelectionShape: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct SelectionMask: Equatable, Codable {
-    /// nil = no selection (the whole image).
-    var shape: SelectionShape?
+/// One drawn or filled area of a selection. Parts combine in order: an added part joins the selection,
+/// a subtracted one is cut out of what is selected so far.
+struct SelectionPart: Equatable, Codable {
+    var shape: SelectionShape
     /// Image proportions: rectangle / ellipse: two opposite corners; Custom: the closed, smoothed outline;
     /// Magic Fill: the clicked spots (each adds its connected area).
     var points: [CGPoint] = []
+    var subtract = false
+
+    var isEmpty: Bool {
+        switch shape {
+        case .rectangle, .ellipse: return points.count < 2
+        case .lasso: return points.count < 3
+        case .magicFill: return points.isEmpty
+        }
+    }
+
+    /// 0…1 per pixel, unfeathered.
+    func mask(_ img: AstroImage, tolerance: Double) -> [Float] {
+        let w = img.width, h = img.height
+        switch shape {
+        case .rectangle:
+            let r = rect(w, h)
+            return SelectionMask.raster(w, h) { x, y in r.contains(CGPoint(x: x, y: y)) }
+        case .ellipse:
+            let r = rect(w, h)
+            let cx = r.midX, cy = r.midY, rx = max(0.5, r.width / 2), ry = max(0.5, r.height / 2)
+            return SelectionMask.raster(w, h) { x, y in
+                let dx = (x - cx) / rx, dy = (y - cy) / ry
+                return dx * dx + dy * dy <= 1
+            }
+        case .lasso:
+            return SelectionMask.polygon(points.map { CGPoint(x: $0.x * CGFloat(w), y: $0.y * CGFloat(h)) }, w, h)
+        case .magicFill:
+            return SelectionMask.magicFill(img, points: points, tolerance: tolerance)
+        }
+    }
+
+    private func rect(_ w: Int, _ h: Int) -> CGRect {
+        let a = points[0], b = points[1]
+        return CGRect(x: min(a.x, b.x) * CGFloat(w), y: min(a.y, b.y) * CGFloat(h),
+                      width: abs(a.x - b.x) * CGFloat(w), height: abs(a.y - b.y) * CGFloat(h))
+    }
+}
+
+struct SelectionMask: Equatable, Codable {
+    /// The areas, combined in order (empty = no selection: the whole image). Shift adds a part, Control
+    /// (or Option) subtracts one; drawing without either starts a new selection.
+    var parts: [SelectionPart] = []
     /// Magic Fill: how different a colour may be from the clicked one (0…1).
     var tolerance = 0.12
     /// Soft edge, % of the shorter image side.
@@ -47,57 +91,72 @@ struct SelectionMask: Equatable, Codable {
 
     init() {}
 
-    var isEmpty: Bool {
-        guard let shape else { return true }
-        switch shape {
-        case .rectangle, .ellipse: return points.count < 2
-        case .lasso: return points.count < 3
-        case .magicFill: return points.isEmpty
-        }
+    /// Nothing selected: no part adds anything (a selection of subtractions only selects nothing).
+    var isEmpty: Bool { !parts.contains { !$0.subtract && !$0.isEmpty } }
+
+    /// The shape when the selection is one added area (drawn as that exact shape); nil otherwise.
+    var shape: SelectionShape? {
+        let used = parts.filter { !$0.isEmpty }
+        guard used.count == 1, !used[0].subtract else { return nil }
+        return used[0].shape
     }
+
+    /// One plain rectangle, ellipse or custom outline: drawn from its geometry; anything else is drawn
+    /// as the outline of its weights.
+    var isSimpleShape: Bool { shape != nil && shape != .magicFill }
+
+    var usesMagicFill: Bool { parts.contains { $0.shape == .magicFill } }
 
     var label: String {
-        guard let shape, !isEmpty else { return "" }
-        return (invert ? "outside the \(shape.rawValue.lowercased()) selection" : "in a \(shape.rawValue.lowercased()) selection")
-            + String(format: ", feather %.1f %%", feather)
+        guard !isEmpty else { return "" }
+        let what: String
+        if let shape { what = shape.rawValue.lowercased() + " selection" }
+        else { what = "combined selection (\(parts.filter { !$0.isEmpty }.count) parts)" }
+        return (invert ? "outside the \(what)" : "in a \(what)") + String(format: ", feather %.1f %%", feather)
     }
 
-    mutating func clear() { shape = nil; points = [] }
+    mutating func clear() { parts = [] }
 
-    private enum CodingKeys: String, CodingKey { case shape, points, tolerance, feather, invert }
+    private enum CodingKeys: String, CodingKey { case parts, shape, points, tolerance, feather, invert }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = SelectionMask()
-        shape = (try? c.decodeIfPresent(SelectionShape.self, forKey: .shape)) ?? nil
-        points = (try? c.decodeIfPresent([CGPoint].self, forKey: .points)) ?? d.points
+        if let p = try? c.decodeIfPresent([SelectionPart].self, forKey: .parts) {
+            parts = p
+        } else if let shape = (try? c.decodeIfPresent(SelectionShape.self, forKey: .shape)) ?? nil {
+            // saved before selections had parts: one shape
+            let pts = (try? c.decodeIfPresent([CGPoint].self, forKey: .points)) ?? []
+            parts = [SelectionPart(shape: shape, points: pts)]
+        }
         tolerance = (try? c.decodeIfPresent(Double.self, forKey: .tolerance)) ?? d.tolerance
         feather = (try? c.decodeIfPresent(Double.self, forKey: .feather)) ?? d.feather
         invert = (try? c.decodeIfPresent(Bool.self, forKey: .invert)) ?? d.invert
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(parts, forKey: .parts)
+        try c.encode(tolerance, forKey: .tolerance)
+        try c.encode(feather, forKey: .feather)
+        try c.encode(invert, forKey: .invert)
     }
 
     // MARK: Weights
 
     /// Weight per pixel (0…1) for an image of this size, or nil without a selection.
     func weights(_ img: AstroImage) -> [Float]? {
-        guard let shape, !isEmpty else { return nil }
+        guard !isEmpty else { return nil }
         let w = img.width, h = img.height
         guard w > 1, h > 1 else { return nil }
-        var m: [Float]
-        switch shape {
-        case .rectangle:
-            let r = rect(w, h)
-            m = Self.raster(w, h) { x, y in r.contains(CGPoint(x: x, y: y)) }
-        case .ellipse:
-            let r = rect(w, h)
-            let cx = r.midX, cy = r.midY, rx = max(0.5, r.width / 2), ry = max(0.5, r.height / 2)
-            m = Self.raster(w, h) { x, y in
-                let dx = (x - cx) / rx, dy = (y - cy) / ry
-                return dx * dx + dy * dy <= 1
+        var m = [Float](repeating: 0, count: w * h)
+        for part in parts where !part.isEmpty {
+            let pm = part.mask(img, tolerance: tolerance)
+            guard pm.count == m.count else { continue }
+            if part.subtract {
+                Par.update(&m) { i, v in min(v, 1 - pm[i]) }
+            } else {
+                Par.update(&m) { i, v in max(v, pm[i]) }
             }
-        case .lasso:
-            m = Self.polygon(points.map { CGPoint(x: $0.x * CGFloat(w), y: $0.y * CGFloat(h)) }, w, h)
-        case .magicFill:
-            m = magicFill(img)
         }
         // feather: three box blurs ≈ a Gaussian with the feather as its width
         let r = Int((feather / 100 * Double(min(w, h)) / 1.7).rounded())
@@ -109,14 +168,8 @@ struct SelectionMask: Equatable, Codable {
         return m
     }
 
-    private func rect(_ w: Int, _ h: Int) -> CGRect {
-        let a = points[0], b = points[1]
-        return CGRect(x: min(a.x, b.x) * CGFloat(w), y: min(a.y, b.y) * CGFloat(h),
-                      width: abs(a.x - b.x) * CGFloat(w), height: abs(a.y - b.y) * CGFloat(h))
-    }
-
     /// 1 where `inside(pixel centre)` holds, else 0.
-    private static func raster(_ w: Int, _ h: Int, _ inside: (CGFloat, CGFloat) -> Bool) -> [Float] {
+    static func raster(_ w: Int, _ h: Int, _ inside: (CGFloat, CGFloat) -> Bool) -> [Float] {
         Par.fill(w * h) { i in inside(CGFloat(i % w) + 0.5, CGFloat(i / w) + 0.5) ? 1 : 0 }
     }
 
@@ -159,7 +212,7 @@ struct SelectionMask: Equatable, Codable {
     /// Magic Fill: the connected area around the clicked spot whose colour is within the tolerance. It is
     /// found on a reduced copy (at most 1024 px wide), so preview and full resolution select the same area
     /// and noise does not break it up, then scaled up smoothly.
-    private func magicFill(_ img: AstroImage) -> [Float] {
+    static func magicFill(_ img: AstroImage, points: [CGPoint], tolerance: Double) -> [Float] {
         let w = img.width, h = img.height, n = img.planeSize
         let step = max(1, Int((Double(max(w, h)) / 1024).rounded(.up)))
         let gw = max(1, w / step), gh = max(1, h / step)
@@ -313,7 +366,7 @@ struct SelectionPreview {
                          provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         }
         var pv = SelectionPreview(width: w, height: h, weights: m, image: cg)
-        if sel.shape == .magicFill { pv.outline = contours(m, w, h) }
+        if !sel.isSimpleShape { pv.outline = contours(m, w, h) }
         return pv
     }
 
@@ -417,60 +470,11 @@ enum SelectionTool: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
-        case .none: return "No selection tool: clicks go to the tool itself (for example the colour picker)."
-        case .rectangle: return "Drag to select a rectangle."
-        case .ellipse: return "Drag to select an ellipse."
-        case .lasso: return "Draw around an area. Let go anywhere: the outline closes itself with a smooth curve back to where you started."
-        case .magicFill: return "Click an area: everything connected to it with a similar colour is selected. Click more areas, or hold the button and drag across them, to add to the selection. Tolerance sets how similar."
+        case .none: return LS("No selection tool: clicks go to the tool itself (for example the colour picker).")
+        case .rectangle: return LS("Drag to select a rectangle. Shift adds to the selection, Control (or Option) subtracts.")
+        case .ellipse: return LS("Drag to select an ellipse. Shift adds to the selection, Control (or Option) subtracts.")
+        case .lasso: return LS("Draw around an area. Let go anywhere: the outline closes itself with a smooth curve back to where you started. Shift adds to the selection, Control (or Option) subtracts.")
+        case .magicFill: return LS("Click an area: everything connected to it with a similar colour is selected; hold the button and drag across more areas to take them too. Shift-click adds to the selection, Control-click (or Option) subtracts. Tolerance sets how similar.")
         }
-    }
-}
-
-/// The selection toolbar at the top of Curves, Vector Color Grading and Local Contrast & Texture.
-struct SelectionToolbar: View {
-    @Binding var selection: SelectionMask
-    @Binding var tool: SelectionTool
-    /// How visible the image stays outside the selection (shared by every tool window, remembered).
-    @AppStorage(SelectionToolbar.visibilityKey) private var outsideVisibility = 0.45
-    static let visibilityKey = "selectionOutsideVisibility"
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Picker("", selection: $tool) {
-                ForEach(SelectionTool.allCases) { t in
-                    Image(systemName: t.icon).help(t.rawValue + ": " + t.help).tag(t)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            InfoButton(text: HelpTexts.lookup("Selection") ?? "")
-            Divider().frame(height: 18)
-            Text("Feather").font(.caption)
-            Slider(value: $selection.feather, in: 0...10).frame(width: 110).controlSize(.small)
-            Text(String(format: "%.1f %%", selection.feather)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .leading)
-            if tool == .magicFill || selection.shape == .magicFill {
-                Text("Tolerance").font(.caption)
-                Slider(value: $selection.tolerance, in: 0.01...0.5).frame(width: 90).controlSize(.small)
-                Text(String(format: "%.2f", selection.tolerance)).font(.caption.monospacedDigit()).frame(width: 32, alignment: .leading)
-            }
-            Toggle("Invert", isOn: $selection.invert).controlSize(.small).disabled(selection.isEmpty)
-            Divider().frame(height: 18)
-            Text("Outside").font(.caption)
-                .help("How visible the image stays outside the selection: 0 % = hidden, 100 % = not dimmed. Remembered for all tools.")
-            Slider(value: $outsideVisibility, in: 0...1).frame(width: 80).controlSize(.small)
-            Text("\(Int((outsideVisibility * 100).rounded())) %").font(.caption.monospacedDigit()).frame(width: 34, alignment: .leading)
-            Spacer(minLength: 4)
-            Button {
-                selection.clear()
-            } label: {
-                Label("Remove", systemImage: "xmark.circle")
-            }
-            .controlSize(.small)
-            .disabled(selection.isEmpty)
-            .help("Remove the selection (Esc, or click outside it)")
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.bar)
     }
 }

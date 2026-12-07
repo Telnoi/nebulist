@@ -1,0 +1,5 @@
+.build/
+Core/Engine/
+Core/Generated/
+*.resolved
+Native/Window/vendor/

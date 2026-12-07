@@ -11,29 +11,6 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Recipe (recorded Processing actions and Star composer settings)
-
-struct Recipe: Codable {
-    var format = "DracoSHO recipe"   // format name kept, so older recipes still load
-    var version = 1
-    var created = Date()
-    /// Processing actions in the order they were applied.
-    var processing: [ToolOp]
-    /// Star composer settings (nil = keep the current ones).
-    var starComposer: StarParams?
-
-    var summary: String {
-        var parts: [String] = []
-        let counts = Dictionary(grouping: processing, by: { $0.tool }).mapValues(\.count)
-        for tool in [ProcDialog.nbn, .curves, .vectra, .lct, .nxt] {
-            if let c = counts[tool] { parts.append(c == 1 ? tool.title : "\(tool.title) ×\(c)") }
-        }
-        if parts.isEmpty { parts.append("no processing actions") }
-        if let s = starComposer { parts.append("star colors: \(s.colorMode.rawValue)") }
-        return parts.joined(separator: ", ")
-    }
-}
-
 // MARK: - Automation
 
 @MainActor
@@ -47,18 +24,15 @@ final class AutomationModel: ObservableObject {
     func loadRecipe() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType.json]
-        panel.message = "Choose a Nebulist recipe"
+        panel.message = LS("Choose a Nebulist recipe")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try Data(contentsOf: url)
-            let dec = JSONDecoder()
-            dec.dateDecodingStrategy = .iso8601
-            let r = try dec.decode(Recipe.self, from: data)
+            let r = try Recipe.read(url)
             recipe = r
             recipeName = url.deletingPathExtension().lastPathComponent
-            status = "Recipe loaded: \(r.summary)."
+            status = LS("Recipe loaded: {0}.", r.summary)
         } catch {
-            status = "Could not read the recipe: \(error.localizedDescription)"
+            status = LS("Could not read the recipe: {0}", error.localizedDescription)
         }
     }
 
@@ -75,18 +49,15 @@ final class AutomationModel: ObservableObject {
         panel.allowedContentTypes = [UTType.json]
         let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
         panel.nameFieldStringValue = "\(base) recipe.json"
-        panel.message = "Save the Processing actions and Star composer settings as a recipe"
+        panel.message = LS("Save the Processing actions and Star composer settings as a recipe")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            enc.dateEncodingStrategy = .iso8601
-            try enc.encode(r).write(to: url)
+            try r.write(to: url)
             recipe = r
             recipeName = url.deletingPathExtension().lastPathComponent
-            status = "Recipe saved: \(r.summary)."
+            status = LS("Recipe saved: {0}.", r.summary)
         } catch {
-            status = "Could not save the recipe: \(error.localizedDescription)"
+            status = LS("Could not save the recipe: {0}", error.localizedDescription)
         }
     }
 
@@ -94,23 +65,23 @@ final class AutomationModel: ObservableObject {
     func run(from start: Stage = .input, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
         guard !running, pipe.canRun else { return }
         running = true
-        let job = Jobs.shared.begin("Automatic run") { pipe.cancel() }
+        let job = Jobs.shared.begin(LS("Automatic run")) { pipe.cancel() }
         defer { running = false; Jobs.shared.end(job) }
         func stopped() -> Bool {
             guard job.cancelled else { return false }
-            status = "Stopped with Esc."
+            status = LS("Stopped with Esc.")
             pipe.addLog("■ Automatic run stopped with Esc")
             return true
         }
         let end = max(lastStage, start)
-        status = "Running steps \(start.rawValue + 1)–\(end.rawValue + 1)…"
+        status = LS("Running steps {0}–{1}…", start.rawValue + 1, end.rawValue + 1)
         pipe.addLog("▶▶ Automatic run of steps \(start.rawValue + 1)–\(end.rawValue + 1)\(recipeName.map { " with recipe “\($0)”" } ?? "")")
 
         if start <= .combine {
             let ok = await pipe.runAllAndWait(from: start, through: min(end, .combine))
             if stopped() { return }
             guard ok else {
-                status = "Stopped: a step failed or was cancelled (see the log)."
+                status = LS("Stopped: a step failed or was cancelled (see the log).")
                 return
             }
         }
@@ -119,16 +90,19 @@ final class AutomationModel: ObservableObject {
             pipe.selectedStage = .processing
             await proc.loadCombined(from: pipe)
             if stopped() { return }
+            // the main view's Undo / Redo wait until the recipe's steps are all applied
+            proc.recipeRunning = true
+            defer { proc.recipeRunning = false }
             for op in recipe?.processing ?? [] {
                 if stopped() { return }
                 var step = op
                 if case .nxt(let args, _) = op { step = .nxt(args, pipe.settings.tools.rcAstro) }
-                status = "Processing: \(step.tool.title)…"
+                status = LS("Processing: {0}…", step.tool.title)
                 pipe.addLog("Processing: \(step.tool.title) — \(step.summary)")
                 let applied = await proc.apply(step)
                 if stopped() { return }
                 guard applied else {
-                    status = "Stopped in Processing: \(proc.status ?? "\(step.tool.title) failed")."
+                    status = LS("Stopped in Processing: {0}.", proc.status ?? LS("{0} failed", step.tool.title))
                     return
                 }
             }
@@ -138,11 +112,11 @@ final class AutomationModel: ObservableObject {
         if end >= .starComposer {
             if !proc.hasImage { await proc.loadCombined(from: pipe) }
             pipe.selectedStage = .starComposer
-            status = "Star composer…"
+            status = LS("Star composer…")
             await comp.prepare(pipe: pipe, force: true)
             if stopped() { return }
             guard comp.ready, let starless = proc.full else {
-                status = "Stopped in Star composer: \(comp.requirements(pipe) ?? comp.status ?? "the stars could not be prepared")."
+                status = LS("Stopped in Star composer: {0}.", comp.requirements(pipe) ?? comp.status ?? LS("the stars could not be prepared"))
                 return
             }
             if var p = recipe?.starComposer {
@@ -158,16 +132,16 @@ final class AutomationModel: ObservableObject {
             let url = folder.appendingPathComponent("\(base)_final_stars.fits")
             await comp.save(starless: starless, to: url, tiff: false, layerOnly: false, pipe: pipe)
             if stopped() { return }
-            status = "Done. Final image: \(url.lastPathComponent)."
+            status = LS("Done. Final image: {0}.", url.lastPathComponent)
         } else if end >= .processing, proc.hasImage {
             let folder = pipe.outputFolder ?? pipe.inputFolder ?? FileManager.default.temporaryDirectory
             let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
             let url = folder.appendingPathComponent("\(base)_processed.fits")
             await proc.save(to: url, tiff: false)
             if stopped() { return }
-            status = "Done. Processed image: \(url.lastPathComponent)."
+            status = LS("Done. Processed image: {0}.", url.lastPathComponent)
         } else {
-            status = "Done."
+            status = LS("Done.")
         }
         pipe.addLog("✔ Automatic run finished. " + (status ?? ""))
     }
@@ -182,35 +156,37 @@ struct AutomationSection: View {
     @EnvironmentObject var auto: AutomationModel
 
     var body: some View {
-        Section("Automatic processing") {
+        Section(LS("Automatic processing")) {
             IPicker("Run through", selection: $auto.lastStage) {
                 ForEach(Stage.allCases.filter { $0 != .input && $0 != .signature && $0 != .social && (!pipe.notApplicable($0) || $0 == auto.lastStage) }) { s in
                     Text("\(s.rawValue + 1). \(s.title)").tag(s)
                 }
             }
-            .help("Steps 1 up to this one run one after another; each starts when the previous one has finished")
+            .help(LS("Steps 1 up to this one run one after another; each starts when the previous one has finished"))
             HStack(spacing: 6) {
                 Image(systemName: "doc.text")
                     .foregroundStyle(.secondary)
-                Text(auto.recipeName ?? "No recipe")
+                Text(auto.recipeName ?? LS("No recipe"))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(auto.recipe == nil ? .secondary : .primary)
                 Spacer(minLength: 0)
                 Menu {
-                    Button("Load recipe…") { auto.loadRecipe() }
-                    Button("Save current as recipe…") { auto.saveRecipe(proc: proc, comp: comp, pipe: pipe) }
+                    Button(LS("Load recipe…")) { auto.loadRecipe() }
+                    Button(LS("Save current as recipe…")) { auto.saveRecipe(proc: proc, comp: comp, pipe: pipe) }
                         .disabled(proc.steps.isEmpty && !comp.ready)
                     Divider()
-                    Button("Clear recipe") { auto.clearRecipe() }
+                    Button(LS("Clear recipe")) { auto.clearRecipe() }
                         .disabled(auto.recipe == nil)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    HStack(spacing: 3) {
+                        Image(systemName: "ellipsis.circle").font(.system(size: 14))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .quietMenu()
             }
-            .help(auto.recipe?.summary ?? "A recipe holds the Processing actions and Star composer settings to apply")
+            .help(auto.recipe?.summary ?? LS("A recipe holds the Processing actions and Star composer settings to apply"))
             Button {
                 var later: Set<Stage> = []
                 if !proc.steps.isEmpty { later.insert(.processing) }
@@ -219,7 +195,7 @@ struct AutomationSection: View {
                     Task { await auto.run(pipe: pipe, proc: proc, comp: comp) }
                 }
             } label: {
-                Label(auto.running ? "Running…" : "Run automatically", systemImage: "play.circle.fill")
+                Label(auto.running ? LS("Running…") : LS("Run automatically"), systemImage: "play.circle.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)

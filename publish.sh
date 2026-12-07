@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO_NAME="${REPO_NAME:-nebulist}"
-DESCRIPTION="Nebulist: guided narrowband (SHO/HOO) processing for DWARFLAB Draco stacks on macOS, from stack to signed, shareable image."
+DESCRIPTION="Nebulist: guided astrophotography processing for macOS. Narrowband (SHO/HOO) and broadband (RGB, HaRGB) from DWARFLAB Draco, mono or colour stacks, from stack to signed, shareable image."
 
 if ! command -v git >/dev/null 2>&1; then
   echo "git not found. Install the Command Line Tools with:  xcode-select --install"; exit 1

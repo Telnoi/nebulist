@@ -129,7 +129,7 @@ struct RCProduct {
     /// Groups to show; falls back to one "Parameters" group (section 4 of the guide).
     var layout: [RCGroup] {
         if !groups.isEmpty { return groups }
-        return [RCGroup(name: "parameters", label: "Parameters", description: "", visibleIf: nil,
+        return [RCGroup(name: "parameters", label: LS("Parameters"), description: "", visibleIf: nil,
                         params: parameters.map(\.name), modes: modes.map(\.name))]
     }
 

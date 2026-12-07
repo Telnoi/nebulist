@@ -23,11 +23,11 @@ struct CreditEntry: Identifiable {
 }
 
 enum Credits {
-    /// The version number alone (e.g. "1.1.0").
-    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+    /// The version number alone (e.g. "1.2.0").
+    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
 
     static let version: String = {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return b.isEmpty ? v : "\(v) (\(b))"
     }()
@@ -119,11 +119,11 @@ struct AboutView: View {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Nebulist").font(.title.weight(.semibold))
-                        Text("Version \(Credits.version)").foregroundStyle(.secondary)
+                        Text(LS("Version {0}", Credits.version)).foregroundStyle(.secondary)
                         Text("Copyright © 2026 Bernd Zweverink").font(.callout)
                     }
                 }
-                Text("Nebulist is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.")
+                Text(LS("Nebulist is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."))
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Link("GNU General Public License v3.0", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
@@ -131,16 +131,16 @@ struct AboutView: View {
 
                 ForEach(Credits.sections, id: \.title) { section in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(section.title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(section.note).font(.caption).foregroundStyle(.secondary)
+                        Text(LS(section.title).uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(LS(section.note)).font(.caption).foregroundStyle(.secondary)
                         ForEach(section.items) { c in
                             VStack(alignment: .leading, spacing: 3) {
-                                (Text(c.name).font(.headline) + Text("  ·  " + c.by).foregroundColor(.secondary))
-                                Text(c.usedFor).font(.callout).fixedSize(horizontal: false, vertical: true)
-                                Text(c.licence).font(.caption).foregroundStyle(.secondary)
+                                (Text(c.name).font(.headline) + Text("  ·  " + LS(c.by)).foregroundColor(.secondary))
+                                Text(LS(c.usedFor)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                Text(LS(c.licence)).font(.caption).foregroundStyle(.secondary)
                                 HStack(spacing: 12) {
                                     ForEach(c.links, id: \.1) { l in
-                                        if let u = URL(string: l.1) { Link(l.0, destination: u).font(.caption) }
+                                        if let u = URL(string: l.1) { Link(LS(l.0), destination: u).font(.caption) }
                                     }
                                 }
                             }
@@ -149,7 +149,7 @@ struct AboutView: View {
                     }
                 }
 
-                Text("Nebulist is made for stacks from DWARFLAB Draco / Dwarf telescopes. It is an independent project and is not affiliated with or endorsed by DWARFLAB, Pleiades Astrophoto, RC-Astro, SyQon, ESA, Meta, Reddit or any other company mentioned. All trademarks belong to their owners.")
+                Text(LS("Nebulist is made for stacks from DWARFLAB Draco / Dwarf telescopes. It is an independent project and is not affiliated with or endorsed by DWARFLAB, Pleiades Astrophoto, RC-Astro, SyQon, ESA, Meta, Reddit or any other company mentioned. All trademarks belong to their owners."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -66,11 +66,11 @@ enum Gaia {
     }
 
     static let providers: [Provider] = [
-        Provider(name: "ESA Gaia archive", url: URL(string: "https://gea.esac.esa.int/tap-server/tap/sync")!,
+        Provider(name: LS("ESA Gaia archive"), url: URL(string: "https://gea.esac.esa.int/tap-server/tap/sync")!,
                  table: "gaiadr3.gaia_source", id: "source_id", ra: "ra", dec: "dec", g: "phot_g_mean_mag", bpRp: "bp_rp"),
-        Provider(name: "CDS VizieR (Gaia DR3, I/355)", url: URL(string: "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync")!,
+        Provider(name: LS("CDS VizieR (Gaia DR3, I/355)"), url: URL(string: "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync")!,
                  table: "\"I/355/gaiadr3\"", id: "Source", ra: "RA_ICRS", dec: "DE_ICRS", g: "Gmag", bpRp: "\"BP-RP\""),
-        Provider(name: "GAVO Data Center (Gaia DR3 lite)", url: URL(string: "https://dc.g-vo.org/tap/sync")!,
+        Provider(name: LS("GAVO Data Center (Gaia DR3 lite)"), url: URL(string: "https://dc.g-vo.org/tap/sync")!,
                  table: "gaia.dr3lite", id: "source_id", ra: "ra", dec: "dec", g: "phot_g_mean_mag",
                  bpRp: "phot_bp_mean_mag - phot_rp_mean_mag"),
     ]
@@ -162,7 +162,7 @@ enum Gaia {
                 do {
                     let text = try await post(q, to: p.url, maxRows: top)
                     guard let stars = decode(text) else {
-                        throw HTTPError(code: 200, retryAfter: nil, body: "Unexpected answer: " + String(text.prefix(120)))
+                        throw HTTPError(code: 200, retryAfter: nil, body: LS("Unexpected answer: ") + String(text.prefix(120)))
                     }
                     try? ("sid,ra_deg,dec_deg,gmag,bprp\n" + encode(stars)).write(to: cache, atomically: true, encoding: .utf8)
                     return stars
@@ -180,7 +180,7 @@ enum Gaia {
             failures.append("\(p.name): \(reason.prefix(120))")
             log?("\(p.name) failed (\(reason.prefix(160))); trying the next Gaia service…")
         }
-        throw ImageFileError.unsupported("No Gaia service answered. " + failures.joined(separator: " · "))
+        throw ImageFileError.unsupported(LS("No Gaia service answered. ") + failures.joined(separator: " · "))
     }
 
     static func decode(_ text: String) -> [GaiaStar]? {
@@ -326,7 +326,7 @@ struct PlateSolution {
         let sign = centerDec < 0 ? "-" : "+"
         let ad = abs(centerDec)
         let dd = Int(ad), dm = Int((ad - Double(dd)) * 60), ds = ((ad - Double(dd)) * 60 - Double(dm)) * 60
-        return String(format: "RA %02dh%02dm%04.1fs, Dec %@%02d°%02d′%02.0f″, %.3f″/px, rotation %.1f°%@, %d stars matched (rms %.2f px)",
+        return String(format: LS("RA %02dh%02dm%04.1fs, Dec %@%02d°%02d′%02.0f″, %.3f″/px, rotation %.1f°%@, %d stars matched (rms %.2f px)"),
                       h, m, s, sign, dd, dm, ds, scale, rotation, flipped ? " (mirrored)" : "", matched, rms)
     }
 }
@@ -477,7 +477,7 @@ enum PlateSolver {
     /// the scale may be off by ±30 %.
     static func solve(image: AstroImage, hints: SolveHints, log: @escaping (String) -> Void) async throws -> PlateSolution {
         guard let ra0 = hints.ra, let dec0 = hints.dec else {
-            throw ImageFileError.unsupported("The FITS header has no RA/DEC, so there is no starting point for the search.")
+            throw ImageFileError.unsupported(LS("The FITS header has no RA/DEC, so there is no starting point for the search."))
         }
         let w = image.width, h = image.height, n = image.planeSize
         // Luminance of the star layer
@@ -486,7 +486,7 @@ enum PlateSolver {
             for i in 0..<n { L[i] += image.pixels[c * n + i] }
         }
         let detected = detect(L, width: w, height: h, maxStars: 150)
-        guard detected.count >= 8 else { throw ImageFileError.unsupported("Only \(detected.count) stars found in the image.") }
+        guard detected.count >= 8 else { throw ImageFileError.unsupported(LS("Only {0} stars found in the image.", detected.count)) }
         let scaleHint = hints.scale
         let fovDeg = Double(max(w, h)) * (scaleHint ?? 2.0) / 3600
         let radius = min(5, max(1.0, fovDeg * 1.2))
@@ -494,10 +494,10 @@ enum PlateSolver {
         let fovArea = Double(w * h) * pow((scaleHint ?? 2.0) / 3600, 2)
         let searchArea = Double.pi * radius * radius
         let top = Int(min(1200, max(120, 45 * searchArea / max(fovArea, 0.01))))
-        log(String(format: "Plate solve: %d stars detected, querying Gaia DR3 within %.1f° of RA %.3f Dec %.3f…",
+        log(String(format: LS("Plate solve: %d stars detected, querying Gaia DR3 within %.1f° of RA %.3f Dec %.3f…"),
                    detected.count, radius, ra0, dec0))
         let gaia = try await Gaia.cone(ra: ra0, dec: dec0, radius: radius, maxMag: 15, top: top, log: log)
-        guard gaia.count >= 10 else { throw ImageFileError.unsupported("Gaia returned only \(gaia.count) stars.") }
+        guard gaia.count >= 10 else { throw ImageFileError.unsupported(LS("Gaia returned only {0} stars.", gaia.count)) }
         let cat: [Pt] = gaia.compactMap { Tangent.project(ra: $0.ra, dec: $0.dec, ra0: ra0, dec0: dec0) }
         let imgTop = Array(detected.prefix(45))
         let imgPts = imgTop.map { Pt(x: $0.x, y: $0.y) }
@@ -535,7 +535,7 @@ enum PlateSolver {
             }
         }
         guard let start = best, start.1 >= 6 else {
-            throw ImageFileError.unsupported("No consistent star pattern found near the header position.")
+            throw ImageFileError.unsupported(LS("No consistent star pattern found near the header position."))
         }
         // Refine with an affine fit over all detected stars.
         var aff = start.0
@@ -573,9 +573,9 @@ enum WhiteReference: String, CaseIterable, Identifiable, Codable {
     /// For the closed menu button (the menu lists the full names).
     var short: String {
         switch self {
-        case .averageGalaxy: return "Average galaxy"
+        case .averageGalaxy: return LS("Average galaxy")
         case .g2v: return "G2V star"
-        case .fieldAverage: return "Field average"
+        case .fieldAverage: return LS("Field average")
         }
     }
 
@@ -729,12 +729,12 @@ enum SPCC {
             ratiosO.append((eO / eH) / (flux[2] / flux[1]))
         }
         guard ratiosS.count >= 5 else {
-            throw ImageFileError.unsupported("Only \(ratiosS.count) usable Gaia stars for color calibration.")
+            throw ImageFileError.unsupported(LS("Only {0} usable Gaia stars for color calibration.", ratiosS.count))
         }
         ratiosS.sort(); ratiosO.sort()
         let cal = StarCalibration(kS: ratiosS[ratiosS.count / 2], kO: ratiosO[ratiosO.count / 2], stars: ratiosS.count)
         let bandText = bands.map { String(format: "%.0f±%.0f", $0.center, $0.width / 2) }.joined(separator: " / ")
-        log(String(format: "SPCC: %d Gaia DR3 stars measured, %d with BP/RP spectra (bands %@ nm).",
+        log(String(format: LS("SPCC: %d Gaia DR3 stars measured, %d with BP/RP spectra (bands %@ nm)."),
                    cal.stars, usedSpectra, bandText))
         return cal
     }

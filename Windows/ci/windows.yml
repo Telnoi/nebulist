@@ -1,0 +1,288 @@
+# Nebulist — builds the command-line engine for Windows and Linux and checks that the Mac app still builds.
+# Runs on the 'windows' branch only (sent by ci-windows.sh), never on main. The build logs are written to
+# the 'ci-logs' branch so they can be read without signing in.
+name: Windows engine
+
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# a newer push stops a run that is still going
+concurrency:
+  group: windows-engine
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the log
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          "windows: swift setup failed" | Out-File -Encoding utf8 logs\windows.status
+          "Swift setup did not finish; see the run page." | Out-File -Encoding utf8 logs\windows.txt
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Swift (official installer from swift.org)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $log = "logs\windows.txt"
+          # Swift 6.0 cannot use the Windows SDK on GitHub's machines (10.0.26100); 6.3 can
+          "" | Out-File -Encoding utf8 $log
+          foreach ($v in "6.3.3", "6.3.2") {
+            $url = "https://download.swift.org/swift-$v-release/windows10/swift-$v-RELEASE/swift-$v-RELEASE-windows10.exe"
+            "Downloading $url" | Tee-Object -FilePath $log -Append
+            try { Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\swift.exe"; break }
+            catch { "  not available: $_" | Tee-Object -FilePath $log -Append }
+          }
+          "Installing…" | Tee-Object -FilePath $log -Append
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\swift.exe" -ArgumentList "/quiet", "/norestart", "/log", "$env:RUNNER_TEMP\swift-install.log" -Wait -PassThru
+          "Installer exit code: $($p.ExitCode)" | Tee-Object -FilePath $log -Append
+          Get-Content "$env:RUNNER_TEMP\swift-install.log" -Tail 25 -ErrorAction SilentlyContinue | Tee-Object -FilePath $log -Append
+          # the installer sets the paths for the user; hand them to the next steps
+          foreach ($scope in "User", "Machine") {
+            $path = [Environment]::GetEnvironmentVariable("Path", $scope)
+            if ($path) { $path.Split(";") | Where-Object { $_ -like "*Swift*" } | ForEach-Object { $_ | Add-Content $env:GITHUB_PATH; "PATH += $_" | Tee-Object -FilePath $log -Append } }
+            $sdk = [Environment]::GetEnvironmentVariable("SDKROOT", $scope)
+            if ($sdk) { "SDKROOT=$sdk" | Add-Content $env:GITHUB_ENV; "SDKROOT = $sdk" | Tee-Object -FilePath $log -Append }
+          }
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift" -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" } | Tee-Object -FilePath $log -Append
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $root = $env:GITHUB_WORKSPACE
+          $log = "$root\logs\windows.txt"
+          $code = 1
+          try {
+            swift --version *>&1 | Tee-Object -FilePath $log -Append
+            & "$root\Windows\sync.ps1" *>&1 | Tee-Object -FilePath $log -Append
+            Set-Location "$root\Windows"
+            swift build -c release *>&1 | Tee-Object -FilePath $log -Append
+            $code = $LASTEXITCODE
+            if ($code -eq 0) {
+              $bin = (swift build -c release --show-bin-path).Trim()
+              # the WebView2 loader goes next to the program (it is needed to start it)
+              Copy-Item "$root\Windows\Native\Window\vendor\lib\WebView2Loader.dll" $bin
+              & "$bin\nebulist.exe" --version *>&1 | Tee-Object -FilePath $log -Append
+              & "$bin\nebulist.exe" --self-test *>&1 | Tee-Object -FilePath $log -Append
+              if ($LASTEXITCODE -ne 0) { $code = 3 }
+
+              # the app: start it without a window, load a stack through its API, run steps 1-8, take screenshots
+              "--- app test ---" | Tee-Object -FilePath $log -Append
+              $stack = "$env:RUNNER_TEMP\apptest\Pelican_RGB.fits"
+              New-Item -ItemType Directory -Force (Split-Path $stack) | Out-Null
+              & "$bin\nebulist.exe" --make-test-stack $stack *>&1 | Tee-Object -FilePath $log -Append
+              $app = Start-Process -FilePath "$bin\nebulist.exe" -ArgumentList "--app", "--no-window", "--port", "8765" -PassThru `
+                       -RedirectStandardOutput "$env:RUNNER_TEMP\app-out.txt" -RedirectStandardError "$env:RUNNER_TEMP\app-err.txt"
+              Start-Sleep -Seconds 3
+              try {
+                $base = "http://127.0.0.1:8765"
+                Invoke-RestMethod -Method Post -Uri "$base/api/open" -ContentType "application/json" -Body (@{ paths = @($stack) } | ConvertTo-Json) | Out-Null
+                for ($i = 0; $i -lt 60; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.analysing) { break }; Start-Sleep -Milliseconds 500 }
+                "stacks: $($st.sources.Count), palette $($st.palette), can run: $($st.canRun)" | Tee-Object -FilePath $log -Append
+                Invoke-RestMethod -Method Post -Uri "$base/api/run" -ContentType "application/json" -Body '{"from":0,"through":7}' | Out-Null
+                Start-Sleep -Seconds 1
+                for ($i = 0; $i -lt 240; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.running) { break }; Start-Sleep -Milliseconds 500 }
+                $states = ($st.stages | Select-Object -First 8 | ForEach-Object { "$($_.id + 1):$($_.state)" }) -join " "
+                "app steps: $states" | Tee-Object -FilePath $log -Append
+                $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+                if (-not (Test-Path $edge)) { $edge = "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
+                foreach ($s in @(@{ n = "app-step1.png"; h = "step=0" }, @{ n = "app-step8.png"; h = "step=7" }, @{ n = "app-step4.png"; h = "step=3" })) {
+                  $out = "$root\logs\$($s.n)"
+                  $p = Start-Process -FilePath $edge -ArgumentList "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                         "--no-first-run", "--user-data-dir=$env:RUNNER_TEMP\edge-shot", "--window-size=1500,950",
+                         "--virtual-time-budget=6000", "--screenshot=$out", "$base/#$($s.h)" -PassThru
+                  # Edge's helper processes outlive it: wait for the picture, not for them
+                  for ($k = 0; $k -lt 60 -and -not (Test-Path $out); $k++) { Start-Sleep -Milliseconds 500 }
+                  Start-Sleep -Milliseconds 500
+                  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                  "screenshot $($s.n): $(Test-Path $out)" | Tee-Object -FilePath $log -Append
+                }
+                if (($st.stages | Where-Object { $_.id -le 7 -and $_.state -eq "failed" }).Count -gt 0) { $code = 6 }
+              } catch {
+                "APP TEST ERROR: $_" | Tee-Object -FilePath $log -Append
+                $code = 6
+              }
+              Get-Content "$env:RUNNER_TEMP\app-out.txt", "$env:RUNNER_TEMP\app-err.txt" -ErrorAction SilentlyContinue | Select-Object -Last 60 | Tee-Object -FilePath $log -Append
+              Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+
+              # the app's own window (WebView2): open it, load and run the stack, photograph the screen
+              "--- app window test ---" | Tee-Object -FilePath $log -Append
+              $win = Start-Process -FilePath "$bin\nebulist.exe" -ArgumentList "--app", "--port", "8766" -PassThru `
+                       -RedirectStandardOutput "$env:RUNNER_TEMP\win-out.txt" -RedirectStandardError "$env:RUNNER_TEMP\win-err.txt"
+              Start-Sleep -Seconds 6
+              try {
+                $base = "http://127.0.0.1:8766"
+                Invoke-RestMethod -Method Post -Uri "$base/api/open" -ContentType "application/json" -Body (@{ paths = @($stack) } | ConvertTo-Json) | Out-Null
+                for ($i = 0; $i -lt 60; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.analysing) { break }; Start-Sleep -Milliseconds 500 }
+                Invoke-RestMethod -Method Post -Uri "$base/api/run" -ContentType "application/json" -Body '{"from":0,"through":7}' | Out-Null
+                Start-Sleep -Seconds 1
+                for ($i = 0; $i -lt 240; $i++) { $st = Invoke-RestMethod "$base/api/state"; if (-not $st.running) { break }; Start-Sleep -Milliseconds 500 }
+                Start-Sleep -Seconds 3
+                Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                $bmp.Save("$root\logs\app-window.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                "screen: $($b.Width)x$($b.Height), window process running: $(-not $win.HasExited)" | Tee-Object -FilePath $log -Append
+              } catch {
+                "APP WINDOW TEST ERROR: $_" | Tee-Object -FilePath $log -Append
+              }
+              Get-Content "$env:RUNNER_TEMP\win-out.txt", "$env:RUNNER_TEMP\win-err.txt" -ErrorAction SilentlyContinue | Select-Object -First 12 | Tee-Object -FilePath $log -Append
+              Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue
+              Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+              $dist = "$root\dist\Nebulist-Windows"
+              New-Item -ItemType Directory -Force $dist | Out-Null
+              Copy-Item "$bin\nebulist.exe" $dist
+              Get-ChildItem "$bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $dist
+              Copy-Item "$root\Windows\Native\Window\vendor\lib\WebView2Loader.dll" $dist -ErrorAction SilentlyContinue
+              Copy-Item "$root\Windows\Native\Window\vendor\LICENSE-WebView2.txt" $dist -ErrorAction SilentlyContinue
+              # the Swift runtime and Foundation DLLs, so it runs on a PC without Swift
+              Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Runtimes\*\usr\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $dist -ErrorAction SilentlyContinue
+              Copy-Item "$root\LICENSE" $dist -ErrorAction SilentlyContinue
+            }
+          } catch {
+            "BUILD STEP ERROR: $_" | Tee-Object -FilePath $log -Append
+            $code = 5
+          }
+          "windows: $code" | Out-File -Encoding utf8 "$root\logs\windows.status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: logs-windows, path: logs }
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('dist/Nebulist-Windows/nebulist.exe') != ''
+        with: { name: Nebulist-Windows, path: dist/Nebulist-Windows }
+
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.0.3-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          mkdir -p logs
+          bash Windows/sync.sh 2>&1 | tee logs/linux.txt
+          cd Windows
+          set +e
+          swift build -c release 2>&1 | tee -a ../logs/linux.txt
+          code=${PIPESTATUS[0]}
+          if [ $code -eq 0 ]; then
+            .build/release/nebulist --version 2>&1 | tee -a ../logs/linux.txt
+            .build/release/nebulist --self-test 2>&1 | tee -a ../logs/linux.txt
+            [ ${PIPESTATUS[0]} -eq 0 ] || code=3
+          fi
+          echo "linux: $code" > ../logs/linux.status
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: logs-linux, path: logs }
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Mac app
+        run: |
+          mkdir -p logs
+          set +e
+          bash build.sh --native 2>&1 | tee logs/macos.txt
+          code=${PIPESTATUS[0]}
+          # the same command-line tool, built against Apple's own frameworks (no stand-ins), for comparison
+          files=$(grep -v '^#' Windows/core-files.txt | sed '/^$/d; s#^#Sources/#' | tr '\n' ' ')
+          bash Windows/web-assets.sh
+          swiftc -O -swift-version 5 -parse-as-library -target "$(uname -m)-apple-macos13.0" \
+            -module-cache-path build/obj/cli-cache \
+            $files Windows/Core/*.swift Windows/Core/App/*.swift Windows/Core/Generated/*.swift \
+            -o build/nebulist-cli 2>&1 | tee logs/macos-cli.txt
+          if [ ${PIPESTATUS[0]} -eq 0 ]; then
+            ./build/nebulist-cli --self-test 2>&1 | tee -a logs/macos-cli.txt
+            [ ${PIPESTATUS[0]} -eq 0 ] || code=3
+          else
+            code=4
+          fi
+          echo "macos: $code" > logs/macos.status
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: logs-macos, path: logs }
+
+  logs:
+    needs: [windows, linux, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: in, pattern: logs-*, merge-multiple: true }
+      - uses: actions/checkout@v4
+        with: { path: src, sparse-checkout: Info.plist, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: Nebulist-Windows, path: win/Nebulist }
+      - name: Publish the logs to the ci-logs branch
+        run: |
+          mkdir out && cp in/* out/ 2>/dev/null || true
+          # the Windows app as one zip (a preview build), next to the logs
+          if [ -f win/Nebulist/nebulist.exe ]; then
+            ver=$(grep -A1 CFBundleShortVersionString src/Info.plist | tail -1 | sed -E 's/.*<string>(.*)<\/string>.*/\1/')
+            printf '%s\r\n' "Nebulist ${ver} for Windows - preview" "" \
+              "Unzip this folder anywhere and double-click nebulist.exe: Nebulist opens in its own window." \
+              "Needs Windows 10 or 11 (64-bit) with the Microsoft Edge WebView2 Runtime (built into Windows 11 and current Windows 10)." \
+              "Windows may warn that the app is from an unknown publisher: More info > Run anyway." \
+              "" "Preview: the workflow, Processing with Undo, Redo and history, the tool windows, and projects and recipes" \
+              "shared with the Mac app. The Star composer and other later steps are in the Mac app only for now." \
+              "" "Licence: GNU GPL v3.0 or later. Source: https://github.com/${GITHUB_REPOSITORY}" > win/Nebulist/README.txt
+            (cd win && zip -qr "../out/Nebulist-${ver}-Windows-preview.zip" Nebulist)
+          fi
+          cd out
+          {
+            echo "commit: ${GITHUB_SHA}"
+            echo "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            date -u +"time: %Y-%m-%d %H:%M UTC"
+            cat *.status 2>/dev/null
+            echo "--- results (mean of each image; Mac with Apple's frameworks / Windows / Linux) ---"
+            python3 - <<'PY'
+          import re
+          runs = {"mac": "macos-cli.txt", "win": "windows.txt", "linux": "linux.txt"}
+          res = {}
+          for k, f in runs.items():
+              try:
+                  for line in open(f, encoding="utf-8", errors="replace"):
+                      m = re.match(r"result (.+?): (\S+) mean ([0-9.]+)", line.strip())
+                      if m: res.setdefault(m.group(1), {})[k] = float(m.group(3))
+              except FileNotFoundError:
+                  pass
+          worst = 0.0
+          for name in sorted(res):
+              v = res[name]; base = v.get("mac")
+              cells = []
+              for k in ("mac", "win", "linux"):
+                  if k not in v: cells.append(f"{k} -"); continue
+                  d = "" if base is None or k == "mac" else f" (Δ {abs(v[k] - base):.1e})"
+                  if base is not None and k != "mac": worst = max(worst, abs(v[k] - base))
+                  cells.append(f"{k} {v[k]:.6f}{d}")
+              print(f"{name:34} " + "  ".join(cells))
+          print(f"largest difference from the Mac: {worst:.1e}" if res else "no results")
+          PY
+            echo "--- first errors ---"
+            grep -h -m 40 "error:" windows.txt linux.txt macos.txt macos-cli.txt 2>/dev/null || echo "none"
+          } > summary.txt
+          git init -q -b ci-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "CI logs for ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" ci-logs
+      - name: Fail if a build failed
+        run: |
+          cat out/*.status
+          ! grep -v ": 0" out/*.status

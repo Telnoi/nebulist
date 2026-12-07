@@ -584,7 +584,7 @@ enum SignatureImages {
 enum SignatureAI {
     /// The local neural network (llama.cpp + Qwen2.5 1.5B) is installed and can be used.
     static var available: Bool { LocalAI.ready }
-    static var engineName: String { available ? "local AI model (\(LocalAI.modelName), llama.cpp)" : "built-in generator" }
+    static var engineName: String { available ? "local AI model (\(LocalAI.modelName), llama.cpp)" : LS("built-in generator") }
 
     static func instructions(fonts: [String]) -> String {
         """
@@ -855,7 +855,7 @@ final class SignatureModel: ObservableObject {
     func saveAsDefault() {
         guard let d = try? JSONEncoder().encode(spec) else { return }
         UserDefaults.standard.set(d, forKey: Self.defaultKey)
-        status = "Saved as the default signature (look and position). It is used next time, and new designs are placed there."
+        status = LS("Saved as the default signature (look and position). It is used next time, and new designs are placed there.")
         objectWillChange.send()
     }
 
@@ -863,7 +863,7 @@ final class SignatureModel: ObservableObject {
         guard var d = Self.savedDefault else { return }
         d.id = UUID()
         spec = d
-        status = "Default signature restored."
+        status = LS("Default signature restored.")
     }
 
     /// New designs sit in the bottom right, or where the saved default sits.
@@ -888,31 +888,31 @@ final class SignatureModel: ObservableObject {
         let fonts = SignatureFonts.installed
         guard SignatureAI.available else {
             designs = placeNew(SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts))
-            status = "\(designs.count) designs by the built-in generator (install the local AI model for AI designs)."
+            status = LS("{0} designs by the built-in generator (install the local AI model for AI designs).", designs.count)
             if let first = designs.first { spec = first }
             await renderThumbnails()
             await renderPreview()
             return
         }
-        busy = "Designing signatures with the local AI model…"
+        busy = LS("Designing signatures with the local AI model…")
         defer { busy = nil }
         do {
-            let text = try await Jobs.run("Designing signatures (local AI)") {
+            let text = try await Jobs.run(LS("Designing signatures (local AI)")) {
                 try await SignatureAI.ask(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
             }
             if let specs = SignatureAI.parse(text, name: name), !specs.isEmpty {
                 designs = specs
-                status = "\(designs.count) designs by the \(SignatureAI.engineName). Pick one, then fine-tune it. Generate again for new ideas."
+                status = LS("{0} designs by the {1}. Pick one, then fine-tune it. Generate again for new ideas.", designs.count, SignatureAI.engineName)
             } else {
                 designs = SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
-                status = "The local AI model gave no usable answer; designs by the built-in generator."
+                status = LS("The local AI model gave no usable answer; designs by the built-in generator.")
             }
         } catch is AbortError {
-            status = "Stopped with Esc."
+            status = LS("Stopped with Esc.")
             return
         } catch {
             designs = SignatureAI.builtIn(prompt: prompt, name: name, subtitle: subtitle, fonts: fonts)
-            status = "The local AI model could not run (\(error.localizedDescription)); designs by the built-in generator."
+            status = LS("The local AI model could not run ({0}); designs by the built-in generator.", error.localizedDescription)
         }
         designs = placeNew(designs)
         if let first = designs.first { spec = first }
@@ -930,19 +930,19 @@ final class SignatureModel: ObservableObject {
             await save(proc: proc, comp: comp, pipe: pipe, to: url, which: .final)
             guard saved, signedFinal == url else { return }
             await save(proc: proc, comp: comp, pipe: pipe, to: starlessURL, which: .starless)
-            if signedStarless == starlessURL { status = "Saved \(url.lastPathComponent) and \(starlessURL.lastPathComponent)." }
+            if signedStarless == starlessURL { status = LS("Saved {0} and {1}.", url.lastPathComponent, starlessURL.lastPathComponent) }
         } else {
             await save(proc: proc, comp: comp, pipe: pipe, to: url, which: source)
         }
     }
 
     private func save(proc: Processor, comp: StarComposerModel, pipe: Pipeline, to url: URL, which: SignatureSource) async {
-        guard let base = await loadBase(proc: proc, comp: comp, which) else { status = "No image to sign."; return }
-        busy = "Rendering full resolution…"
+        guard let base = await loadBase(proc: proc, comp: comp, which) else { status = LS("No image to sign."); return }
+        busy = LS("Rendering full resolution…")
         defer { busy = nil }
         let s = spec
         do {
-            try await Jobs.run("Rendering the signed image") {
+            try await Jobs.run(LS("Rendering the signed image")) {
                 var img = SignatureRenderer.apply(s, to: base)
                 img.header = base.header
                 switch url.pathExtension.lowercased() {
@@ -954,21 +954,21 @@ final class SignatureModel: ObservableObject {
             saved = true
             if which == .starless { signedStarless = url } else { signedFinal = url }
             signedWith = (spec, source, baseIdentity(proc: proc, comp: comp))
-            status = "Saved \(url.lastPathComponent)."
+            status = LS("Saved {0}.", url.lastPathComponent)
             pipe.addLog("Signature builder: saved \(url.path)")
         } catch is AbortError {
-            status = "Saving stopped with Esc (the file may be incomplete)."
+            status = LS("Saving stopped with Esc (the file may be incomplete).")
         } catch {
-            status = "Saving failed: \(error.localizedDescription)"
+            status = LS("Saving failed: {0}", error.localizedDescription)
         }
     }
 
     nonisolated static func write8(_ img: AstroImage, to url: URL, jpeg: Bool) throws {
-        guard let cg = Preview.render(img, display: .none) else { throw ImageFileError.io("Could not render the image.") }
+        guard let cg = Preview.render(img, display: .none) else { throw ImageFileError.io(LS("Could not render the image.")) }
         let type = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { throw ImageFileError.io("Could not write \(url.lastPathComponent).") }
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { throw ImageFileError.io(LS("Could not write {0}.", url.lastPathComponent)) }
         CGImageDestinationAddImage(dest, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary : nil)
-        guard CGImageDestinationFinalize(dest) else { throw ImageFileError.io("Could not write \(url.lastPathComponent).") }
+        guard CGImageDestinationFinalize(dest) else { throw ImageFileError.io(LS("Could not write {0}.", url.lastPathComponent)) }
     }
 }
 
@@ -992,7 +992,7 @@ struct SignatureView: View {
             SignaturePlacementView(sig: sig,
                         placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
                             ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 12) first, or choose the starless image."
-                                                               : "Run Processing (step 11) first."))
+                                                               : LS("Run Processing (step 11) first.")))
             Divider()
             Form { controls }
                 .formStyle(.grouped)
@@ -1009,16 +1009,16 @@ struct SignatureView: View {
                 askInstall = true
             }
         }
-        .alert("Download the local AI model now?", isPresented: $askInstall) {
-            Button("Download now") {
+        .alert(LS("Download the local AI model now?"), isPresented: $askInstall) {
+            Button(LS("Download now")) {
                 generateAfterAsk = false
                 Task { await installer.install() }
             }
-            Button("Not now", role: .cancel) {
+            Button(LS("Not now"), role: .cancel) {
                 if generateAfterAsk { generateAfterAsk = false; generateNow() }
             }
         } message: {
-            Text("The Signature builder designs signatures with a small neural network that runs on this computer (\(LocalAI.modelName) with llama.cpp). It is downloaded once, about 1.2 GB, and then works offline. Without it a simple built-in generator is used.\n\nYou can also install or remove it later in Settings.")
+            Text(LS("The Signature builder designs signatures with a small neural network that runs on this computer ({0} with llama.cpp). It is downloaded once, about 1.2 GB, and then works offline. Without it a simple built-in generator is used.\n\nYou can also install or remove it later in Settings.", LocalAI.modelName))
         }
         .task(id: sig.spec) {
             try? await Task.sleep(nanoseconds: 120_000_000)
@@ -1049,38 +1049,38 @@ struct SignatureView: View {
                     pipe.selectedItem = "Final"
                 }
             } label: {
-                Label("Next step: Social Media", systemImage: "arrow.right").frame(maxWidth: .infinity)
+                Label(LS("Next step: Social Media"), systemImage: "arrow.right").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .tint(sig.sourceAvailable(sig.source, proc: proc, comp: comp) ? Color.accentColor : Color.gray)
             .disabled(sig.busy != nil)
-            .info("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 14) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats.")
+            .info(LS("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 14) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats."))
         }
-        Section("Image") {
+        Section(LS("Image")) {
             IPicker("Sign", selection: $sig.source) {
                 ForEach(SignatureSource.allCases) { s in
-                    Text(s.rawValue).tag(s)
+                    Text(LS(s.rawValue)).tag(s)
                 }
             }
             if !sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
-                Text(sig.source == .starless ? "No processed image yet (step 11)."
-                     : sig.source == .final || proc.full != nil ? "No final image yet: save it in Star composer (step 12)."
-                     : "Both need the final image (step 12) and the starless image (step 11).")
+                Text(sig.source == .starless ? LS("No processed image yet (step 11).")
+                     : sig.source == .final || proc.full != nil ? LS("No final image yet: save it in Star composer (step 12).")
+                     : LS("Both need the final image (step 12) and the starless image (step 11)."))
                     .font(.caption).foregroundStyle(.orange)
             }
             // label and buttons on one line, the file name on its own line below (never squeezed)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Signature file")
+                    Text(LS("Signature file"))
                         .lineLimit(1)
                         .fixedSize()
-                    InfoButton(text: "Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back.")
+                    InfoButton(text: LS("Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back."))
                     Spacer(minLength: 8)
                     if sig.spec.imagePath != nil {
-                        Button("Remove") { sig.spec.imagePath = nil }
+                        Button(LS("Remove")) { sig.spec.imagePath = nil }
                             .fixedSize()
                     }
-                    Button(sig.spec.imagePath == nil ? "Load from file…" : "Replace…") { loadSignatureFile() }
+                    Button(sig.spec.imagePath == nil ? LS("Load from file…") : LS("Replace…")) { loadSignatureFile() }
                         .fixedSize()
                 }
                 if let p = sig.spec.imagePath {
@@ -1091,7 +1091,7 @@ struct SignatureView: View {
                 }
             }
             if let p = sig.spec.imagePath, !FileManager.default.fileExists(atPath: p) {
-                Text("The signature file was moved or deleted; load it again.").font(.caption).foregroundStyle(.orange)
+                Text(LS("The signature file was moved or deleted; load it again.")).font(.caption).foregroundStyle(.orange)
             }
         }
         if sig.spec.usesImage {
@@ -1100,11 +1100,11 @@ struct SignatureView: View {
             designControls
         }
         placementControls
-        Section("Save") {
+        Section(LS("Save")) {
             HStack {
-                Button("TIFF (16 bit)…") { save("tif") }
-                Button("PNG…") { save("png") }
-                Button("JPEG…") { save("jpg") }
+                Button(LS("TIFF (16 bit)…")) { save("tif") }
+                Button(LS("PNG…")) { save("png") }
+                Button(LS("JPEG…")) { save("jpg") }
             }
             .disabled(sig.busy != nil || !sig.sourceAvailable(sig.source, proc: proc, comp: comp))
             if let b = sig.busy { Text(b).font(.caption) }
@@ -1128,21 +1128,21 @@ struct SignatureView: View {
                     generateNow()
                 }
             } label: {
-                Label("Generate designs", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                Label(LS("Generate designs"), systemImage: "wand.and.stars").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .disabled(sig.busy != nil)
-            Text("Designs by: \(SignatureAI.engineName)").font(.caption).foregroundStyle(.secondary)
+            Text(LS("Designs by: {0}", SignatureAI.engineName)).font(.caption).foregroundStyle(.secondary)
             localAIControls
         } header: {
-            Text("AI signature designs")
+            Text(LS("AI signature designs"))
         } footer: {
             Text(SignatureAI.available
-                 ? "A small open neural network (\(LocalAI.modelName), Apache-2.0) runs on this computer with llama.cpp and turns your description into four designs. It works on any recent Mac, without Apple Intelligence, and nothing leaves the computer. Each Generate gives new ideas."
-                 : "The local AI model is installed once in Settings (about 1.2 GB). Until then a built-in generator reads the style words of your description (e.g. script, modern, classic, gold, blue, glow, comet, constellation, left, small).")
+                 ? LS("A small open neural network ({0}, Apache-2.0) runs on this computer with llama.cpp and turns your description into four designs. It works on any recent Mac, without Apple Intelligence, and nothing leaves the computer. Each Generate gives new ideas.", LocalAI.modelName)
+                 : LS("The local AI model is installed once in Settings (about 1.2 GB). Until then a built-in generator reads the style words of your description (e.g. script, modern, classic, gold, blue, glow, comet, constellation, left, small)."))
         }
         if !sig.designs.isEmpty {
-            Section("Designs") {
+            Section(LS("Designs")) {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(sig.designs) { d in
                         Button {
@@ -1163,7 +1163,7 @@ struct SignatureView: View {
                 }
             }
         }
-        Section("Fine-tune") {
+        Section(LS("Fine-tune")) {
             ITextField("Text", text: $sig.spec.title)
             ITextField("Second line", text: $sig.spec.subtitle)
             IPicker("Font", selection: $sig.spec.font) {
@@ -1174,23 +1174,23 @@ struct SignatureView: View {
             }
             IToggle("Italic", isOn: $sig.spec.italic)
             IToggle("Capitals", isOn: $sig.spec.uppercase)
-            SliderRow(label: "Size (% of height)", value: $sig.spec.size, range: 1...12, format: "%.1f")
-            SliderRow(label: "Second line size", value: $sig.spec.subtitleScale, range: 0.25...1, format: "%.2f")
-            ColorPicker("Colour", selection: Binding(
+            SliderRow(label: LS("Size (% of height)"), value: $sig.spec.size, range: 1...12, format: "%.1f")
+            SliderRow(label: LS("Second line size"), value: $sig.spec.subtitleScale, range: 0.25...1, format: "%.2f")
+            ColorPicker(LS("Colour"), selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.color)) },
                 set: { sig.spec.color = NSColor($0).hexString }), supportsOpacity: false)
-            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -90...90, format: "%.0f")
-            SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
-            SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
-            SliderRow(label: "Glow size", value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
-            ColorPicker("Glow colour", selection: Binding(
+            SliderRow(label: LS("Rotation (°)"), value: $sig.spec.rotation, range: -90...90, format: "%.0f")
+            SliderRow(label: LS("Opacity"), value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
+            SliderRow(label: LS("Glow"), value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            SliderRow(label: LS("Glow size"), value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
+            ColorPicker(LS("Glow colour"), selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
                 set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
             IToggle("Shadow", isOn: $sig.spec.shadow)
-            SliderRow(label: "Shadow size", value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
-            SliderRow(label: "Letter spacing", value: $sig.spec.tracking, range: 0...0.6, format: "%.2f")
+            SliderRow(label: LS("Shadow size"), value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
+            SliderRow(label: LS("Letter spacing"), value: $sig.spec.tracking, range: 0...0.6, format: "%.2f")
             IPicker("Ornament", selection: $sig.spec.ornament) {
-                ForEach(SignatureOrnament.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(SignatureOrnament.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
         }
     }
@@ -1200,73 +1200,73 @@ struct SignatureView: View {
     @ViewBuilder private var imageControls: some View {
         Section {
             IPicker("Background", selection: $sig.spec.imageBackground,
-                    info: "How the signature is cut out of its picture. Automatic uses the file's transparency if it has any, otherwise it removes the paper (white or black, judged from the border).") {
-                ForEach(SignatureImageBackground.allCases) { Text($0.rawValue).tag($0) }
+                    info: LS("How the signature is cut out of its picture. Automatic uses the file's transparency if it has any, otherwise it removes the paper (white or black, judged from the border).")) {
+                ForEach(SignatureImageBackground.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             if let p = sig.spec.imagePath, sig.spec.imageBackground == .auto {
-                Text("Detected: " + SignatureImages.detected(p).rawValue.lowercased())
+                Text(LS("Detected: ") + SignatureImages.detected(p).rawValue.lowercased())
                     .font(.caption).foregroundStyle(.secondary)
             }
-            SliderRow(label: "Paper removal", value: $sig.spec.inkThreshold, range: 0...0.9, format: "%.2f",
-                      info: "How strongly the background is removed. Raise it if grey paper, shadows or JPEG noise remain around the signature; lower it if thin or light strokes disappear.")
-            SliderRow(label: "Edge softness", value: $sig.spec.inkSoftness, range: 0.02...1, format: "%.2f",
-                      info: "Low values give crisp, hard stroke edges; higher values keep the soft, anti-aliased edges and light pen pressure.")
+            SliderRow(label: LS("Paper removal"), value: $sig.spec.inkThreshold, range: 0...0.9, format: "%.2f",
+                      info: LS("How strongly the background is removed. Raise it if grey paper, shadows or JPEG noise remain around the signature; lower it if thin or light strokes disappear."))
+            SliderRow(label: LS("Edge softness"), value: $sig.spec.inkSoftness, range: 0.02...1, format: "%.2f",
+                      info: LS("Low values give crisp, hard stroke edges; higher values keep the soft, anti-aliased edges and light pen pressure."))
             IToggle("Recolour the ink", isOn: $sig.spec.recolour,
                     info: "Paints the signature in one colour (usually white, silver or gold so it reads on the dark sky). Off keeps the colours of the file; dark ink from paper is then lifted so it stays visible.")
             if sig.spec.recolour {
-                ColorPicker("Ink colour", selection: Binding(
+                ColorPicker(LS("Ink colour"), selection: Binding(
                     get: { Color(nsColor: NSColor(hex: sig.spec.color)) },
                     set: { sig.spec.color = NSColor($0).hexString }), supportsOpacity: false)
-                    .info("Colour the signature is painted in.")
+                    .info(LS("Colour the signature is painted in."))
             }
-            SliderRow(label: "Size (% of width)", value: $sig.spec.imageWidth, range: 3...60, format: "%.0f",
-                      info: "Width of the signature as a share of the image width, so it looks the same at any resolution.")
-            SliderRow(label: "Rotation (°)", value: $sig.spec.rotation, range: -90...90, format: "%.0f",
-                      info: "Turns the signature, for example to level a scanned signature or give it a slight upward slant.")
-            SliderRow(label: "Opacity", value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
-            SliderRow(label: "Glow", value: $sig.spec.glow, range: 0...1, format: "%.2f")
-            SliderRow(label: "Glow size", value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
-            ColorPicker("Glow colour", selection: Binding(
+            SliderRow(label: LS("Size (% of width)"), value: $sig.spec.imageWidth, range: 3...60, format: "%.0f",
+                      info: LS("Width of the signature as a share of the image width, so it looks the same at any resolution."))
+            SliderRow(label: LS("Rotation (°)"), value: $sig.spec.rotation, range: -90...90, format: "%.0f",
+                      info: LS("Turns the signature, for example to level a scanned signature or give it a slight upward slant."))
+            SliderRow(label: LS("Opacity"), value: $sig.spec.opacity, range: 0.2...1, format: "%.2f")
+            SliderRow(label: LS("Glow"), value: $sig.spec.glow, range: 0...1, format: "%.2f")
+            SliderRow(label: LS("Glow size"), value: sig.glowSizeBinding, range: 0...3, format: "%.2f")
+            ColorPicker(LS("Glow colour"), selection: Binding(
                 get: { Color(nsColor: NSColor(hex: sig.spec.glowColor)) },
                 set: { sig.spec.glowColor = NSColor($0).hexString }), supportsOpacity: false)
-                .info(key: "Glow colour")
+                .info(key: LS("Glow colour"))
             IToggle("Shadow", isOn: $sig.spec.shadow)
-            SliderRow(label: "Shadow size", value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
+            SliderRow(label: LS("Shadow size"), value: sig.shadowSizeBinding, range: 0...3, format: "%.2f")
         } header: {
-            Text("Signature image")
+            Text(LS("Signature image"))
         }
     }
 
     // MARK: Placement and default (both kinds)
 
     @ViewBuilder private var placementControls: some View {
-        Section("Placement") {
+        Section(LS("Placement")) {
             IPicker("Position", selection: Binding(
                 get: { sig.spec.position },
                 set: { sig.spec.position = $0; sig.spec.centerX = nil; sig.spec.centerY = nil })) {
-                ForEach(SignaturePosition.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(SignaturePosition.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             if sig.spec.isPlacedFreely {
                 HStack {
-                    Text("Placed by dragging.").font(.caption).foregroundStyle(.secondary)
+                    Text(LS("Placed by dragging.")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Back to bottom right") {
+                    Button(LS("Back to bottom right")) {
                         sig.spec.position = .bottomRight; sig.spec.centerX = nil; sig.spec.centerY = nil
                     }
                     .font(.caption)
                 }
             } else {
-                SliderRow(label: "Margin (% of height)", value: $sig.spec.margin, range: 0.5...12, format: "%.1f")
+                SliderRow(label: LS("Margin (% of height)"), value: $sig.spec.margin, range: 0.5...12, format: "%.1f")
             }
             HStack {
                 Button {
                     sig.saveAsDefault()
                 } label: {
-                    Label("Save as default", systemImage: "star")
+                    Label(LS("Save as default"), systemImage: "star")
                 }
-                .info("Keeps this signature (text and fonts, or the signature file with its settings, plus colours, effects and position) as your default. It is shown when you open the Signature builder, and newly generated designs are placed where it sits.")
+                .info(LS("Keeps this signature (text and fonts, or the signature file with its settings, plus colours, effects and position) as your default. It is shown when you open the Signature builder, and newly generated designs are placed where it sits."))
                 if sig.hasDefault {
-                    Button("Use default") { sig.useDefault() }
+                    Button(LS("Use default")) { sig.useDefault() }
                 }
             }
         }
@@ -1276,16 +1276,16 @@ struct SignatureView: View {
     @ViewBuilder private var localAIControls: some View {
         let _ = installer.revision
         if let p = installer.progress {
-            ProgressView(value: p) { Text(installer.status ?? "Installing…").font(.caption) }
+            ProgressView(value: p) { Text(installer.status ?? LS("Installing…")).font(.caption) }
         } else if !LocalAI.ready {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text("The local AI model is not installed, so the designs come from the simple built-in generator.")
+                Text(LS("The local AI model is not installed, so the designs come from the simple built-in generator."))
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button("Download now…") { askInstall = true }
-                Button("Settings…") { openSettings(.ai) }
+                Button(LS("Download now…")) { askInstall = true }
+                Button(LS("Settings…")) { openSettings(.ai) }
             }
             .font(.caption)
         } else if let s = installer.status {
@@ -1299,7 +1299,7 @@ struct SignatureView: View {
     private func loadSignatureFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic, .image]
-        panel.message = "Choose your signature (PNG with transparency, or a scan / photo on paper)"
+        panel.message = LS("Choose your signature (PNG with transparency, or a scan / photo on paper)")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         sig.spec.imagePath = url.path
         sig.spec.imageBackground = .auto
@@ -1317,7 +1317,7 @@ struct SignatureView: View {
         let base = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
         panel.nameFieldStringValue = "\(base.isEmpty ? "SHO" : base)_signed.\(ext)"
         if sig.source == .both {
-            panel.message = "The version with stars is saved under this name, the starless one next to it with “_starless” added."
+            panel.message = LS("The version with stars is saved under this name, the starless one next to it with “_starless” added.")
         }
         if let dir = comp.savedURL?.deletingLastPathComponent() ?? proc.sourceURL?.deletingLastPathComponent() { panel.directoryURL = dir }
         if panel.runModal() == .OK, let url = panel.url {
@@ -1424,7 +1424,7 @@ struct SignaturePlacementView: View {
 
     @ViewBuilder private var hint: some View {
         if sig.preview != nil {
-            Text("Drag to move · corners to resize · top handle to turn (⇧ snaps to 15°)")
+            Text(LS("Drag to move · corners to resize · top handle to turn (⇧ snaps to 15°)"))
                 .font(.caption)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.regularMaterial, in: Capsule())
@@ -1501,7 +1501,7 @@ struct SignaturePlacementView: View {
             .overlay(outline)
             .hoverCursor(.openHand)
             .gesture(moveGesture(L))
-            .help("Drag to move the signature")
+            .help(LS("Drag to move the signature"))
     }
 
     /// Resize handle in corner `i` (0 top left, 1 top right, 2 bottom left, 3 bottom right).
@@ -1517,7 +1517,7 @@ struct SignaturePlacementView: View {
             .offset(x: sx * L.bw / 2, y: sy * L.bh / 2)
             .hoverCursor(.crosshair)
             .gesture(scaleGesture(origin: L.c))
-            .help("Drag to make the signature larger or smaller")
+            .help(LS("Drag to make the signature larger or smaller"))
     }
 
     /// Turn handle above the top edge, on a short stem.
@@ -1540,7 +1540,7 @@ struct SignaturePlacementView: View {
                 .offset(y: -L.bh / 2 - 23)
                 .hoverCursor(.pointingHand)
                 .gesture(rotateGesture(origin: L.c))
-                .help("Drag to turn the signature (hold ⇧ for 15° steps)")
+                .help(LS("Drag to turn the signature (hold ⇧ for 15° steps)"))
         }
     }
 
@@ -1627,8 +1627,8 @@ struct SignaturePlacementView: View {
     private var quickPanel: some View {
         VStack(alignment: .leading, spacing: 3) {
             quickSlider("Opacity", $sig.spec.opacity, 0.2...1)
-            quickSlider("Glow size", sig.glowSizeBinding, 0...3)
-            quickSlider("Shadow size", sig.shadowSizeBinding, 0...3)
+            quickSlider(LS("Glow size"), sig.glowSizeBinding, 0...3)
+            quickSlider(LS("Shadow size"), sig.shadowSizeBinding, 0...3)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))

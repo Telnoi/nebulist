@@ -69,11 +69,11 @@ final class XPSDFile {
         defer { try? fh.close() }
         guard let sig = try fh.read(upToCount: 16), sig.count == 16,
               String(decoding: sig.prefix(8), as: UTF8.self) == "XPSD0100" else {
-            throw XPSDError.invalid("\(url.lastPathComponent) is not an XPSD file.")
+            throw XPSDError.invalid(LS("{0} is not an XPSD file.", url.lastPathComponent))
         }
         let xmlLength = Int(sig[8]) | Int(sig[9]) << 8 | Int(sig[10]) << 16 | Int(sig[11]) << 24
         guard xmlLength > 0, xmlLength < 10_000_000, let xmlData = try fh.read(upToCount: xmlLength) else {
-            throw XPSDError.invalid("Bad XPSD header in \(url.lastPathComponent).")
+            throw XPSDError.invalid(LS("Bad XPSD header in {0}.", url.lastPathComponent))
         }
         let xml = String(decoding: xmlData, as: UTF8.self)
 
@@ -97,7 +97,7 @@ final class XPSDFile {
         identifier = text("DatabaseIdentifier")
         guard let data = element("Data").first,
               let pos = attr(data, "position").flatMap({ UInt64($0) }) else {
-            throw XPSDError.invalid("No data section in \(url.lastPathComponent).")
+            throw XPSDError.invalid(LS("No data section in {0}.", url.lastPathComponent))
         }
         dataPosition = pos
         let range = (attr(data, "magnitudeRange") ?? "-2,30").split(separator: ",").compactMap { Double($0) }
@@ -131,7 +131,7 @@ final class XPSDFile {
                         centerRA: c.first ?? 0, centerDec: c.count > 1 ? c[1] : 0,
                         rootPosition: root, nodeCount: n)
         }
-        guard !trees.isEmpty else { throw XPSDError.invalid("No index trees in \(url.lastPathComponent).") }
+        guard !trees.isEmpty else { throw XPSDError.invalid(LS("No index trees in {0}.", url.lastPathComponent)) }
     }
 
     // MARK: Index
@@ -141,7 +141,7 @@ final class XPSDFile {
         try fh.seek(toOffset: trees[t].rootPosition)
         let bytes = trees[t].nodeCount * 48
         guard let d = try fh.read(upToCount: bytes), d.count == bytes else {
-            throw XPSDError.invalid("Truncated index in \(url.lastPathComponent).")
+            throw XPSDError.invalid(LS("Truncated index in {0}.", url.lastPathComponent))
         }
         var nodes: [Node] = []
         nodes.reserveCapacity(trees[t].nodeCount)
@@ -205,7 +205,7 @@ final class XPSDFile {
         var produced = 0
         if codec == "zlib" {
             // zlib stream: skip the 2-byte header; Compression's ZLIB decoder reads raw deflate.
-            guard src.count > 6 else { throw XPSDError.invalid("Bad compressed block.") }
+            guard src.count > 6 else { throw XPSDError.invalid(LS("Bad compressed block.")) }
             produced = out.withUnsafeMutableBytes { dst in
                 src.withUnsafeBytes { s in
                     compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, size,
@@ -222,9 +222,9 @@ final class XPSDFile {
                 }
             }
         } else {
-            throw XPSDError.invalid("Compression \(codec) is not supported (\(url.lastPathComponent)).")
+            throw XPSDError.invalid(LS("Compression {0} is not supported ({1}).", codec, url.lastPathComponent))
         }
-        guard produced == size else { throw XPSDError.invalid("Could not decompress a block of \(url.lastPathComponent).") }
+        guard produced == size else { throw XPSDError.invalid(LS("Could not decompress a block of {0}.", url.lastPathComponent)) }
         if !shuffled || itemSize <= 1 { return out }
         // Undo byte shuffling: byte j of every item is stored contiguously.
         let n = size / itemSize
@@ -374,12 +374,12 @@ enum GaiaLocal {
     static var summary: [String] {
         folders.map { folder in
             let f = files(in: folder)
-            if f.isEmpty { return "\(folder.path): no Gaia .xpsd files" }
+            if f.isEmpty { return LS("{0}: no Gaia .xpsd files", folder.path) }
             let ids = Set(f.map(\.identifier)).sorted().joined(separator: ", ")
             let lo = f.map(\.magLow).min() ?? 0, hi = f.map(\.magHigh).max() ?? 0
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let shown = folder.path.hasPrefix(home) ? "~" + folder.path.dropFirst(home.count) : folder.path
-            return String(format: "%@: %d file%@ (G %.1f…%.1f%@) in %@", ids, f.count, f.count == 1 ? "" : "s", lo, hi,
+            return String(format: LS("%@: %d file%@ (G %.1f…%.1f%@) in %@"), ids, f.count, f.count == 1 ? "" : "s", lo, hi,
                           f.contains(where: \.hasSpectrum) ? ", with BP/RP spectra" : "", shown)
         }
     }

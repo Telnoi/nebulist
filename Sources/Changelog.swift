@@ -24,6 +24,39 @@ struct ChangeRelease: Identifiable {
 enum Changelog {
     static let releases: [ChangeRelease] = [
         ChangeRelease(
+            version: "1.2.0", date: "December 2026",
+            summary: "Changes compared with 1.1.0: Undo and Redo for every step in Processing, with a history to jump back to any step, a resizable settings panel, fixes in Curves, Vector Color Grading and Local Contrast & Texture, a calmer title bar, American spelling, and projects and recipes ready for the coming Windows version.",
+            groups: [
+                ("Processing", [
+                    "Undo and Redo for the whole of Processing (⌘Z / ⇧⌘Z, and buttons above the preview): every applied step can be taken back and redone, separately from each tool window's own Undo.",
+                    "History menu next to Undo and Redo: lists every step and jumps back (or forward) to any of them. The history is kept in memory in compressed form, so it stays fast without using much memory.",
+                    "Recipes work with the new history: the steps of an automatic run can be undone one by one afterwards.",
+                    "The settings panel of the tool windows can be made wider or narrower by dragging its edge. Labels wrap between words and never take more than two lines.",
+                    "Local Contrast & Texture: Range Limiting responds much faster.",
+                    "Curves: the curve editor keeps its shape when the window is made smaller.",
+                    "Vector Color Grading: Link neighboring colors links and unlinks the vectors every time it is switched; the links are remembered until Reset, and Reset turns every option off and sets every value back.",
+                    "The recipe menu is gray like the other controls and visible from the start.",
+                ]),
+                ("Interface", [
+                    "The title bar has one color across its whole width, sidebar included, in a window and in full screen, without flickering.",
+                    "The language and bug tracker buttons sit right after the name Nebulist; the stars and the version number stay on the right.",
+                    "American spelling throughout the English interface.",
+                ]),
+                ("Projects and recipes", [
+                    "Save Project opens in the folder of your stacks.",
+                    "Projects and recipes use the same files as the coming Windows version, so they can be opened on either.",
+                ]),
+                ("Bug tracker", [
+                    "The list of open and closed reports updates after you post a report, and Refresh always loads the latest list.",
+                    "Sign in explains how to set up GitHub sign-in when it is not set up yet.",
+                    "The Keychain is only asked for the sign-in when the bug tracker is used, not at every start.",
+                ]),
+                ("Windows (in development)", [
+                    "Nebulist for Windows is in development, with the same image engine as the Mac app (results are identical), in a window of its own: the workflow, Processing with Undo, Redo and history, and the tool windows with live preview. It is not yet available as a download.",
+                ]),
+            ]
+        ),
+        ChangeRelease(
             version: "1.1.0", date: "December 2026",
             summary: "Changes compared with 1.0.0: any mix of stacks (not only Draco dual-band files), a new Colour calibration step, a colour-preserving stretch for broadband images, built-in background extraction, more external tools, and a much closer Match Reference.",
             groups: [
@@ -70,7 +103,12 @@ enum Changelog {
                 ("Processing (step 11)", [
                     "New tool: Green Cast Removal (SCNR), with a live preview.",
                     "Local Contrast & Texture: new Large scale setting that shapes large, faint dark nebulae.",
-                    "Selections (rectangle, ellipse, custom outline, Magic Fill) limit Curves, Vector Color Grading and Local Contrast & Texture to part of the image.",
+                    "Vector Color Grading: linked vectors. Picking a colour links the vectors that carry the colours around the spot (for example Blue and Magenta in a dark nebula); they act as one colour band with one set of sliders, one Spread, an automatic limit to the picked colour's family (so other colours such as orange gas stay untouched) and an optional saturation match. Link or unlink by hand with the chain button; the vector scope shows the band, its spread and its limits.",
+                    "Vector Color Grading: Spread, Brightness and Contrast per colour.",
+                    "Vector Color Grading: Tone protection (Shadows and Highlights) keeps Brightness and Contrast from crushing to black or burning to white, and Show clipping (C) marks the pixels that would.",
+                    "Vector Color Grading: the vector scope floats over the preview; drag it by its bar and resize it by its corners.",
+                    "Selection tools for Curves, Vector Color Grading and Local Contrast & Texture: rectangle, ellipse, custom outline (closes itself with a smooth curve) and Magic Fill (click or drag across areas of similar colour, with a tolerance), with feather, invert and an Outside dimmer while you work.",
+                    "A selection combines with each tool's own masks: Range Limiting and Colour Range in Curves, the picked colour or automatic mask in Vector Color Grading, and Shadow Authority and Large scale in Local Contrast & Texture. Show mask (M) shows the combined result.",
                     "Drag the tools by their ≡ handle to put them in the order you like; the order is remembered.",
                     "More info buttons, among them Green Cast Removal, Large scale and Shadow Authority (and how the two relate).",
                 ]),
@@ -109,23 +147,23 @@ struct ChangelogView: View {
                 ForEach(Changelog.releases) { r in
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Version \(r.version)").font(.title3.weight(.semibold))
+                            Text(LS("Version {0}", r.version)).font(.title3.weight(.semibold))
                             Text(r.date).foregroundStyle(.secondary)
                             if r.version == Credits.shortVersion {
-                                Text("this version")
+                                Text(LS("this version"))
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(Capsule().fill(Color.accentColor.opacity(0.2)))
                             }
                         }
-                        Text(r.summary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(LS(r.summary)).font(.callout).fixedSize(horizontal: false, vertical: true)
                         ForEach(r.groups, id: \.title) { g in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(g.title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Text(LS(g.title).uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 ForEach(g.items, id: \.self) { item in
                                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                                         Text("•").foregroundStyle(.secondary)
-                                        Text(item).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                        Text(LS(item)).font(.callout).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }

@@ -19,7 +19,7 @@ enum WorkCache {
     static func register(_ url: URL) {
         let m = url.appendingPathComponent(marker)
         if !FileManager.default.fileExists(atPath: m.path) {
-            FileManager.default.createFile(atPath: m.path, contents: Data("Nebulist work files".utf8))
+            FileManager.default.createFile(atPath: m.path, contents: Data(LS("Nebulist work files").utf8))
         }
         var list = UserDefaults.standard.stringArray(forKey: key) ?? []
         if !list.contains(url.path) {
@@ -65,7 +65,7 @@ enum WorkCache {
     @MainActor static func clear(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
         guard !pipe.running else {
             let a = NSAlert()
-            a.messageText = "Stop the running steps first."
+            a.messageText = LS("Stop the running steps first.")
             a.runModal()
             return
         }
@@ -73,11 +73,11 @@ enum WorkCache {
         let bytes = size(of: urls)
         let alert = NSAlert()
         if urls.isEmpty {
-            alert.messageText = "There are no work files to remove."
+            alert.messageText = LS("There are no work files to remove.")
             alert.runModal()
             return
         }
-        alert.messageText = "Remove all work files?"
+        alert.messageText = LS("Remove all work files?")
         let list = urls.prefix(8).map { "• " + $0.path }.joined(separator: "\n") + (urls.count > 8 ? "\n• …" : "")
         alert.informativeText = "This frees \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)):\n\n\(list)\n\nYour input files, final images and saved files are kept. Steps will have to be run again."
         alert.alertStyle = .warning

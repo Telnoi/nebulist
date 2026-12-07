@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nebulist</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141a2e'/%3E%3Cpath d='M6 22 L13 12 L19 18 L26 8' stroke='%239ab8ff' stroke-width='1.4' fill='none'/%3E%3Ccircle cx='6' cy='22' r='2' fill='%239ab8ff'/%3E%3Ccircle cx='13' cy='12' r='2.4' fill='%23bba6ff'/%3E%3Ccircle cx='19' cy='18' r='1.8' fill='%2380d9ff'/%3E%3Ccircle cx='26' cy='8' r='2.6' fill='%23e8efff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="tb-left">
+      <button class="icon-btn" id="toggleSidebar" title="Hide or show the sidebar (Ctrl+Alt+S)">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><line x1="9.5" y1="5" x2="9.5" y2="19"/><line x1="5.6" y1="8.5" x2="7.6" y2="8.5"/><line x1="5.6" y1="11" x2="7.6" y2="11"/><line x1="5.6" y1="13.5" x2="7.6" y2="13.5"/></svg>
+      </button>
+      <div class="menu-wrap">
+        <button class="icon-btn" id="projectBtn" title="Open or save a project (the same project folders as the Mac app)">
+          <svg viewBox="0 0 24 24"><path d="M3.5 7.5v10a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-6.5l-2-2.5h-4.5a2 2 0 0 0-2 2z"/></svg>
+        </button>
+        <div class="menu hidden" id="projectMenu" style="min-width:230px">
+          <div class="mi" id="miOpenProject">Open Project… <span class="kk">Ctrl+Shift+O</span></div>
+          <div class="mi" id="miSaveProject">Save Project… <span class="kk">Ctrl+S</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="tb-title">Nebulist<span id="projectName" class="proj-name"></span></div>
+    <div class="tb-spacer"></div>
+    <div class="tb-mark" title="Nebulist">
+      <canvas id="mark" width="200" height="28"></canvas>
+      <span id="version" class="mono"></span>
+    </div>
+  </header>
+
+  <div id="main">
+    <aside id="sidebar">
+      <div class="side-scroll">
+        <div class="side-section">
+          <div class="side-head">Automatic processing</div>
+          <div class="row">
+            <label class="lbl">Run through</label>
+            <select id="runThrough"></select>
+          </div>
+          <div class="row recipe-row" id="recipeRow">
+            <svg class="rdoc" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14 3.5v4h4"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+            <span id="recipeName" class="rname">No recipe</span>
+            <div class="menu-wrap">
+              <button class="quiet-menu" id="recipeBtn" title="Load, save or clear a recipe">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="8.5" cy="12" r=".6"/><circle cx="12" cy="12" r=".6"/><circle cx="15.5" cy="12" r=".6"/></svg><svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+              </button>
+              <div class="menu hidden" id="recipeMenu" style="min-width:220px;left:auto;right:0">
+                <div class="mi" id="miLoadRecipe">Load recipe…</div>
+                <div class="mi" id="miSaveRecipe">Save current as recipe…</div>
+                <div class="sep"></div>
+                <div class="mi" id="miClearRecipe">Clear recipe</div>
+              </div>
+            </div>
+          </div>
+          <button class="btn wide" id="runAuto"><span class="play">▶</span> Run automatically</button>
+          <div id="autoStatus" class="note"></div>
+        </div>
+
+        <div class="side-section">
+          <div class="side-head">Stacks</div>
+          <div class="row gap">
+            <button class="btn" id="openStacks">Open…</button>
+            <button class="btn" id="addStacks">Add…</button>
+          </div>
+          <div id="stackList"></div>
+          <div id="sourceMessage" class="note"></div>
+          <div class="sub-head">Default output folder</div>
+          <div class="folder-row"><span class="fold-icon">▭</span><span id="outputFolder">The folder of your stacks</span></div>
+          <div class="row gap">
+            <button class="btn small" id="chooseOutput">Alternative output folder…</button>
+            <button class="btn small hidden" id="resetOutput">Use the stacks' folder</button>
+          </div>
+        </div>
+
+        <div class="side-section">
+          <div class="side-head">Workflow</div>
+          <ul id="steps"></ul>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="btn wide" id="runSteps">▶ Run steps 1–10</button>
+        <button class="btn wide" id="runFromSel">⏩ Run from “Load stacks”</button>
+      </div>
+    </aside>
+
+    <section id="center">
+      <div id="imageBar">
+        <label class="lbl">Image</label>
+        <select id="imageItem"></select>
+        <label class="lbl">Display</label>
+        <select id="display"></select>
+        <div class="seg" id="channel">
+          <button data-v="RGB" class="on">RGB</button><button data-v="R">R</button><button data-v="G">G</button><button data-v="B">B</button>
+        </div>
+        <button class="btn small" id="zFit">Fit</button>
+        <button class="btn small icon" id="zOut" title="Zoom out (Ctrl −)">−</button>
+        <span id="zoomLabel" class="zlabel">Fit</span>
+        <button class="btn small icon" id="zIn" title="Zoom in (Ctrl +)">+</button>
+        <button class="btn small" id="z11">1:1</button>
+      </div>
+      <div id="viewer">
+        <div id="placeholder">Open your stacks to begin.</div>
+        <img id="preview" alt="" draggable="false">
+        <div id="imgInfo" class="mono"></div>
+      </div>
+      <div id="procView" class="hidden">
+        <div class="bar" id="procBar">
+          <div class="seg" id="procWhich"><button data-v="result" class="on">Result</button><button data-v="original">Original</button></div>
+          <label class="lbl">Display</label>
+          <select id="procDisplay"></select>
+          <span class="sep"></span>
+          <button class="btn small icon" id="procUndo" title="Undo the last step (Ctrl+Z)">↶</button>
+          <button class="btn small icon" id="procRedo" title="Redo (Ctrl+Shift+Z)">↷</button>
+          <div class="menu-wrap">
+            <button class="btn small" id="procHistoryBtn" title="History of all steps: choose one to go back (or forward) to it">⟲ <span id="procCount">0</span></button>
+            <div class="menu hidden" id="procHistory"></div>
+          </div>
+          <span class="grow"></span>
+          <button class="btn small" id="pzFit">Fit</button>
+          <button class="btn small icon" id="pzOut">−</button>
+          <span id="pzLabel" class="zlabel">Fit</span>
+          <button class="btn small icon" id="pzIn">+</button>
+          <button class="btn small" id="pz11">1:1</button>
+        </div>
+        <div class="viewer" id="procViewer"><div class="placeholder" id="procPlaceholder">Run the workflow through “LRGB combination”, or open a FITS file, to start processing.</div><img class="vimg" alt="" draggable="false"><div class="imginfo mono"></div><div class="busy hidden" id="procBusy"></div></div>
+      </div>
+      <div id="logPane">
+        <div class="log-head"><span>Log</span><button class="link" id="toggleLog">Hide</button></div>
+        <pre id="log"></pre>
+      </div>
+    </section>
+
+    <aside id="inspector">
+      <div class="card" id="stepCard">
+        <div class="card-title"><span id="stepTitle">Load stacks</span></div>
+        <div class="card-sub" id="stepTool"></div>
+        <div id="stepStatus" class="status"></div>
+        <button class="btn wide" id="runThis">▶ Run this step</button>
+        <button class="btn wide" id="nextStep">→ Next step</button>
+        <button class="btn wide" id="runFromHere">⏩ Run from here</button>
+        <button class="btn wide danger hidden" id="stopRun">■ Stop</button>
+      </div>
+      <div id="settings"></div>
+      <div id="procPanel" class="hidden">
+        <button class="btn wide primary" id="procNext" disabled>→ Next step: Star composer (Mac app)</button>
+        <div class="group"><div class="group-title">Image</div><div class="group-box">
+          <div class="item"><span class="name">Image</span><span class="val" id="procSource">–</span></div>
+          <div class="item"><span class="name">Size</span><span class="val" id="procSize">–</span></div>
+          <div class="item"><button class="btn small" id="procLoad">Load combined result</button><button class="btn small" id="procOpen">Open FITS…</button></div>
+        </div><div class="footnote" id="procLineSource"></div></div>
+        <div class="group"><div class="group-title">Tools</div><div class="group-box" id="procTools"></div></div>
+        <div class="group"><div class="group-title">Save</div><div class="group-box">
+          <div class="item"><button class="btn small" id="procSaveFits">Save as FITS (32-bit)…</button><button class="btn small" id="procSaveTiff">Save as TIFF (16-bit)…</button></div>
+        </div></div>
+        <div class="footnote" id="procStatus"></div>
+      </div>
+    </aside>
+  </div>
+
+  <footer id="footer"></footer>
+</div>
+
+<div id="toolWin" class="hidden">
+  <div class="tw">
+    <div class="tw-head"><span class="tw-title" id="twTitle"></span><span class="tw-sub" id="twSub"></span></div>
+    <div class="tw-bar" id="twBar"></div>
+    <div class="tw-main">
+      <div class="viewer" id="twViewer"><div class="placeholder">Rendering…</div><img class="vimg" alt="" draggable="false"><div class="imginfo mono"></div><div class="busy hidden" id="twBusy">Computing…</div><div class="tw-label" id="twLabel">Preview</div></div>
+      <div class="tw-side" id="twSide"></div>
+    </div>
+    <div class="tw-foot">
+      <label class="chk"><input type="checkbox" id="twOriginal"> Show original</label>
+      <span class="grow"></span>
+      <button class="btn" id="twUndo">↶ Undo</button>
+      <button class="btn" id="twRedo">↷ Redo</button>
+      <button class="btn" id="twReset">Reset</button>
+      <button class="btn" id="twClose">Close</button>
+      <button class="btn primary" id="twApply">Apply</button>
+    </div>
+    <div class="tw-keys" id="twKeys"></div>
+  </div>
+</div>
+
+<div id="modal" class="hidden">
+  <div class="dialog">
+    <div class="dlg-title" id="dlgTitle"></div>
+    <div class="dlg-text" id="dlgText"></div>
+    <div class="dlg-buttons">
+      <button class="btn" id="dlgCancel">Cancel</button>
+      <button class="btn primary" id="dlgOK">Run again</button>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+<script src="proc.js"></script>
+</body>
+</html>

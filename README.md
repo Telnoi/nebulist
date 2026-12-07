@@ -12,10 +12,23 @@ LRGB combination → Processing → Star composer → Signature builder → Soci
 
 ## Download
 
-**[⬇️ Download Nebulist 1.1.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.1.0/Nebulist-1.1.0-macOS-universal.tar.xz)**
+**[⬇️ Download Nebulist 1.2.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.2.0/Nebulist-1.2.0-macOS-universal.tar.xz)**
 (universal: Apple Silicon and Intel, macOS 13 Ventura or later)
 
 All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
+
+## What's new in 1.2
+
+- **Undo and Redo for all of Processing** (⌘Z / ⇧⌘Z), separate from each tool window's own
+  Undo, with a **history menu** to go back or forward to any step. The history is kept in memory
+  in compressed form, so it stays fast without a large memory overhead, and it works with recipes.
+- **Resizable settings panel** in the tool windows, with labels that wrap between words.
+- Faster Range Limiting in Local Contrast & Texture, a Curves window that resizes properly, and
+  Vector Color Grading's *Link neighboring colors* and Reset working as expected.
+- A one-color title bar, American spelling, Save Project starting in your stacks folder, and a
+  bug tracker that refreshes after posting.
+- **Nebulist for Windows** is in development (source in `Windows/`), with the same image engine
+  and identical results; not yet available as a download.
 
 ## What's new in 1.1
 

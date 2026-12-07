@@ -17,6 +17,8 @@ struct DracoSHOApp: App {
     @StateObject private var proc = Processor()
     @StateObject private var comp = StarComposerModel()
     @StateObject private var auto = AutomationModel()
+    /// The menus and window titles follow the interface language.
+    @ObservedObject private var lang = Lang.shared
 
     init() {
         // Always show scroll bars in this app, so long lists show that they scroll.
@@ -24,8 +26,8 @@ struct DracoSHOApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Nebulist") {
-            ContentView()
+        WindowGroup(LS("Nebulist")) {
+            MainWindowContent().languageRoot()
                 .environmentObject(pipe)
                 .environmentObject(proc)
                 .environmentObject(comp)
@@ -36,27 +38,28 @@ struct DracoSHOApp: App {
         .defaultSize(width: 1400, height: 860)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About Nebulist") { openSettings(.about) }
+                Button(LS("About Nebulist")) { openSettings(.about) }
             }
+            CommandGroup(after: .help) { BugTrackerMenuItems() }
             CommandGroup(replacing: .newItem) {
-                Button("New") {
+                Button(LS("New")) {
                     pipe.newSession()
                     proc.reset()
                     comp.reset()
                 }
                 .keyboardShortcut("n")
                 .disabled(pipe.running)
-                Button("Open Stacks…") {
+                Button(LS("Open Stacks…")) {
                     let panel = NSOpenPanel()
                     panel.allowsMultipleSelection = true
-                    panel.message = "Choose a Draco file, a colour stack, a three-plane file or mono stacks (several together)"
+                    panel.message = LS("Choose a Draco file, a colour stack, a three-plane file or mono stacks (several together)")
                     panel.allowedContentTypes = StackFile.contentTypes
                     if panel.runModal() == .OK, !panel.urls.isEmpty {
                         pipe.assign(urls: panel.urls)
                     }
                 }
                 .keyboardShortcut("o")
-                Menu("Open Recent") {
+                Menu(LS("Open Recent")) {
                     ForEach(pipe.recentFiles, id: \.self) { url in
                         Button(recentTitle(url)) {
                             if let folder = Pipeline.projectFolder(url) {
@@ -67,72 +70,77 @@ struct DracoSHOApp: App {
                         }
                     }
                     if !pipe.recentFiles.isEmpty { Divider() }
-                    Button("Clear Menu") { pipe.clearRecent() }
+                    Button(LS("Clear Menu")) { pipe.clearRecent() }
                         .disabled(pipe.recentFiles.isEmpty)
                 }
                 .disabled(pipe.running)
                 Divider()
-                Button("Open Project…") {
+                Button(LS("Open Project…")) {
                     ProjectManager.shared.openWithPanel(pipe: pipe, proc: proc, comp: comp)
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(pipe.running)
-                Button("Save Project…") {
+                Button(LS("Save Project…")) {
                     ProjectManager.shared.saveWithPanel(pipe: pipe, proc: proc, comp: comp)
                 }
                 .keyboardShortcut("s")
                 .disabled(pipe.running)
                 Divider()
-                Button("Clear Cache…") { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
+                Button(LS("Clear Cache…")) { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
             }
         }
 
         Settings {
-            SettingsView().environmentObject(pipe).environmentObject(proc).environmentObject(comp)
+            SettingsView().shortcutFooter(Shortcuts.settings).languageRoot().environmentObject(pipe).environmentObject(proc).environmentObject(comp)
         }
 
-        Window("NarrowbandNormalization", id: ProcDialog.nbn.rawValue) {
-            NBNDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
-        }
-        .defaultSize(width: 1300, height: 820)
-
-        Window("Curves", id: ProcDialog.curves.rawValue) {
-            CurvesDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("NarrowbandNormalization"), id: ProcDialog.nbn.rawValue) {
+            NBNDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 820)
 
-        Window("Vector Color Grading", id: ProcDialog.vectra.rawValue) {
-            VectraDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("Curves"), id: ProcDialog.curves.rawValue) {
+            CurvesDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1300, height: 820)
+
+        Window(LS("Vector Color Grading"), id: ProcDialog.vectra.rawValue) {
+            VectraDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 860)
 
-        Window("Local Contrast & Texture", id: ProcDialog.lct.rawValue) {
-            LCTDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("Local Contrast & Texture"), id: ProcDialog.lct.rawValue) {
+            LCTDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 820)
 
-        Window("Green Cast Removal", id: ProcDialog.scnr.rawValue) {
-            SCNRDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("Green Cast Removal"), id: ProcDialog.scnr.rawValue) {
+            SCNRDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 820)
 
-        Window("Social Media", id: "social-browser") {
-            SocialBrowser().jobStatus()
+        Window(LS("Social Media"), id: "social-browser") {
+            SocialBrowser().shortcutFooter(Shortcuts.browser).languageRoot().jobStatus()
         }
         .defaultSize(width: 1300, height: 900)
 
-        Window("AstroBin", id: "astrobin") {
-            AstroBinBrowser().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("AstroBin"), id: "astrobin") {
+            AstroBinBrowser().shortcutFooter(Shortcuts.browser).languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 860)
 
-        Window("Match Reference", id: "match") {
-            MatchDialog().environmentObject(proc).environmentObject(pipe).jobStatus()
+        Window(LS("Match Reference"), id: "match") {
+            MatchDialog().shortcutFooter(Shortcuts.match).languageRoot().environmentObject(proc).environmentObject(pipe).jobStatus()
         }
         .defaultSize(width: 1300, height: 760)
 
-        Window("Noise Reduction", id: ProcDialog.nxt.rawValue) {
-            NXTDialog().environmentObject(pipe).environmentObject(proc).jobStatus()
+        Window(LS("Bug tracker"), id: "bugs") {
+            BugTrackerView().shortcutFooter(Shortcuts.bugs).languageRoot().environmentObject(pipe).jobStatus()
+        }
+        .defaultSize(width: 1100, height: 720)
+
+        Window(LS("Noise Reduction"), id: ProcDialog.nxt.rawValue) {
+            NXTDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 860)
     }

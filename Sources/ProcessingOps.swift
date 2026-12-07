@@ -94,10 +94,10 @@ enum ColorProtection: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var help: String {
         switch self {
-        case .soft: return "Each channel rolls off smoothly above the knee instead of being cut at 1: detail inside bright areas stays, and the other channels (and the nebulosity they carry) are left alone. The hue of the very brightest areas shifts slightly."
-        case .colour: return "All three channels are scaled down together, so hue and saturation stay exactly; but where one channel is boosted far above 1 the whole pixel darkens, which can dim nebulosity carried by the other channels."
-        case .lightness: return "Bright areas keep their brightness; colours that cannot be shown that bright are desaturated toward white at the same hue."
-        case .clip: return "Each channel is cut at 1 on its own (shifts the hue of bright areas and leaves flat patches)."
+        case .soft: return LS("Each channel rolls off smoothly above the knee instead of being cut at 1: detail inside bright areas stays, and the other channels (and the nebulosity they carry) are left alone. The hue of the very brightest areas shifts slightly.")
+        case .colour: return LS("All three channels are scaled down together, so hue and saturation stay exactly; but where one channel is boosted far above 1 the whole pixel darkens, which can dim nebulosity carried by the other channels.")
+        case .lightness: return LS("Bright areas keep their brightness; colours that cannot be shown that bright are desaturated toward white at the same hue.")
+        case .clip: return LS("Each channel is cut at 1 on its own (shifts the hue of bright areas and leaves flat patches).")
         }
     }
 }
@@ -376,20 +376,20 @@ enum NBNPalette: String, CaseIterable, Identifiable, Codable {
 
     var help: String {
         switch self {
-        case .sho: return "R = SII, G = Hα, B = OIII (Hubble palette)"
-        case .hoo: return "R = Hα, G = OIII, B = OIII"
-        case .hso: return "R = Hα, G = SII, B = OIII"
-        case .hos: return "R = Hα, G = OIII, B = SII (CFHT palette)"
-        case .oss: return "R = OIII, G = SII, B = SII"
-        case .ohh: return "R = OIII, G = Hα, B = Hα"
-        case .osh: return "R = OIII, G = SII, B = Hα"
-        case .ohs: return "R = OIII, G = Hα, B = SII"
-        case .hss: return "R = Hα, G = SII, B = SII"
-        case .realistic1: return "R = 0.5 Hα + 0.5 SII, G = 0.3 Hα + 0.7 OIII, B = OIII"
-        case .realistic2: return "R = 0.7 Hα + 0.3 SII, G = 0.3 SII + 0.7 OIII, B = OIII"
-        case .foraxx: return "Dynamic Foraxx palette: the mix follows the local OIII and Hα strength"
-        case .custom: return "R, G and B as your own mix of SII, Hα and OIII (set below, or found by Match Reference)"
-        case .ratio: return "Each place gets the colour a reference image shows where the lines have the same SII/Hα and OIII/Hα ratios and brightness (learned by Match Reference; SHO until then)"
+        case .sho: return LS("R = SII, G = Hα, B = OIII (Hubble palette)")
+        case .hoo: return LS("R = Hα, G = OIII, B = OIII")
+        case .hso: return LS("R = Hα, G = SII, B = OIII")
+        case .hos: return LS("R = Hα, G = OIII, B = SII (CFHT palette)")
+        case .oss: return LS("R = OIII, G = SII, B = SII")
+        case .ohh: return LS("R = OIII, G = Hα, B = Hα")
+        case .osh: return LS("R = OIII, G = SII, B = Hα")
+        case .ohs: return LS("R = OIII, G = Hα, B = SII")
+        case .hss: return LS("R = Hα, G = SII, B = SII")
+        case .realistic1: return LS("R = 0.5 Hα + 0.5 SII, G = 0.3 Hα + 0.7 OIII, B = OIII")
+        case .realistic2: return LS("R = 0.7 Hα + 0.3 SII, G = 0.3 SII + 0.7 OIII, B = OIII")
+        case .foraxx: return LS("Dynamic Foraxx palette: the mix follows the local OIII and Hα strength")
+        case .custom: return LS("R, G and B as your own mix of SII, Hα and OIII (set below, or found by Match Reference)")
+        case .ratio: return LS("Each place gets the colour a reference image shows where the lines have the same SII/Hα and OIII/Hα ratios and brightness (learned by Match Reference; SHO until then)")
         }
     }
 }
@@ -407,10 +407,10 @@ enum NBNBlendMode: String, CaseIterable, Identifiable, Codable {
 
     var help: String {
         switch self {
-        case .mode1: return "Linear mix of the two lines"
-        case .mode2: return "Lighten: the brighter line wins"
-        case .mode3: return "Screen blend"
-        case .mode4: return "Geometric mean of the two lines"
+        case .mode1: return LS("Linear mix of the two lines")
+        case .mode2: return LS("Lighten: the brighter line wins")
+        case .mode3: return LS("Screen blend")
+        case .mode4: return LS("Geometric mean of the two lines")
         }
     }
 }
@@ -446,13 +446,17 @@ struct NBNParams: Equatable, Codable {
     /// ranges of log2 SII/Hα, log2 OIII/Hα and brightness it covers (lo, hi each).
     var ratioLUT: [Double] = []
     var ratioRange: [Double] = []
+    /// Tone baseline (set by Match Reference): one tone curve, as x, y pairs, applied to the SII, Hα and
+    /// OIII lines before anything else, so the match starts from the reference's brightness distribution
+    /// whatever the stretch. Empty: the lines are used as they are.
+    var lineTone: [Double] = []
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case palette, lightness, blendMode, blendAmount, scnr, oiiiBoost, siiBoost, shadowPoint
         case highlightReduction, brightness, protection, knee, mix, mixOffset, mixQuad, lightMix, lineBlack
-        case ratioLUT, ratioRange
+        case ratioLUT, ratioRange, lineTone
     }
 
     /// Tolerant decoding, so recipes saved before new options existed still load.
@@ -476,6 +480,8 @@ struct NBNParams: Equatable, Codable {
         if lightMix.count != 3 { lightMix = d.lightMix }
         lineBlack = v(.lineBlack, d.lineBlack)
         if lineBlack.count != 3 { lineBlack = d.lineBlack }
+        lineTone = v(.lineTone, d.lineTone)
+        if lineTone.count % 2 != 0 || lineTone.count < 6 { lineTone = [] }
         ratioLUT = v(.ratioLUT, d.ratioLUT); ratioRange = v(.ratioRange, d.ratioRange)
         if ratioLUT.count != RatioLUT.count || ratioRange.count != 6 { ratioLUT = []; ratioRange = [] }
     }
@@ -491,12 +497,40 @@ struct NBNLines {
     /// The lines' statistics (H, S, O), computed once: they depend only on the lines, and NarrowbandNormalization
     /// otherwise sorts every line again for each render (thousands of times during Match Reference).
     var stats: [NBNOp.LineStats]? = nil
+    /// The tone baseline already applied to these lines (`NBNParams.lineTone`); empty: none.
+    var tone: [Double] = []
 
     /// The same lines with their statistics computed.
     func withStats() -> NBNLines {
         var l = self
         l.stats = NBNOp.lineStats(self)
         return l
+    }
+
+    /// The lines with a tone curve (x, y pairs) applied to each, statistics to be computed again.
+    func toned(_ t: [Double]) -> NBNLines {
+        guard t.count >= 6, t.count % 2 == 0, tone.isEmpty else { return self }
+        let pts = stride(from: 0, to: t.count, by: 2).map { CurvePoint(x: t[$0], y: t[$0 + 1]) }
+        let size = CurvesOp.lutSize
+        let lut = AkimaSpline(pts).lut(size: size)
+        func map(_ a: [Float]) -> [Float] {
+            Par.fill(a.count) { (i: Int) -> Float in
+                let x = min(max(a[i], 0), 1) * Float(size - 1)
+                let k = Int(x)
+                if k >= size - 1 { return lut[size - 1] }
+                let f = x - Float(k)
+                return lut[k] + (lut[k + 1] - lut[k]) * f
+            }
+        }
+        var r = NBNLines(h: map(h), s: map(s), o: map(o), width: width, height: height)
+        r.tone = t
+        return r
+    }
+
+    /// The lines as NarrowbandNormalization with these settings uses them (tone baseline applied).
+    func prepared(for p: NBNParams) -> NBNLines {
+        guard !p.lineTone.isEmpty, tone != p.lineTone else { return self }
+        return toned(p.lineTone).withStats()
     }
 
     func downsampled(maxSide: Int) -> NBNLines {
@@ -517,7 +551,7 @@ enum NBNOp {
         }
         let base = try FITS.read(baseURL)
         guard base.channels >= 3 else {
-            throw ImageFileError.unsupported("NarrowbandNormalization needs a color (SHO) image or the S, H and O files.")
+            throw ImageFileError.unsupported(LS("NarrowbandNormalization needs a color (SHO) image or the S, H and O files."))
         }
         return NBNLines(h: base.plane(1), s: base.plane(0), o: base.plane(2), width: base.width, height: base.height)
     }
@@ -580,7 +614,8 @@ enum NBNOp {
     }
 
     /// SII, Hα and OIII after the Alchemy normalisation (boosts and shadow point applied), as mixed.
-    static func normalized(_ lines: NBNLines, _ p: NBNParams) -> (s: [Float], h: [Float], o: [Float]) {
+    static func normalized(_ lines0: NBNLines, _ p: NBNParams) -> (s: [Float], h: [Float], o: [Float]) {
+        let lines = lines0.prepared(for: p)
         let st = lineStats(lines)
         let hS = st[0], sS = st[1], oS = st[2]
         let black = Float(min(1, max(0, p.shadowPoint))) * max(0, hS.median - 2.8 * hS.sigma)
@@ -598,7 +633,8 @@ enum NBNOp {
         return Par.fill(x.count) { i in max(0, (x[i] - b) * inv) }
     }
 
-    static func apply(_ lines: NBNLines, original: AstroImage?, _ p: NBNParams) -> AstroImage {
+    static func apply(_ lines0: NBNLines, original: AstroImage?, _ p: NBNParams) -> AstroImage {
+        let lines = lines0.prepared(for: p)
         let n = lines.width * lines.height
         // the three line statistics (sorting) at the same time
         let st = lineStats(lines)
@@ -1191,12 +1227,49 @@ enum CurvesOp {
 
 struct VectraParams: Equatable, Codable {
     static let names = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"]
+    /// The names as shown (in the chosen language).
+    static var shown: [String] { names.map { LS($0) } }
     static let angles: [Double] = [0, 60, 120, 180, 240, 300]
     var hue = [Double](repeating: 0, count: 6)
+    /// 0 … 100: how far an unlinked vector reaches into its neighbouring hues (0 = its own colour only,
+    /// ±30° wide; 100 = three times as wide, well into both neighbours).
+    var spread = [Double](repeating: 0, count: 6)
     /// −100 … +500 (percent of chroma: +100 doubles it, +500 makes it six times as strong).
     var saturation = [Double](repeating: 0, count: 6)
+    /// −100 … +100: lightness of this colour (positive toward white, negative toward black).
+    var brightness = [Double](repeating: 0, count: 6)
+    /// −100 … +100: contrast within this colour, around its own average lightness.
+    var contrast = [Double](repeating: 0, count: 6)
+
+    // Linked vectors: they act together as one colour band from the first to the last linked vector,
+    // with one set of values, one Spread and an optional limit to the picked colour's family.
+    var linked = [Bool](repeating: false, count: 6)
+    /// 0 … 100: how far the linked band reaches beyond its first and last vector.
+    var groupSpread = 0.0
+    /// 0 … 5: softens the linked band's mask in the image (percent of the image's shorter side), so its
+    /// edges fade out instead of following every pixel's colour.
+    var groupFeather = 0.0
+    /// Limit to similar colours: the effect stops outside this arc of hue (start, length in degrees,
+    /// counter-clockwise from start), widened by the group's Spread (see `effectiveLimit`).
+    var limitEnabled = false
+    var limitStart = 0.0
+    var limitLength = 360.0
+    /// Match saturation: only pixels about as colourful as the picked spot (chroma centre ± tolerance).
+    var matchChroma = false
+    var chromaCentre = 10.0
+    var chromaTolerance = 6.0
+
     /// 0 … 100: how strongly the background and shadow noise are locked against tinting.
     var shadowAuthority = 0.0
+    /// Tone protection, 0 … 100: Brightness and Contrast changes fade out smoothly as a pixel nears black
+    /// (shadows) or white (highlights), so detail there is compressed instead of clipped.
+    var protectShadows = 50.0
+    var protectHighlights = 50.0
+    /// −100 … +100: dark & bright recovery. Positive opens up dark areas (dark nebulae that end in hard
+    /// black blotches), negative tames very bright areas. Works on lightness whatever the colour, follows
+    /// the area's average brightness (so transitions stay smooth) and is limited by range limiting,
+    /// colour range and the selection.
+    var recovery = 0.0
     /// Luminance range limiting (as in Curves).
     var rangeEnabled = false
     var rangeMin = 0.0
@@ -1206,26 +1279,187 @@ struct VectraParams: Equatable, Codable {
     /// Drawn selection: creates the mask, or restricts the colour-picker / automatic mask to the selected area.
     var selection = SelectionMask()
 
-    var isIdentity: Bool { hue.allSatisfy { $0 == 0 } && saturation.allSatisfy { $0 == 0 } }
+    var isIdentity: Bool {
+        hue.allSatisfy { $0 == 0 } && saturation.allSatisfy { $0 == 0 }
+            && brightness.allSatisfy { $0 == 0 } && contrast.allSatisfy { $0 == 0 } && recovery == 0
+    }
+    /// Whether colour vector k changes anything.
+    func changes(_ k: Int) -> Bool { hue[k] != 0 || saturation[k] != 0 || brightness[k] != 0 || contrast[k] != 0 }
+
+    var hasGroup: Bool { linked.contains(true) }
+    var linkedVectors: [Int] { (0..<6).filter { linked[$0] } }
+
+    /// Width (σ, degrees of hue) of an unlinked vector's influence.
+    func sigma(_ k: Int) -> Double { 30 * (1 + 2 * min(100, max(0, spread[k])) / 100) }
+    /// Width (σ) of the fall-off beyond the ends of the linked band.
+    var groupSigma: Double { 30 * (1 + 2 * min(100, max(0, groupSpread)) / 100) }
+
+    /// The linked band: start angle and length (counter-clockwise), the smallest arc that holds all
+    /// linked vectors (the largest empty gap between them is left out).
+    var band: (start: Double, length: Double)? {
+        let a = linkedVectors.map { VectraParams.angles[$0] }.sorted()
+        guard !a.isEmpty else { return nil }
+        if a.count == 1 { return (a[0], 0) }
+        var bestGap = -1.0, startIdx = 0
+        for i in 0..<a.count {
+            let next = i + 1 < a.count ? a[i + 1] : a[0] + 360
+            let gap = next - a[i]
+            if gap > bestGap { bestGap = gap; startIdx = (i + 1) % a.count }
+        }
+        return (a[startIdx], 360 - bestGap)
+    }
+
+    /// The limit as it acts: Spread widens it too (up to 60° on each side at 100), so Spread always has a
+    /// visible effect while colours far away stay untouched. At Spread 0 it is the set limit.
+    var effectiveLimit: (start: Double, length: Double) {
+        let ext = 60 * min(100, max(0, groupSpread)) / 100
+        let length = min(360, max(0, limitLength) + 2 * ext)
+        return (mod360(limitStart - ext), length)
+    }
+
+    /// The first linked vector along the band: its values are the group's values.
+    var groupLead: Int? {
+        guard let b = band else { return nil }
+        return linkedVectors.min { a, c in
+            mod360(VectraParams.angles[a] - b.start) < mod360(VectraParams.angles[c] - b.start)
+        }
+    }
+
+    /// How much a pixel of the given hue (degrees) belongs to unlinked vector k (1 at its own hue).
+    func weight(_ k: Int, hue: Float) -> Float {
+        var d = abs(hue - Float(VectraParams.angles[k]))
+        d = min(d, 360 - d)
+        let s = Float(sigma(k))
+        return expf(-(d * d) / (2 * s * s))
+    }
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case hue, saturation, shadowAuthority, rangeEnabled, rangeMin, rangeMax, feather, colourRange, selection
+        case hue, spread, saturation, brightness, contrast, linked, groupSpread, groupFeather, limitEnabled, limitStart, limitLength
+        case matchChroma, chromaCentre, chromaTolerance
+        case shadowAuthority, protectShadows, protectHighlights, recovery, rangeEnabled, rangeMin, rangeMax, feather, colourRange, selection
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = VectraParams()
-        hue = (try? c.decodeIfPresent([Double].self, forKey: .hue)) ?? d.hue
-        if hue.count != 6 { hue = d.hue }
-        saturation = (try? c.decodeIfPresent([Double].self, forKey: .saturation)) ?? d.saturation
-        if saturation.count != 6 { saturation = d.saturation }
+        func six(_ key: CodingKeys, _ def: [Double]) -> [Double] {
+            let v = (try? c.decodeIfPresent([Double].self, forKey: key)) ?? def
+            return v.count == 6 ? v : def
+        }
+        hue = six(.hue, d.hue)
+        spread = six(.spread, d.spread)
+        saturation = six(.saturation, d.saturation)
+        brightness = six(.brightness, d.brightness)
+        contrast = six(.contrast, d.contrast)
+        let l = (try? c.decodeIfPresent([Bool].self, forKey: .linked)) ?? d.linked
+        linked = l.count == 6 ? l : d.linked
+        groupSpread = (try? c.decodeIfPresent(Double.self, forKey: .groupSpread)) ?? d.groupSpread
+        groupFeather = (try? c.decodeIfPresent(Double.self, forKey: .groupFeather)) ?? d.groupFeather
+        limitEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .limitEnabled)) ?? d.limitEnabled
+        limitStart = (try? c.decodeIfPresent(Double.self, forKey: .limitStart)) ?? d.limitStart
+        limitLength = (try? c.decodeIfPresent(Double.self, forKey: .limitLength)) ?? d.limitLength
+        matchChroma = (try? c.decodeIfPresent(Bool.self, forKey: .matchChroma)) ?? d.matchChroma
+        chromaCentre = (try? c.decodeIfPresent(Double.self, forKey: .chromaCentre)) ?? d.chromaCentre
+        chromaTolerance = (try? c.decodeIfPresent(Double.self, forKey: .chromaTolerance)) ?? d.chromaTolerance
         shadowAuthority = (try? c.decodeIfPresent(Double.self, forKey: .shadowAuthority)) ?? d.shadowAuthority
+        // steps saved before Tone protection existed were applied without it
+        protectShadows = (try? c.decodeIfPresent(Double.self, forKey: .protectShadows)) ?? 0
+        protectHighlights = (try? c.decodeIfPresent(Double.self, forKey: .protectHighlights)) ?? 0
+        recovery = (try? c.decodeIfPresent(Double.self, forKey: .recovery)) ?? d.recovery
         rangeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .rangeEnabled)) ?? d.rangeEnabled
         rangeMin = (try? c.decodeIfPresent(Double.self, forKey: .rangeMin)) ?? d.rangeMin
         rangeMax = (try? c.decodeIfPresent(Double.self, forKey: .rangeMax)) ?? d.rangeMax
         feather = (try? c.decodeIfPresent(Double.self, forKey: .feather)) ?? d.feather
         colourRange = (try? c.decodeIfPresent(ColourRange.self, forKey: .colourRange)) ?? d.colourRange
         selection = (try? c.decodeIfPresent(SelectionMask.self, forKey: .selection)) ?? d.selection
+    }
+}
+
+/// Tone protection: shrinks a lightness change (Lab L, 0…100) as it heads for black or white. Without
+/// protection the change is only cut at the end of the range; fully protected, the room left is
+/// approached smoothly (1 − e^(−change/room)) and never reached, so tones there are compressed.
+@inline(__always) func protectedChange(_ l: Float, _ delta: Float, shadows: Float, highlights: Float) -> Float {
+    if delta < 0 {
+        let room = max(0.001, l), d = -delta
+        let hard = min(d, room), soft = room * (1 - expf(-d / room))
+        return -((1 - shadows) * hard + shadows * soft)
+    } else if delta > 0 {
+        let room = max(0.001, 100 - l), d = delta
+        let hard = min(d, room), soft = room * (1 - expf(-d / room))
+        return (1 - highlights) * hard + highlights * soft
+    }
+    return 0
+}
+
+@inline(__always) func mod360(_ v: Double) -> Double { let r = v.truncatingRemainder(dividingBy: 360); return r < 0 ? r + 360 : r }
+@inline(__always) func mod360f(_ v: Float) -> Float { let r = v.truncatingRemainder(dividingBy: 360); return r < 0 ? r + 360 : r }
+
+/// The colour weights of Vector Color Grading, prepared once per run: slots 0…5 are the six vectors
+/// (0 for linked ones), slot 6 is the linked band.
+struct VectraWeights {
+    let targets: [Float]
+    let twoSig2: [Float]
+    let isLinked: [Bool]
+    let hasGroup: Bool
+    let bandStart: Float, bandLength: Float, twoSigG2: Float
+    let limit: Bool, limStart: Float, limLength: Float
+    let chroma: Bool, c0: Float, twoTol2: Float
+    /// Values per slot (7): hue shift (degrees), saturation gain, brightness, contrast (−1…1).
+    let hues: [Float], sats: [Float], bris: [Float], cons: [Float]
+
+    init(_ p: VectraParams) {
+        targets = VectraParams.angles.map { Float($0) }
+        twoSig2 = (0..<6).map { k in let s = Float(p.sigma(k)); return 2 * s * s }
+        isLinked = p.linked
+        let b = p.band
+        hasGroup = b != nil
+        bandStart = Float(b?.start ?? 0); bandLength = Float(b?.length ?? 0)
+        let sg = Float(p.groupSigma); twoSigG2 = 2 * sg * sg
+        let el = p.effectiveLimit
+        limit = p.limitEnabled && el.length < 359.5 && b != nil
+        limStart = Float(el.start); limLength = Float(el.length)
+        chroma = p.matchChroma && b != nil
+        c0 = Float(p.chromaCentre); let t = Float(max(0.5, p.chromaTolerance)); twoTol2 = 2 * t * t
+        let lead = p.groupLead
+        func slots(_ v: [Double], _ f: (Double) -> Float) -> [Float] {
+            var out = (0..<6).map { p.linked[$0] ? Float(0) : f(v[$0]) }
+            out.append(lead.map { f(v[$0]) } ?? 0)
+            return out
+        }
+        hues = slots(p.hue) { Float(min(60, max(-60, $0))) }
+        sats = slots(p.saturation) { Float(min(5, max(-1, $0 / 100))) }
+        bris = slots(p.brightness) { Float(min(1, max(-1, $0 / 100))) }
+        cons = slots(p.contrast) { Float(min(1, max(-1, $0 / 100))) }
+    }
+
+    /// Weight of the linked band for a pixel of this hue and chroma.
+    @inline(__always) func groupWeight(hue: Float, chroma c: Float) -> Float {
+        guard hasGroup else { return 0 }
+        let rel = mod360f(hue - bandStart)
+        let d: Float = rel <= bandLength ? 0 : min(rel - bandLength, 360 - rel)
+        var w = d == 0 ? 1 : expf(-(d * d) / twoSigG2)
+        if limit {
+            let rl = mod360f(hue - limStart)
+            if rl > limLength {
+                let dl = min(rl - limLength, 360 - rl)
+                w *= max(0, 1 - dl / 6)
+            }
+        }
+        if chroma {
+            let dc = c - c0
+            w *= expf(-(dc * dc) / twoTol2)
+        }
+        return w
+    }
+
+    /// Writes the 7 slot weights for a pixel.
+    @inline(__always) func weights(hue: Float, chroma: Float, _ out: UnsafeMutablePointer<Float>) {
+        for k in 0..<6 {
+            if isLinked[k] { out[k] = 0; continue }
+            var d = abs(hue - targets[k]); d = min(d, 360 - d)
+            out[k] = expf(-(d * d) / twoSig2[k])
+        }
+        out[6] = groupWeight(hue: hue, chroma: chroma)
     }
 }
 
@@ -1252,6 +1486,10 @@ enum VectraOp {
         }
         }
         let signal = signalMask(Lp, width: w, height: h, authority: p.shadowAuthority)
+        // Which colour a pixel belongs to is judged on a slightly smoothed copy of the colours: in faint
+        // areas each pixel's own hue is mostly noise, and judged pixel by pixel the masks become
+        // speckled, with harsh colour transitions. The colours themselves are changed per pixel.
+        let (Ls, As, Bs) = smoothedLab(Lp, A, B, width: w, height: h)
         let useRange = p.rangeEnabled
         let lo = Float(p.rangeMin), hi = Float(p.rangeMax), fe = Float(max(0, p.feather))
         let cw = p.colourRange.weights(img) ?? []
@@ -1259,10 +1497,87 @@ enum VectraOp {
         let sel = p.selection.weights(img) ?? []
         let useSel = !sel.isEmpty
         let src = img.pixels
-        let hues = p.hue.map { Float(min(60, max(-60, $0))) }
-        let sats = p.saturation.map { Float(min(5, max(-1, $0 / 100))) }
-        let targets = VectraParams.angles.map { Float($0) }
-        let twoSigma2: Float = 2 * 30 * 30
+        let wt = VectraWeights(p)
+        let protS = Float(min(100, max(0, p.protectShadows)) / 100)
+        let protH = Float(min(100, max(0, p.protectHighlights)) / 100)
+        let gMap: [Float] = groupMap(p, wt, A: As, B: Bs, width: w, height: h)
+        let useG = !gMap.isEmpty
+        let hues = wt.hues, sats = wt.sats, bris = wt.bris, cons = wt.cons
+        let useTone = bris.contains { $0 != 0 } || cons.contains { $0 != 0 }
+        // Contrast pivots: the average lightness of each colour (weighted by how much a pixel belongs
+        // to it and how colourful it is), so contrast spreads that colour's own tones apart.
+        var pivots = [Float](repeating: 50, count: 7)
+        if cons.contains(where: { $0 != 0 }) {
+            var sl = [Double](repeating: 0, count: 7), sw = [Double](repeating: 0, count: 7)
+            var ws = [Float](repeating: 0, count: 7)
+            let step = max(1, n / 200_000)
+            var i = 0
+            ws.withUnsafeMutableBufferPointer { wb in
+                guard let wp = wb.baseAddress else { return }
+                while i < n {
+                    let a = As[i], b = Bs[i], c = (a * a + b * b).squareRoot()
+                    if c > 1 {
+                        var hue = atan2f(b, a) * 180 / Float.pi
+                        if hue < 0 { hue += 360 }
+                        let cwt = min(1, c / 20)
+                        wt.weights(hue: hue, chroma: c, wp)
+                        if useG { wp[6] = gMap[i] }
+                        for k in 0..<7 {
+                            let wgt = Double(wp[k] * cwt)
+                            sl[k] += wgt * Double(Lp[i]); sw[k] += wgt
+                        }
+                    }
+                    i += step
+                }
+            }
+            for k in 0..<7 where sw[k] > 0 { pivots[k] = Float(sl[k] / sw[k]) }
+        }
+        // Lightness changes per colour are worked out as maps first and smoothed a little: a pixel's hue
+        // is noisy where the colour is faint, and applied pixel by pixel, Brightness and Contrast would
+        // turn that noise into blotches. Smoothed, they follow the colour areas instead.
+        var briMap = [Float](), conMap = [Float](), pivMap = [Float]()
+        if useTone {
+            briMap = [Float](repeating: 0, count: n)
+            conMap = [Float](repeating: 0, count: n)
+            pivMap = [Float](repeating: 0, count: n)
+            briMap.withUnsafeMutableBufferPointer { bmb in
+            conMap.withUnsafeMutableBufferPointer { cmb in
+            pivMap.withUnsafeMutableBufferPointer { pmb in
+                guard let bm = bmb.baseAddress, let cm = cmb.baseAddress, let pm = pmb.baseAddress else { return }
+                Par.ranges(n) { r in
+                    let wp = UnsafeMutablePointer<Float>.allocate(capacity: 7)
+                    defer { wp.deallocate() }
+                    for i in r {
+                        let l = Ls[i], a = As[i], b = Bs[i]
+                        let c = (a * a + b * b).squareRoot()
+                        var hue = atan2f(b, a) * 180 / Float.pi
+                        if hue < 0 { hue += 360 }
+                        wt.weights(hue: hue, chroma: c, wp)
+                        if useG { wp[6] = gMap[i] }
+                        var bri: Float = 0, con: Float = 0, piv: Float = 0, pw: Float = 0
+                        for k in 0..<7 {
+                            let wgt = wp[k]
+                            bri += bris[k] * wgt
+                            con += cons[k] * wgt
+                            if cons[k] != 0 { piv += pivots[k] * wgt; pw += wgt }
+                        }
+                        let sm = signal[i]
+                        var stability = clamp01((c / (l + 1) - 0.015) / 0.07)
+                        stability = max(stability, 0.25 * clamp01((sm - 0.10) / 0.30))
+                        let mask = stability * (0.15 + 0.85 * sm)
+                        bm[i] = bri * mask
+                        cm[i] = con * mask
+                        pm[i] = pw > 0 ? piv / pw : 50
+                    }
+                }
+            }
+            }
+            }
+            let sigma = max(1.5, Float(min(w, h)) / 700)
+            Blur.gaussian(&briMap, width: w, height: h, sigma: sigma)
+            Blur.gaussian(&conMap, width: w, height: h, sigma: sigma)
+            Blur.gaussian(&pivMap, width: w, height: h, sigma: sigma * 2)
+        }
         var out = img
         let degToRad = Float.pi / 180
         Lp.withUnsafeBufferPointer { lb in
@@ -1274,27 +1589,50 @@ enum VectraOp {
             guard let pl = lb.baseAddress, let pa = ab.baseAddress, let pb = bb.baseAddress,
                   let sg = sgb.baseAddress, let sp = srb.baseAddress, let o = ob.baseAddress else { return }
             Par.ranges(n) { r in
+                let wp = UnsafeMutablePointer<Float>.allocate(capacity: 7)
+                defer { wp.deallocate() }
                 for i in r {
                     let l = pl[i], a = pa[i], b = pb[i]
                     let c = (a * a + b * b).squareRoot()
                     var hue = atan2f(b, a) / degToRad
                     if hue < 0 { hue += 360 }
+                    // membership from the smoothed colours (see above)
+                    let sa = As[i], sb = Bs[i], sl = Ls[i]
+                    let sc = (sa * sa + sb * sb).squareRoot()
+                    var sh = atan2f(sb, sa) / degToRad
+                    if sh < 0 { sh += 360 }
+                    wt.weights(hue: sh, chroma: sc, wp)
+                    if useG { wp[6] = gMap[i] }
                     var shift: Float = 0, gain: Float = 0
-                    for k in 0..<6 {
-                        var d = abs(hue - targets[k])
-                        d = min(d, 360 - d)
-                        let wgt = expf(-(d * d) / twoSigma2)
-                        shift += hues[k] * wgt
-                        gain += sats[k] * wgt
+                    for k in 0..<7 {
+                        shift += hues[k] * wp[k]
+                        gain += sats[k] * wp[k]
                     }
                     let sm = sg[i]
-                    var stability = clamp01((c / (l + 1) - 0.015) / 0.07)
+                    var stability = clamp01((sc / (sl + 1) - 0.015) / 0.07)
                     let assist: Float = 0.25 * clamp01((sm - 0.10) / 0.30)
                     stability = max(stability, assist)
                     let mask = stability * (0.15 + 0.85 * sm)
                     let fh = (hue + shift * mask) * degToRad
                     let fc = max(0, c * (1 + gain * mask))
-                    let rgb = ColorMath.rgb(l, fc * cosf(fh), fc * sinf(fh), gamma: false)
+                    var fl = l
+                    if useTone {
+                        // a colour's lightness only where the pixel really has that colour (grey stays);
+                        // the smoothed maps already hold the weight per pixel
+                        let cv = conMap[i], bv = briMap[i]
+                        if cv != 0 {
+                            let pv = pivMap[i]
+                            fl = pv + (fl - pv) * max(0, 1 + cv)
+                        }
+                        if bv != 0 {
+                            let room: Float = bv > 0 ? (100 - fl) : fl
+                            fl += bv * max(0, room) * 0.8
+                        }
+                        // the whole lightness change, eased toward black and white by Tone protection
+                        fl = l + protectedChange(l, fl - l, shadows: protS, highlights: protH)
+                        fl = min(100, max(0, fl))
+                    }
+                    let rgb = ColorMath.rgb(fl, fc * cosf(fh), fc * sinf(fh), gamma: false)
                     if useRange || useColour || useSel {
                         let r0 = sp[i], g0 = sp[n + i], b0 = sp[2 * n + i]
                         var m: Float = useRange ? CurvesOp.rangeMask((r0 + g0 + b0) / 3, lo, hi, fe) : 1
@@ -1316,11 +1654,76 @@ enum VectraOp {
         }
         }
         }
+        if p.recovery != 0 { recover(&out, p, colourWeights: cw, selection: sel) }
         return out
     }
 
-    /// The luminance-range mask (white = edits fully applied), the same as in Curves.
-    static func mask(_ img: AstroImage, _ p: VectraParams) -> AstroImage {
+    /// Dark & bright recovery. Positive: pixels darker than their surroundings (about 2 % of the image) are
+    /// moved part of the way toward the surroundings' lightness and colour, the more the darker they are,
+    /// so hard, nearly black blotches fill in softly with the colour of the gas around them and their
+    /// edges blend in; texture stays because only part of the difference is taken. Negative: the same
+    /// for pixels brighter than their surroundings. Limited by colour range and the selection; not by
+    /// luminance Range Limiting, whose hard brightness threshold would cut new edges into the blotches.
+    static func recover(_ img: inout AstroImage, _ p: VectraParams, colourWeights cw: [Float], selection sel: [Float]) {
+        guard img.channels >= 3 else { return }
+        let w = img.width, h = img.height, n = img.planeSize
+        let rec = Float(min(100, max(-100, p.recovery)) / 100)
+        var L = [Float](repeating: 0, count: n), A = [Float](repeating: 0, count: n), B = [Float](repeating: 0, count: n)
+        let px = img.pixels
+        L.withUnsafeMutableBufferPointer { lb in
+        A.withUnsafeMutableBufferPointer { ab in
+        B.withUnsafeMutableBufferPointer { bb in
+            guard let pl = lb.baseAddress, let pa = ab.baseAddress, let pb = bb.baseAddress else { return }
+            Par.ranges(n) { r in
+                for i in r {
+                    let lab = ColorMath.lab(px[i], px[n + i], px[2 * n + i], gamma: false)
+                    pl[i] = lab.0; pa[i] = lab.1; pb[i] = lab.2
+                }
+            }
+        }
+        }
+        }
+        var Lb = L, Ab = A, Bb = B
+        let sigma = max(3, 0.02 * Float(min(w, h)))
+        Blur.gaussian(&Lb, width: w, height: h, sigma: sigma)
+        Blur.gaussian(&Ab, width: w, height: h, sigma: sigma)
+        Blur.gaussian(&Bb, width: w, height: h, sigma: sigma)
+        let useC = !cw.isEmpty, useS = !sel.isEmpty
+        img.pixels.withUnsafeMutableBufferPointer { ob in
+            guard let o = ob.baseAddress else { return }
+            Par.ranges(n) { r in
+                for i in r {
+                    let l = L[i], around = Lb[i]
+                    let d = around - l                       // > 0: darker than the surroundings
+                    var t: Float = 0
+                    if rec > 0 && d > 0 {
+                        // how much darker, relative to the surroundings: a black hole in grey gas → ~1
+                        t = rec * min(1, d / max(2, 0.6 * around))
+                    } else if rec < 0 && d < 0 {
+                        t = -rec * min(1, -d / max(2, 0.6 * (100 - around)))
+                    }
+                    if t <= 0 { continue }
+                    // a smooth curve in t: gentle for small differences, filling the deepest holes most
+                    let k = 0.85 * t * t * (3 - 2 * t)
+                    var m: Float = 1
+                    if useC { m *= cw[i] }
+                    if useS { m *= sel[i] }
+                    let f = k * m
+                    if f <= 0 { continue }
+                    let nl = l + (around - l) * f
+                    let na = A[i] + (Ab[i] - A[i]) * f
+                    let nb = B[i] + (Bb[i] - B[i]) * f
+                    let rgb = ColorMath.rgb(nl, na, nb, gamma: false)
+                    o[i] = rgb.0; o[n + i] = rgb.1; o[2 * n + i] = rgb.2
+                }
+            }
+        }
+    }
+
+    /// The luminance-range mask (white = edits fully applied), the same as in Curves. With a focus
+    /// vector (the picked colour), it also shows how strongly each pixel belongs to that vector, or to
+    /// the linked band when the vector is linked (with its spread, limit and saturation match).
+    static func mask(_ img: AstroImage, _ p: VectraParams, focus: Int? = nil) -> AstroImage {
         var c = CurvesParams()
         c.rangeEnabled = p.rangeEnabled
         c.rangeMin = p.rangeMin
@@ -1328,7 +1731,138 @@ enum VectraOp {
         c.feather = p.feather
         c.colourRange = p.colourRange
         c.selection = p.selection
-        return CurvesOp.mask(img, c)
+        var m = CurvesOp.mask(img, c)
+        guard let k = focus, img.channels >= 3 else { return m }
+        let n = img.planeSize, px = img.pixels
+        let wt = VectraWeights(p)
+        let useGroup = p.linked[k]
+        var L0 = [Float](repeating: 0, count: n), A0 = [Float](repeating: 0, count: n), B0 = [Float](repeating: 0, count: n)
+        L0.withUnsafeMutableBufferPointer { lb in
+        A0.withUnsafeMutableBufferPointer { ab in
+        B0.withUnsafeMutableBufferPointer { bb in
+            guard let pl = lb.baseAddress, let pa = ab.baseAddress, let pb = bb.baseAddress else { return }
+            Par.ranges(n) { r in
+                for i in r {
+                    let lab = ColorMath.lab(px[i], px[n + i], px[2 * n + i], gamma: false)
+                    pl[i] = lab.0; pa[i] = lab.1; pb[i] = lab.2
+                }
+            }
+        }
+        }
+        }
+        let (Ls, As, Bs) = smoothedLab(L0, A0, B0, width: img.width, height: img.height)
+        let gMap: [Float] = useGroup ? groupMap(p, wt, A: As, B: Bs, width: img.width, height: img.height) : []
+        let feathered = !gMap.isEmpty
+        let hw: [Float] = Par.fill(n) { i in
+            let a = As[i], b = Bs[i]
+            let ch = (a * a + b * b).squareRoot()
+            var hue = atan2f(b, a) * 180 / Float.pi
+            if hue < 0 { hue += 360 }
+            // grey pixels hardly belong to any colour (as in the grading itself)
+            let colourful = min(1, max(0, (ch / (Ls[i] + 1) - 0.015) / 0.07))
+            let wv = useGroup ? (feathered ? gMap[i] : wt.groupWeight(hue: hue, chroma: ch)) : p.weight(k, hue: hue)
+            return wv * colourful
+        }
+        let base = m.pixels
+        m.pixels = Par.fill(n) { i in base[i] * hw[i] }
+        return m
+    }
+
+    /// Lab planes smoothed for judging colour membership: about 1/300 of the image's shorter side (so the
+    /// preview and the full image look alike, and blotchy colour noise averages out), at least 1.5 pixels.
+    static func smoothedLab(_ L: [Float], _ A: [Float], _ B: [Float], width w: Int, height h: Int) -> ([Float], [Float], [Float]) {
+        var l = L, a = A, b = B
+        let sigma = max(1.5, Float(min(w, h)) / 300)
+        Blur.gaussian(&l, width: w, height: h, sigma: sigma)
+        Blur.gaussian(&a, width: w, height: h, sigma: sigma)
+        Blur.gaussian(&b, width: w, height: h, sigma: sigma)
+        return (l, a, b)
+    }
+
+    /// The linked band's weight per pixel, feathered (blurred) by groupFeather; empty when there is no
+    /// band or no feather.
+    static func groupMap(_ p: VectraParams, _ wt: VectraWeights, A: [Float], B: [Float], width w: Int, height h: Int) -> [Float] {
+        guard p.hasGroup, p.groupFeather > 0 else { return [] }
+        let n = w * h
+        var g: [Float] = Par.fill(n) { i in
+            let a = A[i], b = B[i]
+            var hue = atan2f(b, a) * 180 / Float.pi
+            if hue < 0 { hue += 360 }
+            return wt.groupWeight(hue: hue, chroma: (a * a + b * b).squareRoot())
+        }
+        let sigma = Float(min(5, p.groupFeather) / 100) * Float(min(w, h)) / 2
+        if sigma >= 0.5 { Blur.gaussian(&g, width: w, height: h, sigma: sigma) }
+        return g
+    }
+
+    /// Colour analysis for the picker: which vectors carry the colours around a spot (their share,
+    /// strongest = 1), and the edges of the colour family the spot belongs to (from the gaps in the
+    /// image's own hue histogram), plus the spot area's typical chroma.
+    static func family(_ img: AstroImage, at pt: CGPoint) -> (shares: [Double], limitStart: Double, limitLength: Double,
+                                                               chroma: Double, chromaSpread: Double)? {
+        guard img.channels >= 3 else { return nil }
+        let w = img.width, h = img.height, n = img.planeSize, px = img.pixels
+        let cx = min(w - 1, max(0, Int(pt.x * CGFloat(w)))), cy = min(h - 1, max(0, Int(pt.y * CGFloat(h))))
+        let rad = max(4, Int(0.03 * CGFloat(min(w, h))))
+        func hc(_ i: Int) -> (Float, Float) {
+            let lab = ColorMath.lab(px[i], px[n + i], px[2 * n + i], gamma: false)
+            var hue = atan2f(lab.2, lab.1) * 180 / Float.pi
+            if hue < 0 { hue += 360 }
+            return (hue, (lab.1 * lab.1 + lab.2 * lab.2).squareRoot())
+        }
+        // the area around the spot: vector shares and its hue histogram
+        var share = [Double](repeating: 0, count: 6)
+        var local = [Double](repeating: 0, count: 360)
+        var chromas: [Float] = []
+        for y in max(0, cy - rad)...min(h - 1, cy + rad) {
+            for x in max(0, cx - rad)...min(w - 1, cx + rad) {
+                let (hue, c) = hc(y * w + x)
+                chromas.append(c)
+                guard c > 1 else { continue }
+                local[min(359, Int(hue))] += Double(c)
+                for k in 0..<6 {
+                    var d = abs(Double(hue) - VectraParams.angles[k]); d = min(d, 360 - d)
+                    share[k] += Double(c) * exp(-(d * d) / (2 * 30 * 30))
+                }
+            }
+        }
+        guard let mx = share.max(), mx > 0, chromas.count > 20 else { return nil }
+        share = share.map { $0 / mx }
+        // the whole image's chroma-weighted hue histogram (sampled), smoothed around the circle
+        var hist = [Double](repeating: 0, count: 360)
+        let step = max(1, n / 150_000)
+        var i = 0
+        while i < n {
+            let (hue, c) = hc(i)
+            if c > 1 { hist[min(359, Int(hue))] += Double(c) }
+            i += step
+        }
+        var sm = [Double](repeating: 0, count: 360)
+        for d in 0..<360 {
+            var s = 0.0, ws = 0.0
+            for o in -8...8 { let wgt = exp(-Double(o * o) / 32); s += hist[(d + o + 360) % 360] * wgt; ws += wgt }
+            sm[d] = s / ws
+        }
+        // the family: from the area's main hue, outward until the histogram falls to a valley
+        // (below 8 % of the family's peak, or rising again after a clear dip)
+        let main = local.indices.max { local[$0] < local[$1] } ?? 0
+        let peak = sm[main]
+        func walk(_ dir: Int) -> Int {
+            var best = sm[main], bestAt = 0
+            for s in 1..<180 {
+                let v = sm[(main + dir * s + 360) % 360]
+                if v < best { best = v; bestAt = s }
+                if v < peak * 0.08 { return s }
+                if v > best * 1.6 && best < peak * 0.5 { return bestAt }
+            }
+            return 179
+        }
+        let down = walk(-1), up = walk(1)
+        let start = mod360(Double(main - down))
+        chromas.sort()
+        let med = Double(chromas[chromas.count / 2])
+        let q1 = Double(chromas[chromas.count / 4]), q3 = Double(chromas[3 * chromas.count / 4])
+        return (share, start, Double(down + up), med, max(3, (q3 - q1)))
     }
 
     /// Shadow Authority: 0 in the background / shadow noise, rising to 1 in the signal.
@@ -1432,11 +1966,20 @@ struct LCTParams: Equatable, Codable {
     /// 0…1: contrast of very large structures (large dark nebulae, faint dust), over about a twentieth of
     /// the image; fine detail and noise are left out.
     var largeScale = 0.0
+    /// Luminance range limiting (as in Curves): only pixels whose lightness lies in this range (soft
+    /// edges) are enhanced. Combines with the Shadow Authority mask and the selection, and limits Large
+    /// scale too.
+    var rangeEnabled = false
+    var rangeMin = 0.0
+    var rangeMax = 1.0
+    var feather = 0.25
 
     var isIdentity: Bool { texture == 0 && structure == 0 && largeScale == 0 }
 
     init() {}
-    private enum CodingKeys: String, CodingKey { case texture, structure, shadowAuthority, isolateStars, selection, largeScale }
+    private enum CodingKeys: String, CodingKey {
+        case texture, structure, shadowAuthority, isolateStars, selection, largeScale, rangeEnabled, rangeMin, rangeMax, feather
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = LCTParams()
@@ -1446,11 +1989,80 @@ struct LCTParams: Equatable, Codable {
         isolateStars = (try? c.decodeIfPresent(Bool.self, forKey: .isolateStars)) ?? d.isolateStars
         selection = (try? c.decodeIfPresent(SelectionMask.self, forKey: .selection)) ?? d.selection
         largeScale = (try? c.decodeIfPresent(Double.self, forKey: .largeScale)) ?? d.largeScale
+        rangeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .rangeEnabled)) ?? d.rangeEnabled
+        rangeMin = (try? c.decodeIfPresent(Double.self, forKey: .rangeMin)) ?? d.rangeMin
+        rangeMax = (try? c.decodeIfPresent(Double.self, forKey: .rangeMax)) ?? d.rangeMax
+        feather = (try? c.decodeIfPresent(Double.self, forKey: .feather)) ?? d.feather
     }
 }
 
 enum LocalContrastOp {
     static let b3: [Float] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
+
+    // MARK: Prepared image (cached)
+
+    /// The expensive parts that depend only on the image: lightness and colour, the wavelet planes, and the
+    /// protection masks per Shadow Authority / Isolate Stars setting. Kept for the last image, so moving a
+    /// slider that only changes the mix (texture, structure, range, selection) does not decompose it again.
+    final class Prepared {
+        let key: Int
+        let L: [Float], A: [Float], B: [Float]
+        let planes: [[Float]], residual: [Float]
+        private var maskCache: [String: ([Float], [Float])] = [:]
+        private let lock = NSLock()
+        init(key: Int, L: [Float], A: [Float], B: [Float], planes: [[Float]], residual: [Float]) {
+            self.key = key; self.L = L; self.A = A; self.B = B; self.planes = planes; self.residual = residual
+        }
+        func masks(_ w: Int, _ h: Int, _ p: LCTParams) -> ([Float], [Float]) {
+            let k = "\(p.shadowAuthority)|\(p.isolateStars)"
+            lock.lock(); let hit = maskCache[k]; lock.unlock()
+            if let hit { return hit }
+            let m = LocalContrastOp.masks(L, planes: planes, w, h, p)
+            lock.lock(); if maskCache.count > 8 { maskCache.removeAll() }; maskCache[k] = m; lock.unlock()
+            return m
+        }
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cached: Prepared?
+    /// Only images up to this size are kept (the tool's preview; the full image is applied once).
+    private static let cacheLimit = 8_000_000
+
+    /// A checksum of every pixel and the size, so any change to the image is noticed.
+    static func fingerprint(_ img: AstroImage) -> Int {
+        let parts = img.pixels.withUnsafeBufferPointer { buf -> [UInt64] in
+            let n = buf.count, chunks = 64
+            var out = [UInt64](repeating: 0, count: chunks)
+            out.withUnsafeMutableBufferPointer { o in
+                DispatchQueue.concurrentPerform(iterations: chunks) { c in
+                    var hsh: UInt64 = 0xcbf29ce484222325 &+ UInt64(c)
+                    let a = c * n / chunks, b = (c + 1) * n / chunks
+                    var i = a
+                    while i < b { hsh = (hsh ^ UInt64(buf[i].bitPattern)) &* 0x100000001b3; i += 1 }
+                    o[c] = hsh
+                }
+            }
+            return out
+        }
+        var hasher = Hasher()
+        hasher.combine(img.width); hasher.combine(img.height); hasher.combine(img.channels)
+        for p in parts { hasher.combine(p) }
+        return hasher.finalize()
+    }
+
+    static func prepared(_ img: AstroImage) -> Prepared {
+        let small = img.pixels.count <= cacheLimit
+        let key = small ? fingerprint(img) : 0
+        if small {
+            cacheLock.lock(); let c = cached; cacheLock.unlock()
+            if let c, c.key == key { return c }
+        }
+        let (L, A, B) = luminance(img)
+        let (planes, residual) = decompose(L, width: img.width, height: img.height)
+        let p = Prepared(key: key, L: L, A: A, B: B, planes: planes, residual: residual)
+        if small { cacheLock.lock(); cached = p; cacheLock.unlock() }
+        return p
+    }
 
     /// À trous (undecimated) B3-spline wavelet planes and residual.
     static func decompose(_ L: [Float], width w: Int, height h: Int, scales: Int = 6) -> (planes: [[Float]], residual: [Float]) {
@@ -1534,15 +2146,32 @@ enum LocalContrastOp {
         return (tex, str)
     }
 
+    /// The user's limits on where the tool works: the luminance range (soft edges, on the lightness
+    /// before enhancement) times the selection. nil = everywhere. Multiplies the Shadow Authority / star
+    /// masks, so a pixel is enhanced only where all of them allow it.
+    static func limits(_ img: AstroImage, _ L: [Float], _ p: LCTParams) -> [Float]? {
+        var m: [Float]? = nil
+        if p.rangeEnabled {
+            let lo = Float(p.rangeMin), hi = Float(p.rangeMax), fe = Float(max(0, p.feather))
+            m = Par.fill(L.count) { i in CurvesOp.rangeMask(L[i] / 100, lo, hi, fe) }
+        }
+        if let sel = p.selection.weights(img), sel.count == L.count {
+            if var r = m { Par.update(&r) { i, v in v * sel[i] }; m = r } else { m = sel }
+        }
+        return m
+    }
+
     static func apply(_ img: AstroImage, _ p: LCTParams) -> AstroImage {
         guard !p.isIdentity else { return img }
         let w = img.width, h = img.height, n = img.planeSize
-        let (L, A, B) = luminance(img)
-        var (planes, residual) = decompose(L, width: w, height: h)
-        var (mTex, mStr) = masks(L, planes: planes, w, h, p)
-        if let sel = p.selection.weights(img) {
-            Par.update(&mTex) { i, v in v * sel[i] }
-            Par.update(&mStr) { i, v in v * sel[i] }
+        let prep = prepared(img)
+        let L = prep.L, A = prep.A, B = prep.B
+        var planes = prep.planes, residual = prep.residual
+        var (mTex, mStr) = prep.masks(w, h, p)
+        let lim = limits(img, L, p)
+        if let lim {
+            Par.update(&mTex) { i, v in v * lim[i] }
+            Par.update(&mStr) { i, v in v * lim[i] }
         }
         let tg = Float(1.5 * min(1, max(0, p.texture)))
         let sg = Float(min(1, max(0, p.structure)))
@@ -1554,7 +2183,7 @@ enum LocalContrastOp {
             for k in 0..<pl.count { sum += pl[k][i] }
             return sum
         }
-        if p.largeScale > 0 { residual = largeScaleContrast(residual, w, h, strength: p.largeScale, selection: p.selection.weights(img)) }
+        if p.largeScale > 0 { residual = largeScaleContrast(residual, w, h, strength: p.largeScale, selection: lim) }
         var out = img
         if img.channels < 3 {
             for i in 0..<n { out.pixels[i] = clamp01(residual[i] / 100) }
@@ -1598,12 +2227,12 @@ enum LocalContrastOp {
     /// The active protection mask (white = enhanced), as Revela's "Render Protection Mask".
     static func mask(_ img: AstroImage, _ p: LCTParams) -> AstroImage {
         let w = img.width, h = img.height
-        let (L, _, _) = luminance(img)
-        let (planes, _) = decompose(L, width: w, height: h, scales: 4)
-        let (tex, str) = masks(L, planes: planes, w, h, p)
+        let prep = prepared(img)
+        let L = prep.L
+        let (tex, str) = prep.masks(w, h, p)
         // Show the mask of the stronger enhancement.
         var m = p.texture * 1.5 >= p.structure ? tex : str
-        if let sel = p.selection.weights(img) { Par.update(&m) { i, v in v * sel[i] } }
+        if let lim = limits(img, L, p) { Par.update(&m) { i, v in v * lim[i] } }
         return AstroImage(width: w, height: h, channels: 1, pixels: m)
     }
 }
