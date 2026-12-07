@@ -1,0 +1,18 @@
+commit: 202eca9b99bc9f7d9eab78a9b840f3045dadc097
+run: https://github.com/Telnoi/nebulist/actions/runs/47905691085
+time: 2026-12-07 20:14 UTC
+linux: 0
+macos: 0
+windows: 0
+--- results (mean of each image; Mac with Apple's frameworks / Windows / Linux) ---
+DracoSHO work/00_input_RGB.fits    mac 0.047096  win 0.047096 (Δ 0.0e+00)  linux 0.047096 (Δ 0.0e+00)
+DracoSHO work/01_crop_RGB.fits     mac 0.047138  win 0.047138 (Δ 0.0e+00)  linux 0.047138 (Δ 0.0e+00)
+DracoSHO work/03_native_RGB.fits   mac 0.047174  win 0.047174 (Δ 0.0e+00)  linux 0.047174 (Δ 0.0e+00)
+DracoSHO work/03_native_RGB_model.fits mac 0.044991  win 0.044991 (Δ 0.0e+00)  linux 0.044991 (Δ 0.0e+00)
+DracoSHO work/06_linear_RGB.fits   mac 0.047174  win 0.047174 (Δ 0.0e+00)  linux 0.047174 (Δ 0.0e+00)
+DracoSHO work/06_stretch_RGB.fits  mac 0.179596  win 0.179596 (Δ 0.0e+00)  linux 0.179596 (Δ 0.0e+00)
+residue_test.fits                  mac 0.073788  win 0.073788 (Δ 0.0e+00)  linux 0.073788 (Δ 0.0e+00)
+selftest_RGB.fits                  mac 0.047096  win 0.047096 (Δ 0.0e+00)  linux 0.047096 (Δ 0.0e+00)
+largest difference from the Mac: 0.0e+00
+--- first errors ---
+none

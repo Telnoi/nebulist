@@ -1,0 +1,84 @@
+Engine: 18 files
+Web: 4 files
+warning: 'windows': Invalid Exclude '/__w/nebulist/nebulist/Windows/Native/Window/vendor': File not found.
+Building for production...
+[0/13] Write sources
+[9/13] Compiling NebulistWindow Window.c
+[10/13] Write swift-version-24593BA9C3E375BF.txt
+[12/17] Compiling UniformTypeIdentifiers UniformTypeIdentifiers.swift
+[13/18] Compiling SwiftUI SwiftUI.swift
+[14/18] Compiling NebulistPortable Portable.swift
+[15/20] Compiling AppKit AppKit.swift
+[16/20] Compiling CoreGraphics CoreGraphics.swift
+[17/20] Compiling Compression Compression.swift
+[18/20] Compiling Accelerate Accelerate.swift
+[19/21] Compiling ImageIO ImageIO.swift
+[20/22] Compiling nebulist AppMain.swift
+/__w/nebulist/nebulist/Windows/Core/Compat.swift:68:33: warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+66 |         let m = url.appendingPathComponent(marker)
+67 |         if !FileManager.default.fileExists(atPath: m.path) {
+68 |             FileManager.default.createFile(atPath: m.path, contents: Data("Nebulist work files".utf8))
+   |                                 `- warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+69 |         }
+70 |     }
+
+/__w/nebulist/nebulist/Windows/Core/Engine/ImageFiles.swift:319:29: warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+317 |         while cards.count % 36 != 0 { cards.append(String(repeating: " ", count: 80)) }
+318 | 
+319 |         FileManager.default.createFile(atPath: url.path, contents: nil)
+    |                             `- warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+320 |         guard let fh = try? FileHandle(forWritingTo: url) else {
+321 |             throw ImageFileError.io(LS("Cannot write {0}", url.path))
+
+/__w/nebulist/nebulist/Windows/Core/Engine/ImageFiles.swift:372:71: warning: conditional downcast from 'CFDictionary?' (aka 'Optional<Dictionary<String, Any>>') to '[CFString : Any]' (aka 'Dictionary<String, Any>') does nothing
+370 |     static func info(_ url: URL) -> (width: Int, height: Int, planes: Int, bits: Int, float: Bool)? {
+371 |         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+372 |               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+    |                                                                       `- warning: conditional downcast from 'CFDictionary?' (aka 'Optional<Dictionary<String, Any>>') to '[CFString : Any]' (aka 'Dictionary<String, Any>') does nothing
+373 |               let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
+374 |         let model = p[kCGImagePropertyColorModel] as? String
+
+/__w/nebulist/nebulist/Windows/Core/Engine/ImageFiles.swift:472:29: warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+470 |         if spp == 3 { u16(16); u16(16); u16(16) }
+471 | 
+472 |         FileManager.default.createFile(atPath: url.path, contents: nil)
+    |                             `- warning: result of call to 'createFile(atPath:contents:attributes:)' is unused
+473 |         guard let fh = try? FileHandle(forWritingTo: url) else { throw ImageFileError.io(LS("Cannot write {0}", url.path)) }
+474 |         defer { try? fh.close() }
+[20/22] Write Objects.LinkFileList
+[21/22] Linking nebulist
+Build complete! (63.64s)
+Nebulist 1.2.0
+Self-test stack: 640×420×3, mean 0.047096
+Stacks: RGB (R+G+B) → RGB
+Stack: RGB — RGB broadband
+▶ Load stacks
+RGB: 640×420, 3 plane(s) → Red, Green, Blue
+RGB: linear (background at 4.55 % of the range, 36× its noise)
+Lines: Red, Green, Blue (1 stack) → RGB
+▶ Crop
+No crop set: detecting stacking edges…
+Detected crop: left 8, top 8, right 8, bottom 8 px
+Cropped: left 8, top 8, right 8, bottom 8 px
+▶ Generate S, H, O
+One broadband color stack: nothing to separate, it goes on as one color image.
+▶ Background extraction
+▶ Color calibration
+▶ Deconvolution
+▶ Noise reduction
+▶ Stretch
+Background extraction (RGB): 233 automatic samples (0 unusable), thin-plate spline, smoothing 0.50, subtraction
+Before the stretch: no green cast.
+HyperMetric stretch (color ratios kept): Ready-to-use, Log D 2.22, background 0.172, black points 0.03832 / 0.03835 / 0.03838, color strategy +0.00, star core recovery 3.5, brightest nebulosity at 0.50
+Results in: /tmp/nebulist-self-test-0F832F56-4890-4701-8781-0B3C7F36A040/DracoSHO work
+Done.
+result DracoSHO work/00_input_RGB.fits: 640×420×3 mean 0.047096
+result DracoSHO work/01_crop_RGB.fits: 624×404×3 mean 0.047138
+result DracoSHO work/03_native_RGB.fits: 624×404×3 mean 0.047174
+result DracoSHO work/03_native_RGB_model.fits: 624×404×3 mean 0.044991
+result DracoSHO work/06_linear_RGB.fits: 624×404×3 mean 0.047174
+result DracoSHO work/06_stretch_RGB.fits: 624×404×3 mean 0.179596
+result selftest_RGB.fits: 640×420×3 mean 0.047096
+Residue test: 56 found of 60, core excess 0.07999 → 0.00001 (100 % removed), filament change 0.00000, healed noise 0.0033 (image 0.0030)
+result residue_test.fits: 400×300×3 mean 0.073788
+Self-test passed.

@@ -1,0 +1,7 @@
+Compiling for arm64 (macOS 13.0 and later)...
+build/Nebulist.app: replacing existing signature
+Signed ad hoc (macOS may ask for Keychain access again after each build; see README: Development signing).
+
+Built: /Users/runner/work/nebulist/nebulist/build/Nebulist.app
+Non-fat file: build/Nebulist.app/Contents/MacOS/Nebulist is architecture: arm64
+Open it with:  open build/Nebulist.app

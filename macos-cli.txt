@@ -1,0 +1,33 @@
+Self-test stack: 640×420×3, mean 0.047096
+Stacks: RGB (R+G+B) → RGB
+Stack: RGB — RGB broadband
+▶ Load stacks
+RGB: 640×420, 3 plane(s) → Red, Green, Blue
+RGB: linear (background at 4.55 % of the range, 36× its noise)
+Lines: Red, Green, Blue (1 stack) → RGB
+▶ Crop
+No crop set: detecting stacking edges…
+Detected crop: left 8, top 8, right 8, bottom 8 px
+Cropped: left 8, top 8, right 8, bottom 8 px
+▶ Generate S, H, O
+One broadband color stack: nothing to separate, it goes on as one color image.
+▶ Background extraction
+▶ Color calibration
+▶ Deconvolution
+▶ Noise reduction
+▶ Stretch
+Background extraction (RGB): 233 automatic samples (0 unusable), thin-plate spline, smoothing 0.50, subtraction
+Before the stretch: no green cast.
+HyperMetric stretch (color ratios kept): Ready-to-use, Log D 2.22, background 0.172, black points 0.03832 / 0.03835 / 0.03838, color strategy +0.00, star core recovery 3.5, brightest nebulosity at 0.50
+Results in: /var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/nebulist-self-test-CA31C878-668A-4E6E-A8F8-94EE046F08DC/DracoSHO work
+Done.
+result DracoSHO work/00_input_RGB.fits: 640×420×3 mean 0.047096
+result DracoSHO work/01_crop_RGB.fits: 624×404×3 mean 0.047138
+result DracoSHO work/03_native_RGB.fits: 624×404×3 mean 0.047174
+result DracoSHO work/03_native_RGB_model.fits: 624×404×3 mean 0.044991
+result DracoSHO work/06_linear_RGB.fits: 624×404×3 mean 0.047174
+result DracoSHO work/06_stretch_RGB.fits: 624×404×3 mean 0.179596
+result selftest_RGB.fits: 640×420×3 mean 0.047096
+Residue test: 56 found of 60, core excess 0.07999 → 0.00001 (100 % removed), filament change 0.00000, healed noise 0.0033 (image 0.0030)
+result residue_test.fits: 400×300×3 mean 0.073788
+Self-test passed.
