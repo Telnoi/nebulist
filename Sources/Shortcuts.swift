@@ -131,7 +131,10 @@ enum Shortcuts {
         switch stage {
         case .stretch: s.append(ShortcutItem(keys: "Space", action: "Live stretch on / off"))
         case .combine: s.append(ShortcutItem(keys: "Space", action: "Live combination on / off"))
-        case .processing: s.append(ShortcutItem(keys: "Hold Space", action: "Show the image before processing"))
+        case .processing:
+            s.append(ShortcutItem(keys: "Hold Space", action: "Show the image before processing"))
+            s.append(ShortcutItem(keys: "⌘Z", action: "Undo the last step (any tool)"))
+            s.append(ShortcutItem(keys: "⇧⌘Z", action: "Redo"))
         default:
             if !BackgroundView.options(for: stage).isEmpty {
                 s.append(ShortcutItem(keys: "Hold Space", action: "Show the other side (Before / After)"))
@@ -298,4 +301,30 @@ enum SelectionCursor {
         }
         return NSCursor(image: img, hotSpot: NSPoint(x: 13, y: 13))
     }
+}
+
+
+/// A small menu button drawn in the secondary text colour, like the text and symbols around it. The
+/// borderless pop-up style of macOS draws its icon black until the window is clicked once (and dark in
+/// dark mode), so the button is drawn here instead.
+struct QuietMenu: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .foregroundStyle(hover && enabled ? Color.primary : Color.secondary)
+            .opacity(enabled ? 1 : 0.45)
+            .padding(.horizontal, 3).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hover && enabled ? 0.08 : 0)))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .fixedSize()
+    }
+}
+
+extension View {
+    func quietMenu() -> some View { modifier(QuietMenu()) }
 }

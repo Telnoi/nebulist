@@ -863,7 +863,9 @@ final class Pipeline: ObservableObject {
             ?? activeSources.first
     }
 
-    func addLog(_ s: String) {
+    func addLog(_ text: String) {
+        // English log lines in American spelling too (German ones come translated already)
+        let s = Lang.isGerman ? text : American.spelling(text)
         let f = DateFormatter()
         f.timeStyle = .medium
         log.append("\(f.string(from: Date()))  \(s)")

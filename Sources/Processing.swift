@@ -59,6 +59,16 @@ final class Processor: ObservableObject {
     @Published private(set) var steps: [Step] = []
     /// Undone actions per tool, most recent last.
     @Published private(set) var redoStacks: [ProcDialog: [RedoEntry]] = [:]
+
+    // MARK: History of all steps (Undo / Redo in the main view, across tools)
+
+    /// Steps taken back with the main view's Undo, most recent last (their images are not kept: the
+    /// difference to the image below rebuilds them exactly).
+    @Published private(set) var historyRedo: [Step] = []
+    /// Per step: the compact difference between the image before it and after it.
+    private var deltas: [UUID: PackedDelta] = [:]
+    /// Memory the differences use (bytes).
+    @Published private(set) var historyBytes = 0
     /// Small copy of the current image (for the Fit view).
     @Published private(set) var preview: AstroImage?
     /// Small copy of the image as it was loaded.
@@ -141,6 +151,7 @@ final class Processor: ObservableObject {
         pendingCount = 0
         steps = []
         redoStacks = [:]
+        clearHistory()
         preview = nil
         basePreview = nil
         status = nil
@@ -218,6 +229,7 @@ final class Processor: ObservableObject {
             baseImage = img
             steps = []
             redoStacks = [:]
+            clearHistory()
             baseViews = await setCurrent(img)
             basePreview = preview
             baseRevision += 1
@@ -383,6 +395,7 @@ final class Processor: ObservableObject {
     func apply(_ op: ToolOp, preview quickImage: AstroImage? = nil) async -> Bool {
         guard busy == nil else { return false }
         redoStacks[op.tool] = []
+        dropHistoryRedo()          // a new action: what was undone in the main view cannot come back
         if let quickImage, op.tool != .nxt { return await appendQuick(op, quickImage) }
         await settle()
         return await append(op)
@@ -448,6 +461,7 @@ final class Processor: ObservableObject {
         steps[j].image = result
         steps[j].views = exact
         steps[j].computing = false
+        recordDelta(id, from: input, to: result)
         if j == steps.count - 1 {
             await setCurrent(result, views: exact)
             if pendingCount <= 1 { status = LS("{0} applied.", op.tool.title) }
@@ -478,7 +492,9 @@ final class Processor: ObservableObject {
             }
         }
         let views = await setCurrent(result, views: cachedViews)
-        steps.append(Step(op: op, url: url, image: result, views: views, session: sessions[op.tool]))
+        let step = Step(op: op, url: url, image: result, views: views, session: sessions[op.tool])
+        steps.append(step)
+        recordDelta(step.id, from: cur, to: result)
         status = LS("{0} applied.", op.tool.title)
         return true
     }
@@ -509,6 +525,7 @@ final class Processor: ObservableObject {
         guard busy == nil, !ids.isEmpty, steps.suffix(ids.count).map(\.id) == ids else { return false }
         let wasComputing = steps.suffix(ids.count).contains { $0.computing }
         steps.removeLast(ids.count)
+        dropHistoryRedo()
         let below = steps.last
         if !wasComputing { await settle() }
         if let img = below == nil ? baseImage : below?.image {
@@ -540,6 +557,7 @@ final class Processor: ObservableObject {
         }
         await settle()
         guard let k = steps.lastIndex(where: { inSession($0, tool) }), let baseURL else { return }
+        dropHistoryRedo()
         busy = LS("Undoing {0}…", tool.title)
         defer { busy = nil }
         let removed = steps[k]
@@ -558,7 +576,9 @@ final class Processor: ObservableObject {
                 cur = try await Task.detached {
                     try await Processor.perform(s.op, on: input, lineURLs: urls, baseURL: baseURL, lines: mem)
                 }.value
-                rebuilt.append(Step(op: s.op, url: u, image: cur, session: s.session))
+                let again = Step(op: s.op, url: u, image: cur, session: s.session)
+                rebuilt.append(again)
+                recordDelta(again.id, from: input, to: cur)
                 curViews = nil
             }
             // The undone result can be reused on redo only if it sat on top (nothing recomputed after it).
@@ -569,6 +589,7 @@ final class Processor: ObservableObject {
             let v = await setCurrent(cur, views: curViews)
             if !rebuilt.isEmpty && rebuilt[rebuilt.count - 1].views == nil { rebuilt[rebuilt.count - 1].views = v }
             steps = rebuilt
+            pruneHistory()
             status = LS("Undid {0}.", removed.op.summary)
         } catch {
             status = LS("Undo failed: {0}", error.localizedDescription)
@@ -581,6 +602,7 @@ final class Processor: ObservableObject {
         var stack = redoStacks[tool] ?? []
         guard let entry = stack.popLast() else { return }
         redoStacks[tool] = stack
+        dropHistoryRedo()
         // Reuse the kept result when the image is still the one it was applied on.
         let same = entry.parent == steps.last?.id
         let reusable = same ? entry.image : nil
@@ -594,6 +616,159 @@ final class Processor: ObservableObject {
             ok = await append(entry.op, cached: reusable, cachedViews: views)
         }
         if !ok { redoStacks[tool, default: []].append(entry) }
+    }
+
+    // MARK: Undo / Redo of all steps (main view)
+
+    /// Set while a recipe applies its processing steps: Undo / Redo wait until it is done.
+    @Published var recipeRunning = false
+    var canUndoStep: Bool { busy == nil && !recipeRunning && !steps.isEmpty }
+    var canRedoStep: Bool { busy == nil && !recipeRunning && !historyRedo.isEmpty }
+
+    /// Takes back the last applied step, whichever tool applied it: the image below it is shown again
+    /// (from memory, rebuilt exactly from the kept difference, or read from its file).
+    func undoStep() async {
+        guard canUndoStep else { return }
+        await settle()
+        guard let top = steps.last, let cur = full else { return }
+        let k = steps.count - 1
+        busy = LS("Undoing {0}…", top.op.tool.title)
+        defer { busy = nil }
+        let below: AstroImage
+        if k == 0, let b = baseImage {
+            below = b
+        } else if k > 0, let img = steps[k - 1].image {
+            below = img
+        } else if let d = deltas[top.id], let img = await Task.detached(operation: { () -> AstroImage? in
+            PackedDelta.key(cur) == d.toKey ? d.apply(to: cur) : nil
+        }).value {
+            below = img
+        } else {
+            do { below = try await image(before: k) }
+            catch { status = LS("Undo failed: {0}", error.localizedDescription); return }
+        }
+        // redo needs the difference (the result itself is not kept)
+        if deltas[top.id] == nil, let d = await Task.detached(operation: { PackedDelta.make(from: below, to: cur) }).value {
+            deltas[top.id] = d
+            historyBytes += d.bytes
+        }
+        var undone = steps.removeLast()
+        undone.image = nil
+        undone.computing = false
+        historyRedo.append(undone)
+        if k > 0 { steps[k - 1].image = below }
+        if let m = matchRecord, !m.ids.allSatisfy({ id in steps.contains { $0.id == id } }) { matchRecord = nil }
+        for t in redoStacks.keys { redoStacks[t] = [] }
+        await setCurrent(below, views: k == 0 ? baseViews : steps[k - 1].views)
+        pruneHistory()
+        status = LS("Undid {0}.", undone.op.summary)
+    }
+
+    /// Puts the last step taken back with Undo on again, exactly as it was.
+    func redoStep() async {
+        guard canRedoStep else { return }
+        await settle()
+        guard var step = historyRedo.last, let cur = full, let baseURL else { return }
+        busy = LS("Redoing {0}…", step.op.tool.title)
+        defer { busy = nil }
+        let result: AstroImage
+        if let d = deltas[step.id], let img = await Task.detached(operation: { () -> AstroImage? in
+            PackedDelta.key(cur) == d.fromKey ? d.apply(to: cur) : nil
+        }).value {
+            result = img
+        } else if step.saved, FileManager.default.fileExists(atPath: step.url.path),
+                  let img = try? await Task.detached(operation: { [url = step.url] in try FITS.read(url) }).value {
+            result = img
+        } else {
+            // nothing kept: computed again with the same settings
+            let urls = lineURLs
+            let mem: NBNLines? = step.op.tool == .nbn ? await linesFull() : nil
+            do {
+                result = try await Task.detached { [op = step.op] in
+                    try await Processor.perform(op, on: cur, lineURLs: urls, baseURL: baseURL, lines: mem)
+                }.value
+            } catch {
+                status = LS("Redo failed: {0}", error.localizedDescription)
+                return
+            }
+            if let d = await Task.detached(operation: { PackedDelta.make(from: cur, to: result) }).value {
+                deltas[step.id] = d
+                historyBytes += d.bytes
+            }
+        }
+        historyRedo.removeLast()
+        // the image below stays reachable through the difference or its file: only the current one is kept
+        if let i = steps.indices.last, steps[i].saved, deltas[step.id] != nil { steps[i].image = nil }
+        step.image = result
+        step.views = await setCurrent(result, views: step.views)
+        steps.append(step)
+        for t in redoStacks.keys { redoStacks[t] = [] }
+        pruneHistory()
+        status = LS("Redid {0}.", step.op.summary)
+    }
+
+    /// Undoes steps until `count` remain (the history menu).
+    func undoSteps(toCount count: Int) async {
+        while steps.count > count, busy == nil {
+            let before = steps.count
+            await undoStep()
+            if steps.count == before { break }
+        }
+    }
+
+    /// Redoes the next `n` steps.
+    func redoSteps(_ n: Int) async {
+        for _ in 0..<n where !historyRedo.isEmpty {
+            let before = historyRedo.count
+            await redoStep()
+            if historyRedo.count == before { break }
+        }
+    }
+
+    /// Keeps the difference between a step's input and result (computed in the background).
+    private func recordDelta(_ id: UUID, from input: AstroImage, to output: AstroImage) {
+        Task { [weak self] in
+            guard let d = await Task.detached(priority: .utility, operation: { PackedDelta.make(from: input, to: output) }).value
+            else { return }
+            guard let self, self.steps.contains(where: { $0.id == id }) || self.historyRedo.contains(where: { $0.id == id }) else { return }
+            if let old = self.deltas[id] { self.historyBytes -= old.bytes }
+            self.deltas[id] = d
+            self.historyBytes += d.bytes
+            self.pruneHistory()
+        }
+    }
+
+    private func dropHistoryRedo() {
+        guard !historyRedo.isEmpty else { return }
+        historyRedo = []
+        pruneHistory()
+    }
+
+    private func clearHistory() {
+        historyRedo = []
+        deltas = [:]
+        historyBytes = 0
+    }
+
+    /// Forgets differences of steps that are gone, and keeps the rest within the memory budget by
+    /// dropping the oldest first (those steps are then undone from their files, still exactly).
+    private func pruneHistory() {
+        let live = Set(steps.map(\.id)).union(historyRedo.map(\.id))
+        for id in deltas.keys where !live.contains(id) {
+            historyBytes -= deltas[id]?.bytes ?? 0
+            deltas[id] = nil
+        }
+        let budget = PackedDelta.budget
+        guard historyBytes > budget else { return }
+        // oldest applied steps first, then the most distant redo steps
+        let order = steps.map(\.id) + historyRedo.map(\.id)
+        for id in order where historyBytes > budget {
+            guard let d = deltas[id] else { continue }
+            // a step that exists only in memory (not on disk) keeps its difference: redo would need it
+            if let s = steps.first(where: { $0.id == id }) ?? historyRedo.first(where: { $0.id == id }), !s.saved { continue }
+            historyBytes -= d.bytes
+            deltas[id] = nil
+        }
     }
 
     /// Called when a tool window closes: writes the results to disk and frees the memory they used.
@@ -923,6 +1098,7 @@ struct ProcessingCanvas: View {
                 ForEach(DisplayStretch.allCases) { Text(LS($0.rawValue)).tag($0) }
             }
             .frame(minWidth: 150, maxWidth: 210)
+            historyControls
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 Button(LS("Fit")) { fromFitScale = nil; zoomFit = true }
@@ -940,6 +1116,59 @@ struct ProcessingCanvas: View {
             .disabled(!proc.hasImage)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Undo / Redo for all applied steps, whichever tool applied them (each tool window keeps its own
+    /// undo for its own actions), and the history to jump back or forward several steps at once.
+    private var historyControls: some View {
+        HStack(spacing: 4) {
+            Button { Task { await proc.undoStep() } } label: { Image(systemName: "arrow.uturn.backward") }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!proc.canUndoStep)
+                .help(proc.steps.last.map { LS("Undo: {0} (⌘Z)", $0.op.summary) } ?? LS("Nothing to undo"))
+            Button { Task { await proc.redoStep() } } label: { Image(systemName: "arrow.uturn.forward") }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!proc.canRedoStep)
+                .help(proc.historyRedo.last.map { LS("Redo: {0} (⇧⌘Z)", $0.op.summary) } ?? LS("Nothing to redo"))
+            Menu {
+                Section(LS("Applied")) {
+                    Button { Task { await proc.undoSteps(toCount: 0) } } label: {
+                        Label(LS("Image as loaded"), systemImage: proc.steps.isEmpty ? "checkmark" : "photo")
+                    }
+                    ForEach(Array(proc.steps.enumerated()), id: \.element.id) { i, s in
+                        Button { Task { await proc.undoSteps(toCount: i + 1) } } label: {
+                            if i == proc.steps.count - 1 {
+                                Label("\(i + 1). " + s.op.summary, systemImage: "checkmark")
+                            } else {
+                                Text("\(i + 1). " + s.op.summary)
+                            }
+                        }
+                    }
+                }
+                if !proc.historyRedo.isEmpty {
+                    Section(LS("Undone (redo)")) {
+                        ForEach(Array(proc.historyRedo.reversed().enumerated()), id: \.element.id) { i, s in
+                            Button { Task { await proc.redoSteps(i + 1) } } label: {
+                                Text("\(proc.steps.count + i + 1). " + s.op.summary).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Text(LS("History memory: {0}", ByteCountFormatter.string(fromByteCount: Int64(proc.historyBytes), countStyle: .memory)))
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text(proc.historyRedo.isEmpty ? "\(proc.steps.count)" : "\(proc.steps.count)/\(proc.steps.count + proc.historyRedo.count)")
+                        .monospacedDigit()
+                }
+            }
+            .quietMenu()
+            .help(LS("History of all steps: choose one to go back (or forward) to it"))
+            .disabled(proc.busy != nil || proc.recipeRunning || (proc.steps.isEmpty && proc.historyRedo.isEmpty))
+        }
+        .disabled(!proc.hasImage)
     }
 
     private var currentZoom: CGFloat { zoomFit ? (fitMagnification() ?? 0.25) : magnification }

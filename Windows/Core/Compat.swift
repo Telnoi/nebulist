@@ -11,6 +11,9 @@ func LS(_ s: String, _ args: Any...) -> String {
     return t
 }
 
+/// The language (the Windows version is English for now).
+enum Lang { static let isGerman = false }
+
 /// The Signature builder and Social Media steps are not part of the command-line tool.
 final class SignatureModel {
     static let shared = SignatureModel()

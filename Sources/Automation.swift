@@ -119,6 +119,9 @@ final class AutomationModel: ObservableObject {
             pipe.selectedStage = .processing
             await proc.loadCombined(from: pipe)
             if stopped() { return }
+            // the main view's Undo / Redo wait until the recipe's steps are all applied
+            proc.recipeRunning = true
+            defer { proc.recipeRunning = false }
             for op in recipe?.processing ?? [] {
                 if stopped() { return }
                 var step = op
@@ -205,10 +208,12 @@ struct AutomationSection: View {
                     Button(LS("Clear recipe")) { auto.clearRecipe() }
                         .disabled(auto.recipe == nil)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    HStack(spacing: 3) {
+                        Image(systemName: "ellipsis.circle").font(.system(size: 14))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .quietMenu()
             }
             .help(auto.recipe?.summary ?? LS("A recipe holds the Processing actions and Star composer settings to apply"))
             Button {
