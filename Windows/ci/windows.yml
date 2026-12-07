@@ -46,24 +46,34 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          swift --version *>&1 | Tee-Object -FilePath logs\windows.txt -Append
-          & Windows\sync.ps1 *>&1 | Tee-Object -FilePath logs\windows.txt -Append
-          Set-Location Windows
-          swift build -c release *>&1 | Tee-Object -FilePath ..\logs\windows.txt -Append
-          $code = $LASTEXITCODE
-          if ($code -eq 0) {
-            $bin = swift build -c release --show-bin-path
-            & "$bin\nebulist.exe" --version *>&1 | Tee-Object -FilePath ..\logs\windows.txt -Append
-            & "$bin\nebulist.exe" --self-test *>&1 | Tee-Object -FilePath ..\logs\windows.txt -Append
-            if ($LASTEXITCODE -ne 0) { $code = 3 }
-            New-Item -ItemType Directory -Force ..\dist\Nebulist-Windows | Out-Null
-            Copy-Item "$bin\nebulist.exe" ..\dist\Nebulist-Windows\
-            Get-ChildItem "$bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination ..\dist\Nebulist-Windows\
-            # the Swift runtime and Foundation DLLs, so it runs on a PC without Swift
-            Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Runtimes\*\usr\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination ..\dist\Nebulist-Windows\ -ErrorAction SilentlyContinue
-            Copy-Item ..\LICENSE ..\dist\Nebulist-Windows\ -ErrorAction SilentlyContinue
+          $ErrorActionPreference = "Continue"
+          $root = $env:GITHUB_WORKSPACE
+          $log = "$root\logs\windows.txt"
+          $code = 1
+          try {
+            swift --version *>&1 | Tee-Object -FilePath $log -Append
+            & "$root\Windows\sync.ps1" *>&1 | Tee-Object -FilePath $log -Append
+            Set-Location "$root\Windows"
+            swift build -c release *>&1 | Tee-Object -FilePath $log -Append
+            $code = $LASTEXITCODE
+            if ($code -eq 0) {
+              $bin = (swift build -c release --show-bin-path).Trim()
+              & "$bin\nebulist.exe" --version *>&1 | Tee-Object -FilePath $log -Append
+              & "$bin\nebulist.exe" --self-test *>&1 | Tee-Object -FilePath $log -Append
+              if ($LASTEXITCODE -ne 0) { $code = 3 }
+              $dist = "$root\dist\Nebulist-Windows"
+              New-Item -ItemType Directory -Force $dist | Out-Null
+              Copy-Item "$bin\nebulist.exe" $dist
+              Get-ChildItem "$bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $dist
+              # the Swift runtime and Foundation DLLs, so it runs on a PC without Swift
+              Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Runtimes\*\usr\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $dist -ErrorAction SilentlyContinue
+              Copy-Item "$root\LICENSE" $dist -ErrorAction SilentlyContinue
+            }
+          } catch {
+            "BUILD STEP ERROR: $_" | Tee-Object -FilePath $log -Append
+            $code = 5
           }
-          "windows: $code" | Out-File -Encoding utf8 ..\logs\windows.status
+          "windows: $code" | Out-File -Encoding utf8 "$root\logs\windows.status"
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
