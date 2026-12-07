@@ -7,6 +7,17 @@ import Foundation
 #if os(Windows)
 import WinSDK
 #endif
+#if canImport(NebulistWindow)
+import NebulistWindow
+#endif
+
+/// What the app's own window reports back (from its thread).
+final class WindowState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _result: Int32?
+    var result: Int32? { lock.lock(); defer { lock.unlock() }; return _result }
+    func finish(_ r: Int32) { lock.lock(); _result = r; lock.unlock() }
+}
 
 enum AppMode {
     /// Runs the app until its window closes. `openWindow: false` only serves (for tests).
@@ -24,13 +35,35 @@ enum AppMode {
         print("Nebulist \(version) is running at \(url)")
 
         var window: Process?
-        if openWindow { window = openAppWindow(url) }
+        let native = WindowState()
+        var nativeOpen = false
+        if openWindow {
+            #if os(Windows) && canImport(NebulistWindow)
+            // the app's own window (WebView2), on a thread of its own with its message loop
+            let data = (ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\Nebulist\\WebView2"
+            try? FileManager.default.createDirectory(atPath: data, withIntermediateDirectories: true)
+            let t = Thread { native.finish(nebulist_window_run(url, data, "Nebulist")) }
+            t.stackSize = 4 << 20
+            t.start()
+            nativeOpen = true
+            #else
+            window = openAppWindow(url)
+            #endif
+        }
 
-        // stay until the window is closed: the window's process ends, or (in a normal browser) the page
-        // stops asking for updates for a while, as long as no step is running
+        // stay until the window is closed: the app's own window returns, the browser window's process ends,
+        // or (in a normal browser) the page stops asking for updates for a while, as long as no step is running
         while true {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nativeOpen ? 200_000_000 : 1_000_000_000)
             guard openWindow else { continue }
+            if nativeOpen {
+                guard let r = native.result else { continue }
+                if r == 0 { break }                     // closed by the user
+                print("Nebulist: the app window is not available (\(r)); opening it in Edge instead.")
+                nativeOpen = false
+                window = openAppWindow(url)
+                continue
+            }
             if let w = window, !w.isRunning, !pipe.running {
                 // Edge can hand the window to a process that was already running; then the heartbeat decides
                 if Date().timeIntervalSince(app.lastContact) > 8 { break }

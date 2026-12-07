@@ -27,3 +27,20 @@ $lines += @("    ]", "", "    static func file(_ name: String) -> (Data, String)
             "        return (d, f.type)", "    }", "}")
 [IO.File]::WriteAllLines((Join-Path $gen "WebAssets.swift"), $lines, $utf8)
 Write-Host "Web: $((Get-ChildItem (Join-Path $PSScriptRoot 'Web') -File).Count) files"
+
+# The WebView2 SDK (Microsoft's, free to redistribute) for the app's own window: headers and the loader.
+$wv = Join-Path $PSScriptRoot "Native\Window\vendor"
+if (-not (Test-Path (Join-Path $wv "include\WebView2.h"))) {
+    $version = "1.0.2903.40"
+    $zip = Join-Path $env:TEMP "webview2-$version.zip"
+    $dir = Join-Path $env:TEMP "webview2-$version"
+    Write-Host "Fetching the WebView2 SDK $version…"
+    Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$version" -OutFile $zip
+    if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+    Expand-Archive -Path $zip -DestinationPath $dir
+    New-Item -ItemType Directory -Force (Join-Path $wv "include"), (Join-Path $wv "lib") | Out-Null
+    Copy-Item (Join-Path $dir "build\native\include\*.h") (Join-Path $wv "include")
+    Copy-Item (Join-Path $dir "build\native\x64\WebView2Loader.dll"), (Join-Path $dir "build\native\x64\WebView2Loader.dll.lib") (Join-Path $wv "lib")
+    Copy-Item (Join-Path $dir "LICENSE.txt") (Join-Path $wv "LICENSE-WebView2.txt") -ErrorAction SilentlyContinue
+}
+Write-Host "WebView2 SDK: $(Test-Path (Join-Path $wv 'include\WebView2.h'))"
