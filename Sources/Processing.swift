@@ -358,7 +358,7 @@ struct ProcessingTools: View {
     /// The order of the tools in the list (kept between launches).
     @AppStorage("processingToolOrder") private var toolOrderText = ""
 
-    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "nxt", "match"]
+    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "residue", "nxt", "match"]
 
     /// The saved order, with tools added in a newer version appended and unknown ones dropped.
     private var toolOrder: Binding<[String]> {
@@ -389,6 +389,9 @@ struct ProcessingTools: View {
         case "scnr":
             ToolButton(title: LS("Green Cast Removal"), detail: LS("SCNR: takes out a green tint, keeps the other colours"),
                        icon: "leaf") { openWindow(id: ProcDialog.scnr.rawValue) }
+        case "residue":
+            ToolButton(title: LS("Star Residue Removal"), detail: LS("Heals the star cores left by star removal, and spots you click"),
+                       icon: "bandage") { openWindow(id: ProcDialog.residue.rawValue) }
         case "nxt":
             ToolButton(title: LS("Noise Reduction"), detail: LS("NoiseXTerminator on the current image; repeat as often as needed"),
                        icon: "wand.and.stars") { openWindow(id: ProcDialog.nxt.rawValue) }

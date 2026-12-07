@@ -99,6 +99,7 @@ final class Processor: ObservableObject {
     var vectra = VectraParams()
     var lct = LCTParams()
     var scnr = SCNRParams()
+    var residue = ResidueParams()
 
     private(set) var full: AstroImage?
     private var baseURL: URL?
@@ -349,6 +350,8 @@ final class Processor: ObservableObject {
             r = LocalContrastOp.apply(cur, p)
         case .scnr(let p):
             r = SCNROp.apply(cur, p)
+        case .residue(let p):
+            r = ResidueOp.apply(cur, p)
         case .nxt(let args, let toolPath):
             r = try await NoiseReduction.run(cur, args: args, toolPath: toolPath)
         }
@@ -383,6 +386,7 @@ final class Processor: ObservableObject {
         vectra = VectraParams()
         lct = LCTParams()
         scnr = SCNRParams()
+        residue = ResidueParams()
     }
 
     private func remember(_ op: ToolOp) {
@@ -392,6 +396,7 @@ final class Processor: ObservableObject {
         case .vectra(let p): vectra = p
         case .lct(let p): lct = p
         case .scnr(let p): scnr = p
+        case .residue(let p): residue = p
         case .nxt: break
         }
     }
@@ -887,7 +892,7 @@ struct ReadyKey<P: Equatable>: Equatable {
 // MARK: - Processing step
 
 enum ProcDialog: String, Identifiable {
-    case nbn, curves, vectra, lct, scnr, nxt
+    case nbn, curves, vectra, lct, scnr, residue, nxt
     var id: String { rawValue }
 
     /// The English name: kept for file names, recipes and the help texts.
@@ -898,6 +903,7 @@ enum ProcDialog: String, Identifiable {
         case .vectra: return "Vector Color Grading"
         case .lct: return "Local Contrast & Texture"
         case .scnr: return "Green Cast Removal"
+        case .residue: return "Star Residue Removal"
         case .nxt: return "Noise Reduction"
         }
     }
@@ -915,6 +921,8 @@ enum ToolOp: Codable {
     case lct(LCTParams)
     /// Green cast removal (SCNR).
     case scnr(SCNRParams)
+    /// Star residue removal (and other small blemishes).
+    case residue(ResidueParams)
     /// NoiseXTerminator with its command-line options and the rc-astro path.
     case nxt([String], String)
 
@@ -925,6 +933,7 @@ enum ToolOp: Codable {
         case .vectra: return .vectra
         case .lct: return .lct
         case .scnr: return .scnr
+        case .residue: return .residue
         case .nxt: return .nxt
         }
     }
@@ -975,6 +984,8 @@ enum ToolOp: Codable {
                 + (p.selection.isEmpty ? "" : " (" + p.selection.label + ")")
         case .scnr(let p):
             return p.summary
+        case .residue(let p):
+            return LS("Star residue removal: {0}", p.summary)
         case .nxt(let args, _):
             return args.isEmpty ? "NoiseXTerminator, default settings" : "NoiseXTerminator " + args.joined(separator: " ")
         }

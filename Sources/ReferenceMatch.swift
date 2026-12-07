@@ -342,7 +342,7 @@ struct MatchProposal {
         case .scnr(var g):
             g.amount *= k
             return .scnr(g)
-        case .nxt: return op
+        case .residue, .nxt: return op
         }
     }
 
@@ -411,6 +411,8 @@ struct MatchProposal {
                 s.append(n + String(format: LS("Local Contrast & Texture: texture %.2f, structure %.2f"), l.texture, l.structure))
             case .scnr(let g):
                 s.append(n + g.summary)
+            case .residue(let r):
+                s.append(n + LS("Star residue removal: {0}", r.summary))
             case .nxt: break
             }
         }
@@ -2667,6 +2669,7 @@ enum Matcher {
             case .vectra(let v): img = VectraOp.apply(img, v)
             case .lct(let l): img = LocalContrastOp.apply(img, l)
             case .scnr(let g): img = SCNROp.apply(img, g)
+            case .residue(let r): img = ResidueOp.apply(img, r)
             case .nxt: continue
             }
             out.append((op, img))

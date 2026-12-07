@@ -119,6 +119,11 @@ struct DracoSHOApp: App {
         }
         .defaultSize(width: 1300, height: 820)
 
+        Window(LS("Star Residue Removal"), id: ProcDialog.residue.rawValue) {
+            ResidueDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1300, height: 820)
+
         Window(LS("Social Media"), id: "social-browser") {
             SocialBrowser().shortcutFooter(Shortcuts.browser).languageRoot().jobStatus()
         }

@@ -16,3 +16,4 @@ Spelling.swift
 ProcessingModel.swift
 ProcessHistory.swift
 ProjectModel.swift
+ResidueOps.swift

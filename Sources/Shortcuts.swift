@@ -153,7 +153,7 @@ enum Shortcuts {
             ShortcutItem(keys: "Hold Space", action: "Show original")
         ]
         switch d {
-        case .curves, .lct: s.append(ShortcutItem(keys: "M", action: "Show mask"))
+        case .curves, .lct, .residue: s.append(ShortcutItem(keys: "M", action: "Show mask"))
         case .vectra:
             s.append(ShortcutItem(keys: "M", action: "Show mask"))
             s.append(ShortcutItem(keys: "C", action: "Show clipping"))

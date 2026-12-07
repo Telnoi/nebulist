@@ -9,7 +9,7 @@ import Foundation
 enum GermanTexts {
     /// English text → German text.
     static let table: [String: String] = {
-        var d = [String: String](minimumCapacity: 1951)
+        var d = [String: String](minimumCapacity: 1985)
         part0(&d)
         part1(&d)
         part2(&d)
@@ -75,6 +75,7 @@ enum GermanTexts {
         d[". Check it, then press the site's Post button yourself."] = ". Prüfe ihn und drücke dann selbst den Posten-Button der Seite."
         d[". Options are read from your installed rc-astro, so they always match its version."] = ". Die Optionen werden aus deinem installierten rc-astro gelesen und passen so immer zu dessen Version."
         d[". This step passes the image on unchanged."] = ". Dieser Schritt gibt das Bild unverändert weiter."
+        d["1 residue found in the preview."] = "1 Rest in der Vorschau gefunden."
         d["1. Open reddit.com/prefs/apps (signed in) and click “create another app…”."] = "1. Öffne reddit.com/prefs/apps (angemeldet) und klicke auf „create another app…“."
         d["100 %: one image pixel per screen point"] = "100 %: ein Bildpixel pro Bildschirmpunkt"
         d["14 steps instead of 13: Generate S, H, O now comes right after Crop, while the data is still linear, and Colour calibration is the new step 5."] = "14 statt 13 Schritte: „S, H, O erzeugen“ folgt jetzt direkt auf „Zuschneiden“, solange die Daten noch linear sind, und die Farbkalibrierung ist der neue Schritt 5."
@@ -187,10 +188,10 @@ enum GermanTexts {
         d["Application"] = "Anwendung"
         d["Applied"] = "Angewendet"
         d["Applied with this tool"] = "Mit diesem Werkzeug angewendet"
-        d["Applies the adjustment only to one range of hues.\n\nExample: hue 30, width 40 → only orange-gold gas changes; blue OIII areas stay as they are."] = "Wendet die Anpassung nur auf einen Farbtonbereich an.\n\nBeispiel: Farbton 30, Breite 40 → nur das orange-goldene Gas ändert sich; blaue OIII-Bereiche bleiben, wie sie sind."
     }
 
     private static func part1(_ d: inout [String: String]) {
+        d["Applies the adjustment only to one range of hues.\n\nExample: hue 30, width 40 → only orange-gold gas changes; blue OIII areas stay as they are."] = "Wendet die Anpassung nur auf einen Farbtonbereich an.\n\nBeispiel: Farbton 30, Breite 40 → nur das orange-goldene Gas ändert sich; blaue OIII-Bereiche bleiben, wie sie sind."
         d["Applies the adjustment only to pixels within a brightness range, with a soft edge.\n\nExample: Min 0.1, Max 0.4 → only the faint outer gas changes; the bright core and dark background stay as they are."] = "Wendet die Anpassung nur auf Pixel innerhalb eines Helligkeitsbereichs an, mit weicher Kante.\n\nBeispiel: Min 0,1, Max 0,4 → nur das schwache äußere Gas ändert sich; der helle Kern und der dunkle Hintergrund bleiben, wie sie sind."
         d["Apply"] = "Anwenden"
         d["Apply the curves only to pixels in a brightness range"] = "Kurven nur auf Pixel in einem Helligkeitsbereich anwenden"
@@ -274,6 +275,7 @@ enum GermanTexts {
         d["Brings out fine texture (filaments) and medium-scale structure (volume) in the nebula, without lifting the noise in the dark background.\n\nBefore → after: a flat nebula → more depth and crisper filaments. Too much gives halos and a crunchy look."] = "Holt feine Textur (Filamente) und mittelgroße Strukturen (Volumen) im Nebel hervor, ohne das Rauschen im dunklen Hintergrund anzuheben.\n\nVorher → nachher: ein flacher Nebel → mehr Tiefe und schärfere Filamente. Zu viel gibt Halos und einen überschärften Look."
         d["Broadband colour (RGB)"] = "Breitbandfarbe (RGB)"
         d["Browse AstroBin…"] = "AstroBin durchsuchen…"
+        d["Brush"] = "Pinsel"
         d["Bubble Nebula"] = "Blasennebel"
         d["Bug tracker"] = "Fehler-Tracker"
         d["Bug tracker: see known problems, report a bug (GitHub)"] = "Fehler-Tracker: bekannte Probleme ansehen, einen Fehler melden (GitHub)"
@@ -339,11 +341,11 @@ enum GermanTexts {
         d["Chroma blur strength works as expected again."] = "Die Stärke der Farb-Weichzeichnung funktioniert wieder wie erwartet."
         d["Chromatic aberration"] = "Chromatische Aberration"
         d["Chrominance"] = "Chrominanz"
-        d["Chrominance (chroma) is the colour information of an image, separate from the brightness. Colour noise lives here: blotches of random colour. Smoothing only the chrominance removes those blotches without blurring detail, because detail is in the luminance."] = "Chrominanz (Chroma) ist die Farbinformation eines Bildes, getrennt von der Helligkeit. Hier sitzt das Farbrauschen: Flecken zufälliger Farbe. Wird nur die Chrominanz geglättet, verschwinden diese Flecken, ohne Details zu verwischen, denn die Details liegen in der Luminanz."
-        d["Chrominance noise reduction"] = "Chrominanz-Rauschreduzierung"
     }
 
     private static func part2(_ d: inout [String: String]) {
+        d["Chrominance (chroma) is the colour information of an image, separate from the brightness. Colour noise lives here: blotches of random colour. Smoothing only the chrominance removes those blotches without blurring detail, because detail is in the luminance."] = "Chrominanz (Chroma) ist die Farbinformation eines Bildes, getrennt von der Helligkeit. Hier sitzt das Farbrauschen: Flecken zufälliger Farbe. Wird nur die Chrominanz geglättet, verschwinden diese Flecken, ohne Details zu verwischen, denn die Details liegen in der Luminanz."
+        d["Chrominance noise reduction"] = "Chrominanz-Rauschreduzierung"
         d["Classic"] = "Klassisch"
         d["Clear"] = "Löschen"
         d["Clear Cache…"] = "Cache leeren…"
@@ -355,6 +357,7 @@ enum GermanTexts {
         d["Clear the reference set{0}?"] = "Referenzsatz{0} leeren?"
         d["Click a spot in the preview (Fit or zoomed)."] = "Klicke eine Stelle in der Vorschau an (eingepasst oder gezoomt)."
         d["Click an area: everything connected to it with a similar colour is selected; hold the button and drag across more areas to take them too. Shift-click adds to the selection, Control-click (or Option) subtracts. Tolerance sets how similar."] = "Klicke einen Bereich an: Alles, was mit ähnlicher Farbe daran anschließt, wird ausgewählt; halte die Taste gedrückt und ziehe über weitere Bereiche, um sie mitzunehmen. Umschalt-Klick fügt zur Auswahl hinzu, Control-Klick (oder Option) zieht ab. Die Toleranz legt fest, wie ähnlich."
+        d["Click spots in the image…"] = "Stellen im Bild anklicken…"
         d["Click the image…"] = "Klicke ins Bild…"
         d["Click this, then click a spot in the preview, for example the orange gas. The colour there (averaged over a few pixels of your image) decides which vector controls it: that vector is highlighted and its tab (Primary or Secondary) opens. With Automatic masking, the brightness of the area around the spot also sets Range Limiting."] = "Klicke hierauf und dann auf eine Stelle in der Vorschau, zum Beispiel das orange Gas. Die Farbe dort (gemittelt über ein paar Pixel deines Bildes) bestimmt, welcher Vektor sie steuert: Dieser Vektor wird hervorgehoben und sein Reiter (Primär oder Sekundär) geöffnet. Mit automatischer Maskierung legt die Helligkeit der Umgebung außerdem die Bereichsbegrenzung fest."
         d["Clipping happens when pixels are pushed beyond pure black or pure white: they all get the same value and their detail is gone for good. A little clipping of the darkest background is often fine; clipping the nebula or star cores is not."] = "Clipping entsteht, wenn Pixel über reines Schwarz oder reines Weiß hinausgeschoben werden: Sie bekommen alle denselben Wert, und ihre Details sind endgültig verloren. Ein wenig Clipping im dunkelsten Hintergrund ist oft in Ordnung; im Nebel oder in Sternkernen nicht."
@@ -491,12 +494,12 @@ enum GermanTexts {
         d["Domain"] = "Bereich"
         d["Done"] = "Fertig"
         d["Done."] = "Fertig."
-        d["Done. Final image: {0}."] = "Fertig. Endbild: {0}."
-        d["Done. Processed image: {0}."] = "Fertig. Bearbeitetes Bild: {0}."
-        d["Down-sampling"] = "Herunterskalieren"
     }
 
     private static func part3(_ d: inout [String: String]) {
+        d["Done. Final image: {0}."] = "Fertig. Endbild: {0}."
+        d["Done. Processed image: {0}."] = "Fertig. Bearbeitetes Bild: {0}."
+        d["Down-sampling"] = "Herunterskalieren"
         d["Download and install (about 1.2 GB)"] = "Herunterladen und installieren (etwa 1,2 GB)"
         d["Download failed: {0}"] = "Download fehlgeschlagen: {0}"
         d["Download now"] = "Jetzt herunterladen"
@@ -589,6 +592,7 @@ enum GermanTexts {
         d["Find a group…"] = "Gruppe finden…"
         d["Find a subreddit…"] = "Subreddit finden…"
         d["Find low-overlap band by noise"] = "Streifen geringer Überlappung über das Rauschen finden"
+        d["Find residues automatically"] = "Reste automatisch finden"
         d["Find settings for the tools above that give your image the look of a reference image"] = "Finde Einstellungen für die Werkzeuge oben, die deinem Bild den Look eines Referenzbildes geben"
         d["Find tool settings that give your image the look of a reference image"] = "Finde Werkzeugeinstellungen, die deinem Bild den Look eines Referenzbildes geben"
         d["Finds settings for the tools above that give your image the look of a reference image of the same object (for example from AstroBin), and applies them as normal steps you can undo or fine-tune."] = "Findet Einstellungen für die Werkzeuge oben, die deinem Bild den Look eines Referenzbildes desselben Objekts geben (zum Beispiel von AstroBin), und wendet sie als normale Schritte an, die du rückgängig machen oder feinjustieren kannst."
@@ -643,13 +647,13 @@ enum GermanTexts {
         d["Go to next step anyway"] = "Trotzdem zum nächsten Schritt"
         d["GraXpert (AI)"] = "GraXpert (KI)"
         d["GraXpert (AI) finds the background by itself, no samples needed. Run the step, then compare Before, After and the removed Background."] = "GraXpert (KI) findet den Hintergrund selbst, ohne Proben. Führe den Schritt aus und vergleiche dann Vorher, Nachher und den entfernten Hintergrund."
+    }
+
+    private static func part4(_ d: inout [String: String]) {
         d["GraXpert (sample-free)"] = "GraXpert (probenfrei)"
         d["GraXpert (sample-free) models the background without samples. Run the step, then compare Before, After and the removed Background."] = "GraXpert (probenfrei) modelliert den Hintergrund ohne Proben. Führe den Schritt aus und vergleiche dann Vorher, Nachher und den entfernten Hintergrund."
         d["GraXpert 4's sample-free extraction and SyQon DeepGradient as alternatives."] = "Die probenfreie Extraktion von GraXpert 4 und SyQon DeepGradient als Alternativen."
         d["GraXpert AI"] = "GraXpert KI"
-    }
-
-    private static func part4(_ d: inout [String: String]) {
         d["GraXpert AI background extraction"] = "GraXpert-KI-Hintergrundextraktion"
         d["GraXpert AI deconvolution"] = "GraXpert-KI-Dekonvolution"
         d["GraXpert AI denoising"] = "GraXpert-KI-Entrauschung"
@@ -673,11 +677,17 @@ enum GermanTexts {
         d["Green weight"] = "Grün-Gewicht"
         d["Group name"] = "Gruppenname"
         d["Group {0} of {1}: {2}"] = "Gruppe {0} von {1}: {2}"
+        d["Grow"] = "Erweitern"
         d["HO colour (Hα + OIII)"] = "HO-Farbe (Hα + OIII)"
         d["HOO (bicolour) uses only Hα and OIII: Hα becomes red, OIII green and blue. It gives natural-looking red and teal nebulae and is used when only the Hα + OIII stack is available (‘HO only’)."] = "HOO (Bicolor) verwendet nur Hα und OIII: Hα wird Rot, OIII Grün und Blau. Es ergibt natürlich wirkende rote und türkise Nebel und wird verwendet, wenn nur der Hα + OIII-Stack vorhanden ist („nur HO“)."
         d["Ha colour"] = "Ha-Farbe"
         d["Hardness"] = "Härte"
+        d["Heal by hand"] = "Von Hand heilen"
+        d["Heal spots by clicking"] = "Stellen per Klick heilen"
         d["Healing"] = "Heilung"
+        d["Heals found residues only where the surroundings' brightness lies in a range, with a soft edge (for example only on the faint background). A selection limits it further. Spots healed by hand are always healed."] = "Heilt gefundene Reste nur dort, wo die Helligkeit der Umgebung in einem Bereich liegt, mit weicher Kante (zum Beispiel nur auf dem schwachen Hintergrund). Eine Auswahl begrenzt es weiter. Von Hand gewählte Stellen werden immer geheilt."
+        d["Heals the remnants of star cores left by star removal"] = "Heilt die Reste von Sternkernen, die das Entfernen der Sterne hinterlassen hat"
+        d["Heals the star cores left by star removal, and spots you click"] = "Heilt die Sternkerne, die das Entfernen der Sterne hinterlassen hat, und Stellen, die du anklickst"
         d["Heart Nebula"] = "Herznebel"
         d["Height of the main text as a share of the image height, so the signature looks the same at any resolution. 2–4% is usually discreet."] = "Höhe des Haupttextes als Anteil der Bildhöhe, damit die Signatur bei jeder Auflösung gleich aussieht. 2–4 % sind meist dezent."
         d["Helix Nebula"] = "Helixnebel"
@@ -703,6 +713,7 @@ enum GermanTexts {
         d["How colours are protected where the image is brightest, so they do not turn into white or a wrong hue.\n\nColour roll-off keeps the hue and gently lowers saturation near white; other options trade hue for brightness."] = "Wie Farben dort geschützt werden, wo das Bild am hellsten ist, damit sie nicht zu Weiß oder einem falschen Farbton werden.\n\n„Farb-Abrollen“ behält den Farbton und senkt die Sättigung nahe Weiß sanft ab; andere Optionen tauschen Farbton gegen Helligkeit."
         d["How faint a star can be and still be detected and recoloured.\n\nHigher: also fainter stars, but noise may be mistaken for stars. Lower: only clear stars."] = "Wie schwach ein Stern sein darf, um noch erkannt und umgefärbt zu werden.\n\nHöher: auch schwächere Sterne, aber Rauschen kann für Sterne gehalten werden. Niedriger: nur deutliche Sterne."
         d["How far above the background a pixel must be to be protected (0–1). Lower protects fainter structure; too low protects the gradient itself. Default 0.05."] = "Wie weit über dem Hintergrund ein Pixel liegen muss, um geschützt zu werden (0–1). Niedriger schützt schwächere Strukturen; zu niedrig schützt den Gradienten selbst. Standard 0,05."
+        d["How far above the local noise a spot has to stand out. Lower finds fainter residues (and, too low, grains of noise); higher only the clear ones."] = "Wie weit ein Fleck über das örtliche Rauschen hinausragen muss. Niedriger findet schwächere Reste (und, zu niedrig, Rauschkörner); höher nur die deutlichen."
         d["How far apart the star colours are spread when Unphysical is on. Higher: bluer blues and more orange oranges."] = "Wie weit die Sternfarben gespreizt werden, wenn „Unphysikalisch“ an ist. Höher: blauere Blautöne und orangere Orangetöne."
         d["How far around each star the new colour is applied.\n\nRaise it if star edges keep the old colour (a coloured rim). Lower it if neighbouring nebula gets tinted."] = "Wie weit um jeden Stern die neue Farbe angewendet wird.\n\nErhöhen, wenn Sternränder die alte Farbe behalten (ein farbiger Rand). Verringern, wenn benachbarter Nebel eingefärbt wird."
         d["How far in from each border the noise search looks for the low-overlap strip. Raise it if a noisy band remains further inside."] = "Wie weit die Rauschsuche von jedem Rand aus nach dem Streifen geringer Überlappung sucht. Erhöhen, wenn weiter innen ein verrauschter Streifen bleibt."
@@ -719,6 +730,7 @@ enum GermanTexts {
         d["How much the colour camera's green pixels count when the OIII image is made.\n\nHigher: OIII leans more on green (the sensor has twice as many green pixels, so it is cleaner). Lower: leans more on blue."] = "Wie stark die grünen Pixel der Farbkamera beim Erstellen des OIII-Bildes zählen.\n\nHöher: OIII stützt sich mehr auf Grün (der Sensor hat doppelt so viele grüne Pixel, daher ist es sauberer). Niedriger: stützt sich mehr auf Blau."
         d["How much this gas contributes to the brightness of the result. Higher: areas where this gas is strong become brighter; the colours are not changed."] = "Wie stark dieses Gas zur Helligkeit des Ergebnisses beiträgt. Höher: Bereiche, in denen dieses Gas stark ist, werden heller; die Farben werden nicht geändert."
         d["How red, green and blue are weighed into the brightness that is stretched. Natural (Rec. 709) follows the eye and suits colour-calibrated data. The camera profiles are typical values for that kind of camera, not measurements of one model; Custom lets you enter your own (for example from your camera's quantum-efficiency curves). It changes how bright each colour ends up, not the colours themselves."] = "Wie Rot, Grün und Blau in die Helligkeit gewichtet werden, die gestreckt wird. „Natürlich“ (Rec. 709) folgt dem Auge und passt zu farbkalibrierten Daten. Die Kameraprofile sind typische Werte für diese Kameraart, keine Messungen eines Modells; „Benutzerdefiniert“ lässt dich eigene Werte eingeben (zum Beispiel aus den Quanteneffizienzkurven deiner Kamera). Es ändert, wie hell jede Farbe am Ende ist, nicht die Farben selbst."
+        d["How round a spot has to be. Star residues are round; bits of filament are long. Higher keeps more fine structure, lower also heals irregular spots."] = "Wie rund ein Fleck sein muss. Sternreste sind rund, Teile von Filamenten lang. Höher bewahrt mehr Feinstruktur, niedriger heilt auch unregelmäßige Flecken."
         d["How smooth the background model is.\n\nHigher: only broad, gentle gradients are removed; faint nebulosity is safe. Lower: also removes smaller blotches, but can take faint nebula with it (it then looks darker or patchy). Start in the middle."] = "Wie glatt das Hintergrundmodell ist.\n\nHöher: Nur breite, sanfte Gradienten werden entfernt; schwacher Nebel ist sicher. Niedriger: entfernt auch kleinere Flecken, kann aber schwachen Nebel mitnehmen (er wirkt dann dunkler oder fleckig). In der Mitte anfangen."
         d["How solid the signature is. Lower: more see-through and discreet. Higher: more visible."] = "Wie deckend die Signatur ist. Niedriger: durchscheinender und dezenter. Höher: sichtbarer."
         d["How strong a colour is: from grey (0) to vivid."] = "Wie kräftig eine Farbe ist: von Grau (0) bis leuchtend."
@@ -788,6 +800,9 @@ enum GermanTexts {
         d["Keep stars"] = "Sterne behalten"
         d["Keeps Brightness and Contrast from burning bright parts to pure white. Changes fade out smoothly as a pixel nears white, so bright gas keeps its structure.\n\n0 = changes are only cut off at white; 100 = white is approached gently and never reached. Show clipping (C) marks pixels that turn pure white in red."] = "Verhindert, dass Helligkeit und Kontrast helle Bereiche zu reinem Weiß ausbrennen. Änderungen laufen sanft aus, je näher ein Pixel an Weiß kommt, sodass helles Gas seine Struktur behält.\n\n0 = Änderungen werden erst bei Weiß abgeschnitten; 100 = Weiß wird sanft angenähert und nie erreicht. „Clipping zeigen“ (C) markiert Pixel, die reinweiß werden, in Rot."
         d["Keeps Brightness and Contrast from crushing dark parts to pure black, for every vector and the linked colours. Changes fade out smoothly as a pixel nears black, so the darkest cores of a dark nebula stay dark but keep their detail.\n\n0 = changes are only cut off at black (detail there can be lost); 100 = black is approached gently and never reached. Show clipping (C) marks pixels that turn pure black in blue."] = "Verhindert, dass Helligkeit und Kontrast dunkle Bereiche zu reinem Schwarz zerdrücken, für jeden Vektor und die verknüpften Farben. Änderungen laufen sanft aus, je näher ein Pixel an Schwarz kommt, sodass die dunkelsten Kerne eines Dunkelnebels dunkel bleiben, aber ihre Details behalten.\n\n0 = Änderungen werden erst bei Schwarz abgeschnitten (Details dort können verloren gehen); 100 = Schwarz wird sanft angenähert und nie erreicht. „Clipping zeigen“ (C) markiert Pixel, die reinschwarz werden, in Blau."
+    }
+
+    private static func part5(_ d: inout [String: String]) {
         d["Keeps Texture and Structure away from the faint, noisy background, so its noise is not sharpened. Higher: only clear signal is enhanced. Lower: the faintest gas is enhanced too, noise included.\n\nIt does not apply to Large scale, which works on smoothed lightness and is meant to shape the dark nebulae in the faint areas."] = "Hält Textur und Struktur vom schwachen, verrauschten Hintergrund fern, damit dessen Rauschen nicht geschärft wird. Höher: Nur deutliches Signal wird verstärkt. Niedriger: Auch das schwächste Gas wird verstärkt, samt Rauschen.\n\nFür große Strukturen gilt das nicht: Sie arbeiten auf geglätteter Helligkeit und sollen die Dunkelnebel in den schwachen Bereichen formen."
         d["Keeps Texture and Structure away from the faint, noisy background, so its noise is not sharpened. Higher: only clear signal is enhanced. Lower: the faintest gas is enhanced too, noise included.\n\nIt does not apply to Large scale, which works on smoothed lightness and is meant to shape the dark nebulae in the faint areas. Range Limiting below narrows it further."] = "Hält Textur und Struktur vom schwachen, verrauschten Hintergrund fern, damit dessen Rauschen nicht geschärft wird. Höher: Nur deutliches Signal wird verstärkt. Niedriger: Auch das schwächste Gas wird verstärkt, samt Rauschen.\n\nFür große Strukturen gilt das nicht: Sie arbeiten auf geglätteter Helligkeit und sollen die Dunkelnebel in den schwachen Bereichen formen. Die Bereichsbegrenzung darunter grenzt weiter ein."
         d["Keeps both images at the same zoom and position: pan or zoom one and the other follows."] = "Hält beide Bilder auf gleichem Zoom und gleicher Position: Verschiebe oder zoome eines, das andere folgt."
@@ -800,9 +815,6 @@ enum GermanTexts {
         d["Lagoon Nebula"] = "Lagunennebel"
         d["Language"] = "Sprache"
         d["Language of Nebulist"] = "Sprache von Nebulist"
-    }
-
-    private static func part5(_ d: inout [String: String]) {
         d["Large scale"] = "Große Strukturen"
         d["Later"] = "Später"
         d["Later steps have results"] = "Spätere Schritte haben Ergebnisse"
@@ -828,6 +840,7 @@ enum GermanTexts {
         d["Lightness:"] = "Helligkeit:"
         d["Limit (G mag)"] = "Grenze (G mag)"
         d["Limit to similar colours"] = "Auf ähnliche Farben begrenzen"
+        d["Limits"] = "Grenzen"
         d["Limits the adjustment to one range of colours (hues), whatever their brightness, for example only the golden areas."] = "Begrenzt die Anpassung auf einen Farbbereich (Farbtöne), unabhängig von der Helligkeit, zum Beispiel nur die goldenen Bereiche."
         d["Limits the adjustment to pixels in a brightness range (a mask), for example only the faint gas or only the bright core. The ‘Show mask’ view shows which parts are affected."] = "Begrenzt die Anpassung auf Pixel in einem Helligkeitsbereich (eine Maske), zum Beispiel nur das schwache Gas oder nur den hellen Kern. Die Ansicht „Maske zeigen“ zeigt, welche Bereiche betroffen sind."
         d["Limits the tool to part of the image. Pick a tool in the bar above the preview:\n• Rectangle / Ellipse: drag across the area.\n• Custom: draw around the area. Let go anywhere: the outline closes itself with a smooth curve back to where you started.\n• Magic Fill: click a spot; everything connected to it with a similar colour is selected. Hold the button and drag across areas to take them too. Tolerance sets how similar (higher = a larger area).\n• Pointer: no selection tool, so clicks go to the tool again (for example the colour picker).\n\nShift + drag or click adds to the selection; Control (or Option) + drag or click cuts out of it. Without either, a new drawing starts a new selection. The selection stays when you switch between the selection tools. Arming the colour picker hides it (it still applies); choosing a selection tool shows it again.\n\nFeather softens the edge (% of the image's shorter side), so the adjustment fades out instead of stopping at a hard line. Invert selects everything except the area. Outside sets how visible the image stays outside the selection while you work (remembered for all tools; it does not change the result).\n\nThe selection combines with the tool's own mask: in Curves it narrows range limiting and the colour range, in Vector Color Grading the picked colour or automatic mask (or it is the mask on its own), and in Local Contrast & Texture the Shadow Authority mask. Show mask (M) shows the combined result.\n\nBefore → after: the whole image changes → only the selected area changes, with a soft transition.\n\nRemove it with Esc, the Remove button, or a plain click outside the selection (not with Magic Fill, where a plain click starts a new selection). Zooming and panning keep working with a selection; the outline follows the image."] = "Begrenzt das Werkzeug auf einen Teil des Bildes. Wähle ein Werkzeug in der Leiste über der Vorschau:\n• Rechteck / Ellipse: über den Bereich ziehen.\n• Benutzerdefiniert: den Bereich umfahren. Lass irgendwo los: Die Kontur schließt sich mit einer weichen Kurve zurück zum Startpunkt.\n• Zauberfüllung: eine Stelle anklicken; alles, was mit ähnlicher Farbe daran anschließt, wird ausgewählt. Halte die Taste gedrückt und ziehe über weitere Bereiche, um sie mitzunehmen. Die Toleranz legt fest, wie ähnlich (höher = größerer Bereich).\n• Zeiger: kein Auswahlwerkzeug, Klicks gehen wieder an das Werkzeug (zum Beispiel an die Farbpipette).\n\nUmschalt + Ziehen oder Klicken fügt zur Auswahl hinzu; Control (oder Option) + Ziehen oder Klicken schneidet heraus. Ohne beides beginnt eine neue Zeichnung eine neue Auswahl. Die Auswahl bleibt erhalten, wenn du zwischen den Auswahlwerkzeugen wechselst. Das Aktivieren der Farbpipette blendet sie aus (sie wirkt weiterhin); das Wählen eines Auswahlwerkzeugs zeigt sie wieder.\n\n„Weiche Kante“ macht den Rand weich (% der kürzeren Bildseite), sodass die Anpassung ausläuft, statt an einer harten Linie zu enden. „Umkehren“ wählt alles außer dem Bereich. „Außen“ legt fest, wie sichtbar das Bild außerhalb der Auswahl während der Arbeit bleibt (für alle Werkzeuge gemerkt; ändert das Ergebnis nicht).\n\nDie Auswahl wirkt mit der eigenen Maske des Werkzeugs zusammen: In „Kurven“ engt sie Bereichsbegrenzung und Farbbereich ein, in „Vektor-Farbkorrektur“ die gewählte Farbe oder automatische Maske (oder sie ist allein die Maske) und in „Lokaler Kontrast & Textur“ die Maske des Schattenschutzes. „Maske zeigen“ (M) zeigt das kombinierte Ergebnis.\n\nVorher → nachher: Das ganze Bild ändert sich → nur der ausgewählte Bereich ändert sich, mit weichem Übergang.\n\nEntfernen mit Esc, der Schaltfläche „Entfernen“ oder einem einfachen Klick außerhalb der Auswahl (nicht bei der Zauberfüllung, wo ein einfacher Klick eine neue Auswahl beginnt). Zoomen und Verschieben funktionieren mit Auswahl weiter; die Kontur folgt dem Bild."
@@ -882,6 +895,7 @@ enum GermanTexts {
         d["Locked"] = "Gesperrt"
         d["Locking #{0}…"] = "#{0} wird gesperrt…"
         d["Log messages are also written to the terminal (and to run-log.txt when Nebulist is started from the build command)."] = "Protokollmeldungen werden auch ins Terminal geschrieben (und in run-log.txt, wenn Nebulist mit dem Build-Befehl gestartet wird)."
+        d["Looks for small, bright, round spots that stand out from their surroundings: the cores that star removal left behind, and hot pixels. Larger or long bright features (knots, filaments, small galaxies) are kept. Show mask (M) shows what will be healed."] = "Sucht kleine, helle, runde Flecken, die sich von ihrer Umgebung abheben: die Kerne, die das Entfernen der Sterne hinterlassen hat, und Hotpixel. Größere oder lange helle Strukturen (Knoten, Filamente, kleine Galaxien) bleiben erhalten. „Maske zeigen“ (M) zeigt, was geheilt wird."
         d["Looks for the noisy edge strip in red, green and blue separately. Stricter (may crop a bit more), but less reliable, as one channel on its own is noisier."] = "Sucht den verrauschten Randstreifen getrennt in Rot, Grün und Blau. Strenger (beschneidet eventuell etwas mehr), aber weniger zuverlässig, da ein einzelner Kanal verrauschter ist."
         d["Looks like an undebayered colour mosaic: set it to a colour kind to debayer it (RGGB assumed)."] = "Sieht aus wie ein nicht debayertes Farbmosaik: Stelle eine Farbart ein, um es zu debayern (RGGB angenommen)."
         d["Low values give crisp, hard stroke edges; higher values keep the soft, anti-aliased edges and light pen pressure."] = "Niedrige Werte ergeben scharfe, harte Strichkanten; höhere bewahren die weichen, geglätteten Kanten und leichten Stiftdruck."
@@ -902,6 +916,7 @@ enum GermanTexts {
         d["Margin (% of height)"] = "Abstand (% der Höhe)"
         d["Marks pixels in the preview that this grading turns pure black (blue) or pure white (red), where detail is lost. Raise Tone protection, or lower Brightness or Contrast, until the marks are gone."] = "Markiert in der Vorschau Pixel, die diese Farbkorrektur reinschwarz (blau) oder reinweiß (rot) macht, wo Details verloren gehen. Erhöhe den Tonschutz oder senke Helligkeit oder Kontrast, bis die Markierungen verschwinden."
         d["Mask"] = "Maske"
+        d["Mask (white = healed)"] = "Maske (weiß = geheilt)"
         d["Masked corrections (shadows / midtones / highlights)"] = "Maskierte Korrekturen (Schatten / Mitteltöne / Lichter)"
         d["Match Reference"] = "Referenz-Abgleich"
         d["Match Reference…"] = "Referenz-Abgleich…"
@@ -909,6 +924,7 @@ enum GermanTexts {
         d["Match the image stretch (Log D {0})"] = "Wie die Bildstreckung (Log D {0})"
         d["Matching detail…"] = "Details werden angeglichen…"
         d["Matching the reference"] = "Referenz wird abgeglichen"
+        d["Max size"] = "Max. Größe"
         d["Measured green cast: %.0f %% of the brightness."] = "Gemessener Grünstich: %.0f %% der Helligkeit."
         d["Mention “Processed with Nebulist” with its download link"] = "„Bearbeitet mit Nebulist“ mit Download-Link erwähnen"
         d["Menus show short names when closed, and text is no longer cut off in the settings, the file rows, the preview toolbar and the colour picker."] = "Menüs zeigen geschlossen kurze Namen, und Text wird in den Einstellungen, den Dateizeilen, der Vorschau-Werkzeugleiste und der Farbauswahl nicht mehr abgeschnitten."
@@ -937,6 +953,9 @@ enum GermanTexts {
         d["Narrowband"] = "Schmalband"
         d["Narrowband filters let through only a very narrow slice of colour: the light emitted by specific gases in a nebula (Hα, OIII, SII). Almost all light pollution and moonlight is blocked. The Draco SHO edition uses two duo-band filters: one for SII + OIII and one for Hα + OIII."] = "Schmalbandfilter lassen nur einen sehr schmalen Farbausschnitt durch: das Licht, das bestimmte Gase in einem Nebel aussenden (Hα, OIII, SII). Fast alle Lichtverschmutzung und das Mondlicht werden blockiert. Die Draco-SHO-Edition nutzt zwei Dual-Band-Filter: einen für SII + OIII und einen für Hα + OIII."
         d["NarrowbandNormalization"] = "Schmalband-Normalisierung"
+    }
+
+    private static func part6(_ d: inout [String: String]) {
         d["NarrowbandNormalization (palette and line balance)"] = "Schmalband-Normalisierung (Palette und Linienbalance)"
         d["NarrowbandNormalization needs a color (SHO) image or the S, H and O files."] = "Die Schmalband-Normalisierung braucht ein Farbbild (SHO) oder die Dateien S, H und O."
         d["NarrowbandNormalization's line normalisation (Alchemy), Curves (Curves), Vector Color Grading (Vectra), Local Contrast & Texture (Revela), Star composer's star stretch and blending (StarComposer), and the HyperMetric stretch for broadband colour images with its modes, sensor profiles and settings (HyperMetric Stretch). Because these parts derive from GPL code, Nebulist uses the same licence."] = "Die Linien-Normalisierung der Schmalband-Normalisierung (Alchemy), Kurven (Curves), Vektor-Farbkorrektur (Vectra), Lokaler Kontrast & Textur (Revela), die Sternstreckung und -überblendung der Sternkomposition (StarComposer) sowie die HyperMetric-Streckung für Breitband-Farbbilder mit ihren Modi, Sensorprofilen und Einstellungen (HyperMetric Stretch). Weil diese Teile von GPL-Code abgeleitet sind, verwendet Nebulist dieselbe Lizenz."
@@ -953,9 +972,6 @@ enum GermanTexts {
         d["Nebulist is made for stacks from DWARFLAB Draco / Dwarf telescopes. It is an independent project and is not affiliated with or endorsed by DWARFLAB, Pleiades Astrophoto, RC-Astro, SyQon, ESA, Meta, Reddit or any other company mentioned. All trademarks belong to their owners."] = "Nebulist ist für Stacks von DWARFLAB-Draco- / Dwarf-Teleskopen gemacht. Es ist ein unabhängiges Projekt und steht in keiner Verbindung zu DWARFLAB, Pleiades Astrophoto, RC-Astro, SyQon, ESA, Meta, Reddit oder einem anderen genannten Unternehmen und wird von diesen nicht unterstützt. Alle Marken gehören ihren Inhabern."
         d["Nebulist no chrominance noise reduction"] = "Nebulist: keine Chrominanz-Rauschreduzierung"
         d["Nebulist project"] = "Nebulist-Projekt"
-    }
-
-    private static func part6(_ d: inout [String: String]) {
         d["Nebulist version {0}, step {1} of {2}"] = "Nebulist Version {0}, Schritt {1} von {2}"
         d["Nebulist work files"] = "Nebulist-Arbeitsdateien"
         d["Neutral background"] = "Neutraler Hintergrund"
@@ -1000,6 +1016,7 @@ enum GermanTexts {
         d["Noise Reduction"] = "Rauschreduzierung"
         d["Noise is judged against the reference's own grain, and the saturation limit follows the reference instead of a fixed value."] = "Das Rauschen wird am eigenen Korn der Referenz gemessen, und die Sättigungsgrenze folgt der Referenz statt einem festen Wert."
         d["Noise is the random grain in an image: pixels that are a bit too bright or too dark by chance. It is most visible in the dark background and faint nebula. More integration time lowers it; noise reduction hides it, but too much makes the image look smeared or plastic."] = "Rauschen ist das zufällige Korn in einem Bild: Pixel, die zufällig etwas zu hell oder zu dunkel sind. Es ist im dunklen Hintergrund und im schwachen Nebel am deutlichsten. Mehr Integrationszeit senkt es; die Rauschreduzierung verbirgt es, aber zu viel lässt das Bild verschmiert oder plastikartig wirken."
+        d["Noise like the surroundings' is added to the healed spots, so they do not look smoother than the rest of the image. 1 matches the surroundings; 0 leaves them smooth."] = "Den geheilten Stellen wird Rauschen wie in ihrer Umgebung hinzugefügt, damit sie nicht glatter wirken als der Rest des Bildes. 1 entspricht der Umgebung; 0 lässt sie glatt."
         d["Noise reduction"] = "Rauschreduzierung"
         d["Noise reduction smooths away the random grain. Modern AI tools such as NoiseXTerminator tell noise and detail apart well, but too much still makes the image look waxy or ‘plastic’.\n\nBefore → after: grainy background and faint gas → smooth background, cleaner faint gas."] = "Die Rauschreduzierung glättet das zufällige Korn weg. Moderne KI-Werkzeuge wie NoiseXTerminator unterscheiden Rauschen und Details gut, aber zu viel lässt das Bild trotzdem wachsartig oder „plastikartig“ wirken.\n\nVorher → nachher: körniger Hintergrund und schwaches Gas → glatter Hintergrund, saubereres schwaches Gas."
         d["NoiseXTerminator on the current image; repeat as often as needed"] = "NoiseXTerminator auf das aktuelle Bild; beliebig oft wiederholbar"
@@ -1089,6 +1106,9 @@ enum GermanTexts {
         d["Opened {0} in the Nebulist browser; the post is filled in there. Check it and send it yourself."] = "{0} im Nebulist-Browser geöffnet; der Beitrag ist dort ausgefüllt. Prüfe ihn und sende ihn selbst."
         d["Opening project…"] = "Projekt wird geöffnet…"
         d["Opens AstroBin's upload page. The caption is copied for the description."] = "Öffnet die Upload-Seite von AstroBin. Der Bildtext wird für die Beschreibung kopiert."
+    }
+
+    private static func part7(_ d: inout [String: String]) {
         d["Opens Facebook (or your page, if you enter its address). The caption is copied; paste it and drag the images in."] = "Öffnet Facebook (oder deine Seite, wenn du ihre Adresse eingibst). Der Bildtext ist kopiert; füge ihn ein und ziehe die Bilder hinein."
         d["Opens Flickr's upload page. The caption is copied for the description."] = "Öffnet die Upload-Seite von Flickr. Der Bildtext wird für die Beschreibung kopiert."
         d["Opens GitHub in your browser to confirm a short code. Nebulist never sees your password; the sign-in is kept in the Keychain."] = "Öffnet GitHub in deinem Browser, um einen kurzen Code zu bestätigen. Nebulist sieht dein Passwort nie; die Anmeldung wird im Schlüsselbund gespeichert."
@@ -1106,9 +1126,6 @@ enum GermanTexts {
         d["Opens the sign-in page of a channel. You sign in yourself; Nebulist never sees your password."] = "Öffnet die Anmeldeseite eines Kanals. Du meldest dich selbst an; Nebulist sieht dein Passwort nie."
         d["Opens the ticked groups one after the other in the Nebulist browser and fills in each post (caption and images). You check every post and press Post yourself, then “Posted – next group”. Tip: posting the same picture and text into many groups within minutes looks like spam to Facebook; leave some time between groups and vary the caption a little (it can be edited in the browser before you post)."] = "Öffnet die angehakten Gruppen nacheinander im Nebulist-Browser und füllt jeden Beitrag aus (Bildtext und Bilder). Du prüfst jeden Beitrag und drückst selbst „Posten“, dann „Gepostet – nächste Gruppe“. Tipp: Dasselbe Bild mit demselben Text innerhalb weniger Minuten in viele Gruppen zu posten, wirkt auf Facebook wie Spam; lass etwas Zeit zwischen den Gruppen und variiere den Bildtext ein wenig (er lässt sich im Browser vor dem Posten bearbeiten)."
         d["Opens your groups on Facebook in your default browser. Open a group, copy its address from the address bar (⌘L, ⌘C) and click “Paste group link”: it is added here, ticked. Facebook does not let apps read your list of groups."] = "Öffnet deine Gruppen auf Facebook in deinem Standardbrowser. Öffne eine Gruppe, kopiere ihre Adresse aus der Adressleiste (⌘L, ⌘C) und klicke „Gruppenlink einfügen“: Sie wird hier hinzugefügt und angehakt. Facebook lässt Apps deine Gruppenliste nicht lesen."
-    }
-
-    private static func part7(_ d: inout [String: String]) {
         d["Open…"] = "Öffnen…"
         d["Optional: the folder with PixInsight's offline Gaia database files (.xpsd). With it, plate solving and star colour calibration work without internet and faster. Without it, the online Gaia services are used."] = "Optional: der Ordner mit den Offline-Gaia-Datenbankdateien von PixInsight (.xpsd). Damit funktionieren Plate Solving und Sternfarbkalibrierung ohne Internet und schneller. Ohne ihn werden die Online-Gaia-Dienste verwendet."
         d["Orion Nebula"] = "Orionnebel"
@@ -1211,6 +1228,7 @@ enum GermanTexts {
         d["RC-Astro's command-line program that runs BlurXTerminator (deconvolution, step 6), NoiseXTerminator (noise reduction, step 7 and Processing) and StarXTerminator (star removal, step 9). These are paid tools with their own licence. Without it, those steps can use the alternatives or be skipped."] = "Das Kommandozeilenprogramm von RC-Astro, das BlurXTerminator (Dekonvolution, Schritt 6), NoiseXTerminator (Rauschreduzierung, Schritt 7 und Bearbeitung) und StarXTerminator (Sternentfernung, Schritt 9) ausführt. Das sind kostenpflichtige Werkzeuge mit eigener Lizenz. Ohne sie können diese Schritte die Alternativen nutzen oder übersprungen werden."
         d["RGB (natural colour)"] = "RGB (natürliche Farbe)"
         d["RGB broadband"] = "RGB-Breitband"
+        d["Radius of the next spot healed by hand, in pixels of the full image."] = "Radius der nächsten von Hand geheilten Stelle, in Pixeln des vollen Bildes."
         d["Raises this line's black point: it then only adds colour where its signal is strong (e.g. SII only on the bright edges, not in the faint gas)."] = "Hebt den Schwarzpunkt dieser Linie an: Sie fügt dann nur dort Farbe hinzu, wo ihr Signal stark ist (z. B. SII nur an den hellen Rändern, nicht im schwachen Gas)."
         d["Random grain and speckles in the image, strongest in the faint parts."] = "Zufälliges Korn und Sprenkel im Bild, am stärksten in den schwachen Bereichen."
         d["Range Max"] = "Bereich Max"
@@ -1241,6 +1259,9 @@ enum GermanTexts {
         d["Reddit import failed: {0}"] = "Reddit-Import fehlgeschlagen: {0}"
         d["Reddit's answer did not match; please try again."] = "Die Antwort von Reddit passte nicht; bitte versuche es erneut."
         d["Redid {0}."] = "{0} wiederholt."
+    }
+
+    private static func part8(_ d: inout [String: String]) {
         d["Redo"] = "Wiederholen"
         d["Redo failed: {0}"] = "Wiederholen fehlgeschlagen: {0}"
         d["Redo: {0} (⇧⌘Z)"] = "Wiederholen: {0} (⇧⌘Z)"
@@ -1258,10 +1279,8 @@ enum GermanTexts {
         d["Remove"] = "Entfernen"
         d["Remove all work files?"] = "Alle Arbeitsdateien entfernen?"
         d["Remove black background"] = "Schwarzen Hintergrund entfernen"
+        d["Remove last"] = "Letzte entfernen"
         d["Remove marked"] = "Markierte entfernen"
-    }
-
-    private static func part8(_ d: inout [String: String]) {
         d["Remove selection, then close"] = "Auswahl entfernen, dann schließen"
         d["Remove the local AI model?"] = "Das lokale KI-Modell entfernen?"
         d["Remove the selection (Esc, or click outside it)"] = "Auswahl entfernen (Esc oder außerhalb klicken)"
@@ -1310,6 +1329,7 @@ enum GermanTexts {
         d["Ring Nebula"] = "Ringnebel"
         d["Rosette Nebula"] = "Rosettennebel"
         d["Rotation (°)"] = "Drehung (°)"
+        d["Roundness"] = "Rundheit"
         d["Rows and columns made from fewer than this share of all subs are cropped.\n\nHigher: crops more, keeps only well-covered (cleaner) parts. Lower: keeps more of the image, including noisier edges."] = "Zeilen und Spalten, die aus weniger als diesem Anteil aller Subs bestehen, werden beschnitten.\n\nHöher: beschneidet mehr, behält nur gut abgedeckte (sauberere) Bereiche. Niedriger: behält mehr vom Bild, einschließlich verrauschterer Ränder."
         d["Run BlurXTerminator"] = "BlurXTerminator ausführen"
         d["Run GraXpert"] = "GraXpert ausführen"
@@ -1392,6 +1412,9 @@ enum GermanTexts {
         d["Scientific"] = "Wissenschaftlich"
         d["Screen"] = "Negativ multiplizieren"
         d["Screen blend"] = "Überblenden: Negativ multiplizieren"
+    }
+
+    private static func part9(_ d: inout [String: String]) {
         d["Scrollbars float over the image, so zooming in from Fit no longer makes the image jump; the image stays centred and the background no longer turns grey."] = "Bildlaufleisten liegen über dem Bild, sodass das Bild beim Hineinzoomen aus „Einpassen“ nicht mehr springt; es bleibt zentriert, und der Hintergrund wird nicht mehr grau."
         d["Seagull Nebula"] = "Möwennebel"
         d["Search"] = "Suchen"
@@ -1412,9 +1435,6 @@ enum GermanTexts {
         d["Selection hidden while picking — choose a selection tool to show it"] = "Auswahl beim Aufnehmen ausgeblendet – wähle ein Auswahlwerkzeug, um sie zu zeigen"
         d["Selection tools for Curves, Vector Color Grading and Local Contrast & Texture: rectangle, ellipse, custom outline (closes itself with a smooth curve) and Magic Fill (click or drag across areas of similar colour, with a tolerance), with feather, invert and an Outside dimmer while you work."] = "Auswahlwerkzeuge für „Kurven“, „Vektor-Farbkorrektur“ und „Lokaler Kontrast & Textur“: Rechteck, Ellipse, benutzerdefinierte Kontur (schließt sich mit einer weichen Kurve) und Zauberfüllung (über Bereiche ähnlicher Farbe klicken oder ziehen, mit Toleranz), mit weicher Kante, Umkehren und einer Abdunklung außerhalb während der Arbeit."
         d["Send report"] = "Meldung senden"
-    }
-
-    private static func part9(_ d: inout [String: String]) {
         d["Sending the comment…"] = "Kommentar wird gesendet…"
         d["Sending the report…"] = "Meldung wird gesendet…"
         d["Sensitivity"] = "Empfindlichkeit"
@@ -1484,6 +1504,7 @@ enum GermanTexts {
         d["Shows the mask instead of the image: white = adjustment fully applied, black = untouched, grey = partly. Press M to switch it on and off."] = "Zeigt statt des Bildes die Maske: weiß = Anpassung voll angewendet, schwarz = unverändert, grau = teilweise. Drücke M zum An- und Ausschalten."
         d["Shows the stacks or lines next to each other instead of one at a time, so you can compare them."] = "Zeigt die Stacks oder Linien nebeneinander statt einzeln, damit du sie vergleichen kannst."
         d["Shows the stacks or lines next to each other; this step has only one."] = "Zeigt die Stacks oder Linien nebeneinander; dieser Schritt hat nur einen."
+        d["Shows what is healed (white) instead of the result. Shortcut: M"] = "Zeigt, was geheilt wird (weiß), statt des Ergebnisses. Kurzbefehl: M"
         d["Shows where the enhancement is applied (white) and where it is held back to protect the background and stars (black). Press M to switch it on and off."] = "Zeigt, wo die Verstärkung angewendet wird (weiß) und wo sie zum Schutz von Hintergrund und Sternen zurückgehalten wird (schwarz). Drücke M zum An- und Ausschalten."
         d["Shows {0} next to each other instead of one at a time, so you can compare them. Link views keeps them at the same zoom and position."] = "Zeigt {0} nebeneinander statt einzeln, damit du sie vergleichen kannst. „Ansichten verknüpfen“ hält sie auf gleichem Zoom und gleicher Position."
         d["Shrinking stars by trimming their edges."] = "Sterne verkleinern, indem ihre Ränder abgetragen werden."
@@ -1531,6 +1552,7 @@ enum GermanTexts {
         d["Social media"] = "Soziale Medien"
         d["Social media (step 14)"] = "Social Media (Schritt 14)"
         d["Soft (towards per channel)"] = "Weich (Richtung pro Kanal)"
+        d["Soft edge around each healed spot, in pixels of the full image."] = "Weicher Rand um jede geheilte Stelle, in Pixeln des vollen Bildes."
         d["Soft roll-off"] = "Weiches Abrollen"
         d["Softens the linked colours' mask in the image (in % of the image's shorter side): the change fades out gradually at the edges of the area instead of following the colour of every single pixel. Useful for dark nebulae, whose faint colour is noisy, so the mask can look patchy.\n\nShow mask (M) shows the result; 0 = no feather."] = "Macht die Maske der verknüpften Farben im Bild weicher (in % der kürzeren Bildseite): Die Änderung läuft an den Rändern des Bereichs allmählich aus, statt der Farbe jedes einzelnen Pixels zu folgen. Nützlich für Dunkelnebel, deren schwache Farbe verrauscht ist, sodass die Maske fleckig wirken kann.\n\n„Maske zeigen“ (M) zeigt das Ergebnis; 0 = keine weiche Kante."
         d["Some steps use external programs (GraXpert, RC-Astro's tools, SyQon Starless). This app starts them in the background, so it needs to know where their program file is: that is the path in Settings → Tools."] = "Manche Schritte nutzen externe Programme (GraXpert, die Werkzeuge von RC-Astro, SyQon Starless). Diese App startet sie im Hintergrund, daher muss sie wissen, wo ihre Programmdatei liegt: Das ist der Pfad unter Einstellungen → Werkzeuge."
@@ -1543,6 +1565,10 @@ enum GermanTexts {
         d["Spider Nebula"] = "Spinnennebel"
         d["Spline curves for RGB, channels, luminance, chroma and saturation"] = "Spline-Kurven für RGB, Kanäle, Luminanz, Chroma und Sättigung"
         d["Spline-based photometric sculpting"] = "Spline-basierte fotometrische Modellierung"
+    }
+
+    private static func part10(_ d: inout [String: String]) {
+        d["Spots by hand: {0}"] = "Von Hand: {0} Stellen"
         d["Spread"] = "Ausdehnung"
         d["Spread: set for the linked vectors above."] = "Ausdehnung: für die verknüpften Vektoren oben eingestellt."
         d["Spreads the light and dark parts of the linked colours further apart (positive) or closer together (negative), around their own average lightness."] = "Spreizt die hellen und dunklen Teile der verknüpften Farben weiter auseinander (positiv) oder näher zusammen (negativ), um ihre eigene mittlere Helligkeit."
@@ -1553,6 +1579,7 @@ enum GermanTexts {
         d["Stacks from different files are aligned to the Hα stack (or the first) on their stars, as misaligned lines give coloured fringes on every star. Stacks that already line up (Draco's SO and HO) are left untouched."] = "Stacks aus verschiedenen Dateien werden an ihren Sternen auf den Hα-Stack (oder den ersten) ausgerichtet, da falsch ausgerichtete Linien farbige Säume an jedem Stern ergeben. Stacks, die bereits übereinanderliegen (SO und HO des Draco), bleiben unverändert."
         d["Stacks with Hα"] = "Stacks mit Hα"
         d["Stacks with SII"] = "Stacks mit SII"
+        d["Star Residue Removal"] = "Sternreste entfernen"
         d["Star brightness on a reversed scale: a larger number is fainter."] = "Sternhelligkeit auf umgekehrter Skala: Eine größere Zahl ist schwächer."
         d["Star catalogue"] = "Sternkatalog"
         d["Star colors"] = "Sternfarben"
@@ -1565,9 +1592,6 @@ enum GermanTexts {
         d["Star extraction stopped with Esc."] = "Sternextraktion mit Esc gestoppt."
         d["Star growth"] = "Sternwachstum"
         d["Star layer (StarComposer)"] = "Sternebene (StarComposer)"
-    }
-
-    private static func part10(_ d: inout [String: String]) {
         d["Star map stopped with Esc."] = "Sternkarte mit Esc gestoppt."
         d["Star reduction"] = "Sternreduzierung"
         d["Star removal"] = "Sternentfernung"
@@ -1577,6 +1601,7 @@ enum GermanTexts {
         d["Star removal has a Before/After view."] = "Die Sternentfernung hat eine Vorher/Nachher-Ansicht."
         d["Star removal is set to keep the stars, so there is no star layer."] = "Die Sternentfernung ist auf „Sterne behalten“ gestellt, daher gibt es keine Sternebene."
         d["Star removal tools (StarXTerminator, SyQon Starless) separate the image into a starless nebula and a stars-only layer. The nebula can then be stretched and coloured hard without bloating the stars; the stars are processed gently and added back at the end."] = "Werkzeuge zur Sternentfernung (StarXTerminator, SyQon Starless) trennen das Bild in einen sternlosen Nebel und eine reine Sternebene. Der Nebel kann dann kräftig gestreckt und gefärbt werden, ohne die Sterne aufzublähen; die Sterne werden behutsam bearbeitet und am Ende wieder hinzugefügt."
+        d["Star residue removal: {0}"] = "Sternreste entfernen: {0}"
         d["StarNet2 runs on the stretched stacks and also writes its own stars layer (unscreen), which keeps star cores on nebulosity."] = "StarNet2 läuft auf den gestreckten Stacks und schreibt außerdem eine eigene Sternebene (Unscreen), die Sternkerne auf Nebel erhält."
         d["Starless"] = "Sternlos"
         d["Starless image"] = "Sternloses Bild"
@@ -1660,6 +1685,7 @@ enum GermanTexts {
         d["The display autostretch for linear images (Display: Auto), ideas of the background extraction and of spectrophotometric colour calibration. Written from scratch; Siril is also where the VeraLux scripts live."] = "Der Anzeige-Autostretch für lineare Bilder (Anzeige: Auto), Ideen der Hintergrundextraktion und der spektrofotometrischen Farbkalibrierung. Von Grund auf neu geschrieben; bei Siril liegen auch die VeraLux-Skripte."
         d["The downloaded model and llama.cpp (about 1.2 GB) are deleted. The Signature builder then uses its built-in generator until you install it again."] = "Das heruntergeladene Modell und llama.cpp (etwa 1,2 GB) werden gelöscht. Der Signatur-Generator nutzt dann seinen eingebauten Generator, bis du es erneut installierst."
         d["The earlier processing steps could not be removed (a tool is still busy). Try again in a moment."] = "Die früheren Bearbeitungsschritte konnten nicht entfernt werden (ein Werkzeug ist noch beschäftigt). Versuche es gleich noch einmal."
+        d["The faint halo around each core that is healed too, as a share of the core's size. Raise it when a faint ring stays behind."] = "Der schwache Hof um jeden Kern, der mitgeheilt wird, als Anteil der Kerngröße. Erhöhen, wenn ein schwacher Ring zurückbleibt."
         d["The faintest Gaia star used (larger number = fainter).\n\nHigher: more stars get catalogue colours, but loading takes longer. Lower: only brighter stars."] = "Der schwächste verwendete Gaia-Stern (größere Zahl = schwächer).\n\nHöher: Mehr Sterne bekommen Katalogfarben, aber das Laden dauert länger. Niedriger: nur hellere Sterne."
         d["The final colour image: a broadband stack is a colour image from the start, so there is nothing to combine. It is saved as the final FIT unchanged."] = "Das endgültige Farbbild: Ein Breitband-Stack ist von Anfang an ein Farbbild, daher gibt es nichts zu kombinieren. Es wird unverändert als finale FIT gespeichert."
         d["The first hue (degrees on the colour wheel, counter-clockwise) that is still changed."] = "Der erste Farbton (Grad auf dem Farbrad, gegen den Uhrzeigersinn), der noch geändert wird."
@@ -1678,6 +1704,7 @@ enum GermanTexts {
         d["The language and bug tracker buttons sit right after the name Nebulist; the stars and the version number stay on the right."] = "Die Tasten für Sprache und Fehler-Tracker stehen direkt nach dem Namen Nebulist; die Sterne und die Versionsnummer bleiben rechts."
         d["The language of Nebulist. It changes at once, in every window; your settings and results stay as they are. The log stays in English."] = "Die Sprache von Nebulist. Sie wechselt sofort, in jedem Fenster; deine Einstellungen und Ergebnisse bleiben, wie sie sind. Das Protokoll bleibt auf Englisch."
         d["The largest distance between a detected star and its catalogue position for them to count as the same star. Raise it if many stars stay unmatched; lower it in crowded fields."] = "Der größte Abstand zwischen einem erkannten Stern und seiner Katalogposition, damit sie als derselbe Stern gelten. Erhöhen, wenn viele Sterne nicht zugeordnet werden; in dichten Feldern verringern."
+        d["The largest residue radius, in pixels of the full image. Bright features larger than this are kept as real structure."] = "Der größte Radius eines Rests, in Pixeln des vollen Bildes. Größere helle Strukturen bleiben als echte Struktur erhalten."
         d["The largest website for sharing astrophotos, with the equipment and processing details of each image."] = "Die größte Website zum Teilen von Astrofotos, mit Ausrüstung und Bearbeitungsdetails jedes Bildes."
         d["The last hue that is still changed."] = "Der letzte Farbton, der noch geändert wird."
         d["The line of a mono file is recognised from its name when it is clearly marked (for example “- H”, “_OIII”, “/SII”), not from random letters inside a word."] = "Die Linie einer Monodatei wird an ihrem Namen erkannt, wenn sie eindeutig gekennzeichnet ist (zum Beispiel „- H“, „_OIII“, „/SII“), nicht an zufälligen Buchstaben in einem Wort."
@@ -1691,6 +1718,9 @@ enum GermanTexts {
         d["The local AI model could not run ({0}); designs by the built-in generator."] = "Das lokale KI-Modell konnte nicht laufen ({0}); Entwürfe vom eingebauten Generator."
         d["The local AI model did not start within 3 minutes."] = "Das lokale KI-Modell ist nicht innerhalb von 3 Minuten gestartet."
         d["The local AI model gave no usable answer; designs by the built-in generator."] = "Das lokale KI-Modell hat keine brauchbare Antwort geliefert; Entwürfe vom eingebauten Generator."
+    }
+
+    private static func part11(_ d: inout [String: String]) {
         d["The local AI model is installed once in Settings (about 1.2 GB). Until then a built-in generator reads the style words of your description (e.g. script, modern, classic, gold, blue, glow, comet, constellation, left, small)."] = "Das lokale KI-Modell wird einmal in den Einstellungen installiert (etwa 1,2 GB). Bis dahin liest ein eingebauter Generator die Stilwörter deiner Beschreibung (auf Englisch, z. B. script, modern, classic, gold, blue, glow, comet, constellation, left, small)."
         d["The local AI model is not installed, so the designs come from the simple built-in generator."] = "Das lokale KI-Modell ist nicht installiert, daher kommen die Entwürfe vom einfachen eingebauten Generator."
         d["The local AI model is not installed."] = "Das lokale KI-Modell ist nicht installiert."
@@ -1718,9 +1748,6 @@ enum GermanTexts {
         d["The reference could not be aligned"] = "Die Referenz konnte nicht ausgerichtet werden"
         d["The report is public on GitHub. Do not include passwords or personal data."] = "Die Meldung ist auf GitHub öffentlich. Gib keine Passwörter oder persönlichen Daten an."
         d["The result Match Reference suggests. Compare it with the reference, then apply it: it is added as normal tool steps you can still change or undo."] = "Das Ergebnis, das der Referenz-Abgleich vorschlägt. Vergleiche es mit der Referenz und wende es dann an: Es wird als normale Werkzeugschritte hinzugefügt, die du weiterhin ändern oder rückgängig machen kannst."
-    }
-
-    private static func part11(_ d: inout [String: String]) {
         d["The rule for which gas becomes which colour."] = "Die Regel, welches Gas welche Farbe wird."
         d["The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop."] = "Auf jeden Stack wird derselbe Zuschnitt angewendet, damit sie ausgerichtet bleiben. Sind alle Werte 0, werden die Ränder beim Ausführen des Schritts automatisch erkannt. Der gelbe Rahmen in der Vorschau zeigt den Zuschnitt."
         d["The same switch as under Colour Range further down. Turned on, the grading is limited to one range of hues, centred on the colour you pick: picking a spot sets the Hue there (width and feather stay as set below). Without a picked colour it starts at the hue set below."] = "Derselbe Schalter wie unter „Farbbereich“ weiter unten. Eingeschaltet wird die Farbkorrektur auf einen Farbtonbereich begrenzt, zentriert auf die aufgenommene Farbe: Das Aufnehmen einer Stelle setzt dort den Farbton (Breite und weiche Kante bleiben wie unten eingestellt). Ohne aufgenommene Farbe beginnt er beim unten eingestellten Farbton."
@@ -1761,6 +1788,7 @@ enum GermanTexts {
         d["Thor's Helmet"] = "Thors Helm"
         d["Three planes: H, O, S"] = "Drei Ebenen: H, O, S"
         d["Three planes: S, H, O"] = "Drei Ebenen: S, H, O"
+        d["Threshold"] = "Schwelle"
         d["Ticked groups are preselected when you post."] = "Angehakte Gruppen sind beim Posten vorausgewählt."
         d["Ticked subreddits are preselected when you post."] = "Angehakte Subreddits sind beim Posten vorausgewählt."
         d["Tiles at once"] = "Kacheln gleichzeitig"
@@ -1822,6 +1850,7 @@ enum GermanTexts {
         d["Use H as luminance (L = H)"] = "H als Luminanz verwenden (L = H)"
         d["Use as reference"] = "Als Referenz verwenden"
         d["Use default"] = "Standard verwenden"
+        d["Use it on the starless image, after star removal. Each spot is filled smoothly from its surroundings, following their brightness, and given matching noise, so it blends in."] = "Verwende es auf dem sternlosen Bild, nach dem Entfernen der Sterne. Jede Stelle wird gleichmäßig aus ihrer Umgebung gefüllt, folgt deren Helligkeit und erhält passendes Rauschen, damit sie nicht auffällt."
         d["Use its transparency"] = "Ihre Transparenz verwenden"
         d["Use the graphics chip (GPU)"] = "Grafikchip (GPU) verwenden"
         d["Use the image shown here for Match Reference"] = "Das hier gezeigte Bild für den Referenz-Abgleich verwenden"
@@ -1842,6 +1871,9 @@ enum GermanTexts {
         d["Vector scope"] = "Vektorskop"
         d["Vectors unlinked; switch Link neighbouring colours on to link them again."] = "Vektoren getrennt; schalte „Benachbarte Farben verknüpfen“ ein, um sie wieder zu verknüpfen."
         d["Version changelist"] = "Versionsverlauf"
+    }
+
+    private static func part12(_ d: inout [String: String]) {
         d["Version, licence, and the people and projects Nebulist is based on, with links to their original sources."] = "Version, Lizenz sowie die Menschen und Projekte, auf denen Nebulist aufbaut, mit Links zu ihren Originalquellen."
         d["View only: turn and scale your image to the reference's framing. Apply is not affected."] = "Nur Ansicht: dein Bild auf den Ausschnitt der Referenz drehen und skalieren. „Anwenden“ ist davon nicht betroffen."
         d["Vignetting"] = "Vignettierung"
@@ -1871,9 +1903,6 @@ enum GermanTexts {
         d["Which colour something is (red, yellow, green, …), as an angle on the colour wheel."] = "Welche Farbe etwas hat (Rot, Gelb, Grün, …), als Winkel auf dem Farbrad."
         d["Which image gets the signature: the final image with stars from Star composer, the starless image from Processing, or Both. With Both the preview shows the version with stars, and saving writes two files: the one you name (with stars) and the same name with “_starless” added."] = "Welches Bild die Signatur bekommt: das Endbild mit Sternen aus der Sternkomposition, das sternlose Bild aus der Bearbeitung oder beide. Bei „Beide“ zeigt die Vorschau die Version mit Sternen, und beim Speichern entstehen zwei Dateien: die, die du benennst (mit Sternen), und derselbe Name mit angehängtem „_starless“."
         d["Which image to post: the final image with stars, the starless one, or both together. With signature on, the signed versions are used (made now if needed)."] = "Welches Bild gepostet wird: das Endbild mit Sternen, das sternlose oder beide zusammen. Mit eingeschalteter Signatur werden die signierten Versionen verwendet (bei Bedarf jetzt erstellt)."
-    }
-
-    private static func part12(_ d: inout [String: String]) {
         d["Which kind of light counts as white after colour calibration: an ‘average galaxy’ (mixed starlight, slightly warmer) or a G2V (Sun-like) star. Hotter stars then look bluer, cooler ones more orange. Needs a successful plate solve."] = "Welche Lichtart nach der Farbkalibrierung als Weiß gilt: eine „durchschnittliche Galaxie“ (gemischtes Sternlicht, etwas wärmer) oder ein G2V-Stern (sonnenähnlich). Heißere Sterne wirken dann blauer, kühlere oranger. Braucht ein erfolgreiches Plate Solving."
         d["Which kind of star (or galaxy) is shown as pure white after colour calibration."] = "Welche Sternart (oder Galaxie) nach der Farbkalibrierung als reines Weiß gezeigt wird."
         d["Which line is shown: {0}."] = "Welche Linie gezeigt wird: {0}."
@@ -1887,6 +1916,7 @@ enum GermanTexts {
         d["Which result of this step is shown in the preview, for example the SO or the HO stack."] = "Welches Ergebnis dieses Schritts in der Vorschau gezeigt wird, zum Beispiel der SO- oder der HO-Stack."
         d["Which tools Match Reference is allowed to set. Fewer tools: a simpler, more predictable result. More tools: can get closer to the reference, but takes longer."] = "Welche Werkzeuge der Referenz-Abgleich einstellen darf. Weniger Werkzeuge: ein einfacheres, vorhersehbareres Ergebnis. Mehr Werkzeuge: kann näher an die Referenz kommen, dauert aber länger."
         d["Which version of GraXpert's AI model to use. Leave empty for the newest installed one; enter a version number only to reproduce an older result exactly."] = "Welche Version des KI-Modells von GraXpert verwendet wird. Leer lassen für die neueste installierte; gib nur dann eine Versionsnummer ein, wenn du ein älteres Ergebnis exakt reproduzieren willst."
+        d["While on, every click in the preview heals a spot of the brush size. Click again to stop, or press Esc."] = "Solange eingeschaltet, heilt jeder Klick in die Vorschau eine Stelle in Pinselgröße. Zum Beenden erneut klicken oder Esc drücken."
         d["White"] = "Weiß"
         d["White reference"] = "Weißreferenz"
         d["Width"] = "Breite"
@@ -1924,6 +1954,7 @@ enum GermanTexts {
         d["Zoom out"] = "Verkleinern"
         d["Zoom: pinch on the trackpad, or hold ⌘ and scroll. Drag to move around."] = "Zoom: auf dem Trackpad aufziehen oder ⌘ halten und scrollen. Ziehen zum Bewegen."
         d["Zoom: pinch on the trackpad, or hold ⌘ and scroll. Drag to move around. 100 % = full image resolution."] = "Zoom: auf dem Trackpad aufziehen oder ⌘ halten und scrollen. Ziehen zum Bewegen. 100 % = volle Bildauflösung."
+        d["automatic: threshold %.1f, max size %.0f px, roundness %.2f"] = "automatisch: Schwelle %.1f, max. Größe %.0f px, Rundheit %.2f"
         d["background %.3f, black point %.5f"] = "Hintergrund %.3f, Schwarzpunkt %.5f"
         d["bash build.sh --dev: the fastest rebuild for testing on your own Mac."] = "bash build.sh --dev: der schnellste Neubau zum Testen auf deinem eigenen Mac."
         d["built-in generator"] = "eingebauter Generator"
@@ -1945,6 +1976,7 @@ enum GermanTexts {
         d["llama-server stopped while loading the model (exit code {0})."] = "llama-server wurde beim Laden des Modells beendet (Exit-Code {0})."
         d["llama.cpp (llama-server) is not installed."] = "llama.cpp (llama-server) ist nicht installiert."
         d["missing image size in {0}"] = "Bildgröße fehlt in {0}"
+        d["no change"] = "keine Änderung"
         d["no green cast"] = "kein Grünstich"
         d["no processing actions"] = "keine Bearbeitungsaktionen"
         d["not found"] = "nicht gefunden"
@@ -1992,6 +2024,9 @@ enum GermanTexts {
         d["{0} characters"] = "{0} Zeichen"
         d["{0} commented, {1}"] = "{0} hat kommentiert, {1}"
         d["{0} designs by the built-in generator (install the local AI model for AI designs)."] = "{0} Entwürfe vom eingebauten Generator (installiere das lokale KI-Modell für KI-Entwürfe)."
+    }
+
+    private static func part13(_ d: inout [String: String]) {
         d["{0} designs by the {1}. Pick one, then fine-tune it. Generate again for new ideas."] = "{0} Entwürfe von: {1}. Wähle einen und passe ihn dann an. Erneut erzeugen für neue Ideen."
         d["{0} differs in size from the other stacks after cropping."] = "{0} hat nach dem Zuschneiden eine andere Größe als die anderen Stacks."
         d["{0} failed"] = "{0} fehlgeschlagen"
@@ -2009,8 +2044,10 @@ enum GermanTexts {
         d["{0} is not set up yet."] = "{0} ist noch nicht eingerichtet."
         d["{0} is truncated"] = "{0} ist abgeschnitten"
         d["{0} red"] = "{0} rot"
+        d["{0} residues found in the preview."] = "{0} Reste in der Vorschau gefunden."
         d["{0} samples · "] = "{0} Proben · "
         d["{0} sample{1} (orange) lie on nebulosity in {2}: move or remove {3}."] = "{0} Probe(n) (orange) liegen auf Nebel in {2}: Verschiebe oder entferne sie."
+        d["{0} spots by hand"] = "{0} Stellen von Hand"
         d["{0} stacks"] = "{0} Stacks"
         d["{0} steps have already been processed: "] = "{0} Schritte wurden bereits ausgeführt: "
         d["{0} stopped with Esc (not applied)."] = "{0} mit Esc gestoppt (nicht angewendet)."
@@ -2024,9 +2061,6 @@ enum GermanTexts {
         d["⇧ + drag / click"] = "⇧ + Ziehen / Klicken"
         d["⌃ or ⌥ + drag / click"] = "⌃ oder ⌥ + Ziehen / Klicken"
         d["⌘ / ⌥ + scroll · pinch"] = "⌘ / ⌥ + Scrollen · Aufziehen"
-    }
-
-    private static func part13(_ d: inout [String: String]) {
         d["✓ In your channels"] = "✓ In deinen Kanälen"
     }
 }
