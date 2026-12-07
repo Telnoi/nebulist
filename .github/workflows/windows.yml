@@ -28,9 +28,14 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $log = "logs\windows.txt"
-          $url = "https://download.swift.org/swift-6.0.3-release/windows10/swift-6.0.3-RELEASE/swift-6.0.3-RELEASE-windows10.exe"
-          "Downloading $url" | Tee-Object -FilePath $log
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\swift.exe" *>&1 | Tee-Object -FilePath $log -Append
+          # Swift 6.0 cannot use the Windows SDK on GitHub's machines (10.0.26100); 6.3 can
+          "" | Out-File -Encoding utf8 $log
+          foreach ($v in "6.3.3", "6.3.2") {
+            $url = "https://download.swift.org/swift-$v-release/windows10/swift-$v-RELEASE/swift-$v-RELEASE-windows10.exe"
+            "Downloading $url" | Tee-Object -FilePath $log -Append
+            try { Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\swift.exe"; break }
+            catch { "  not available: $_" | Tee-Object -FilePath $log -Append }
+          }
           "Installing…" | Tee-Object -FilePath $log -Append
           $p = Start-Process -FilePath "$env:RUNNER_TEMP\swift.exe" -ArgumentList "/quiet", "/norestart", "/log", "$env:RUNNER_TEMP\swift-install.log" -Wait -PassThru
           "Installer exit code: $($p.ExitCode)" | Tee-Object -FilePath $log -Append
