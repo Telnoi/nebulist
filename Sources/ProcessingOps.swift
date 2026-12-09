@@ -19,6 +19,13 @@ import CoreGraphics
 // MARK: - Helpers
 
 enum Par {
+    /// How many pieces a parallel loop is split into: a few per core, so cores that finish early pick
+    /// up more work (performance and efficiency cores run at different speeds).
+    static let pieceCount = max(4, ProcessInfo.processInfo.activeProcessorCount * 3)
+
+    /// Pieces for `n` items: one for small jobs (not worth the threads).
+    @inline(__always) static func parts(for n: Int) -> Int { n < 16_384 ? 1 : min(pieceCount, n) }
+
     /// out[i] = f(i) for i in 0..<n, in parallel.
     static func fill(_ n: Int, _ f: (Int) -> Float) -> [Float] {
         var out = [Float](repeating: 0, count: n)
@@ -40,7 +47,7 @@ enum Par {
 
     /// Splits 0..<n into chunks and runs them in parallel.
     static func ranges(_ n: Int, _ body: (Range<Int>) -> Void) {
-        let parts = n < 16_384 ? 1 : 16
+        let parts = Par.parts(for: n)
         DispatchQueue.concurrentPerform(iterations: parts) { p in
             body((p * n / parts)..<((p + 1) * n / parts))
         }
@@ -48,7 +55,7 @@ enum Par {
 
     /// Like `ranges`, for loops over image rows (each item is a whole row, so a few dozen are enough to split).
     static func rows(_ h: Int, _ body: (Range<Int>) -> Void) {
-        let parts = h < 32 ? 1 : min(32, h / 8)
+        let parts = h < 32 ? 1 : min(max(32, pieceCount), h / 8)
         DispatchQueue.concurrentPerform(iterations: parts) { p in
             body((p * h / parts)..<((p + 1) * h / parts))
         }
@@ -56,7 +63,7 @@ enum Par {
 
     /// Sum of f(i) and g(i) over 0..<n, in parallel (e.g. a weighted error and its total weight).
     static func sum2(_ n: Int, _ f: (Int) -> (Double, Double)) -> (Double, Double) {
-        let parts = n < 16_384 ? 1 : 16
+        let parts = Par.parts(for: n)
         var a = [Double](repeating: 0, count: parts), b = a
         a.withUnsafeMutableBufferPointer { ab in
         b.withUnsafeMutableBufferPointer { bb in
@@ -2219,7 +2226,17 @@ enum LocalContrastOp {
             let d = (fine[i] - wide[i]) / 100
             let limited: Float = 0.12 * tanhf(d / 0.12)
             let s = selection.map { $0[i] } ?? 1
-            return min(100, max(0, v + 100 * g * limited * s))
+            let delta = 100 * g * limited * s
+            // darkening approaches black and brightening approaches white without reaching them: a dark
+            // nebula gets darker but keeps its detail instead of being cut to pure black (and order is kept:
+            // a darker pixel stays darker)
+            let x = min(100, max(0, v))
+            if delta < 0 {
+                return x * expf(delta / max(x, 0.5))
+            } else {
+                let room = 100 - x
+                return 100 - room * expf(-delta / max(room, 0.5))
+            }
         }
         return out
     }

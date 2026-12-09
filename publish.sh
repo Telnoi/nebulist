@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO_NAME="${REPO_NAME:-nebulist}"
-DESCRIPTION="Nebulist: guided astrophotography processing for macOS. Narrowband (SHO/HOO) and broadband (RGB, HaRGB) from DWARFLAB Draco, mono or colour stacks, from stack to signed, shareable image."
+DESCRIPTION="Nebulist: guided astrophotography processing for macOS. Narrowband (SHO/HOO) and broadband (RGB, HaRGB) from DWARFLAB Draco, mono, colour or XISF stacks: survey-referenced background extraction, a graphics-chip preview and Retouch, from stack to signed, shareable image."
 
 if ! command -v git >/dev/null 2>&1; then
   echo "git not found. Install the Command Line Tools with:  xcode-select --install"; exit 1
@@ -62,6 +62,8 @@ if ! git remote get-url origin >/dev/null 2>&1; then
   fi
 fi
 git push -u origin main
+# the repository's description follows the one above
+gh repo edit "${GH_USER}/${REPO_NAME}" --description "${DESCRIPTION}" >/dev/null || true
 
 # 4. release
 if ! git rev-parse "${TAG}" >/dev/null 2>&1; then git tag -a "${TAG}" -m "Nebulist ${VERSION}"; fi

@@ -11,18 +11,27 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+/// The open project, for the clean-up when the app quits (read outside the main actor).
+private final class OpenProjectBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var url: URL?
+    func set(_ u: URL?) { lock.lock(); url = u; lock.unlock() }
+    func get() -> URL? { lock.lock(); defer { lock.unlock() }; return url }
+}
+private let openProjectBox = OpenProjectBox()
+
 @MainActor
 final class ProjectManager: ObservableObject {
     static let shared = ProjectManager()
     @Published private(set) var busy: String?
-    @Published private(set) var current: URL?
+    @Published private(set) var current: URL? { didSet { openProjectBox.set(current) } }
 
     // MARK: Save
 
     func saveWithPanel(pipe: Pipeline, proc: Processor, comp: StarComposerModel) {
         let panel = NSSavePanel()
         panel.title = LS("Save Project")
-        panel.message = LS("Choose where to save the project. A folder with this name is created, holding every image the workflow produced.")
+        panel.message = LS("Choose where to save the project. A folder with this name is created and the work files move into it, so saving is quick and nothing is kept twice.")
         panel.prompt = "Save"
         let name = pipe.settings.outputName.trimmingCharacters(in: .whitespaces)
         panel.nameFieldStringValue = current?.lastPathComponent
@@ -49,6 +58,61 @@ final class ProjectManager: ObservableObject {
         if let proj = current?.deletingLastPathComponent(), exists(proj) { return proj }
         if let img = proc.sourceURL?.deletingLastPathComponent(), exists(img) { return img }
         return nil
+    }
+
+    /// Compact Project: the open project's images written compressed, the plain work files removed (for
+    /// archiving or moving it), then opened again.
+    func compact(pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {
+        guard let folder = current else {
+            let a = NSAlert()
+            a.messageText = LS("Save the project first.")
+            a.informativeText = LS("Compact Project works on the open project.")
+            a.runModal()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = LS("Compact this project?")
+        alert.informativeText = LS("The images needed to continue are stored compressed without loss and the plain work files are removed, so the project takes much less space (for archiving or moving it). Quick results are made again when it is opened; opening takes a little longer the first time.")
+        alert.addButton(withTitle: LS("Compact"))
+        alert.addButton(withTitle: LS("Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        busy = LS("Compacting project…")
+        do {
+            let n = try await ProjectIO.compact(folder, pipe: pipe, proc: proc,
+                                                starParams: comp.params, starFile: comp.savedURL,
+                                                progress: { [weak self] in self?.busy = $0 })
+            pipe.addLog("Project compacted (\(n) images, stored compressed).")
+            busy = nil
+            await open(folder, pipe: pipe, proc: proc, comp: comp)
+        } catch {
+            busy = nil
+            pipe.addLog("Compacting the project failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// When the app quits: results that are quick to make again leave the open project's Work folder,
+    /// if chosen in Settings (they are made again when the project is opened).
+    nonisolated static func dropQuickResults() {
+        guard UserDefaults.standard.bool(forKey: "dropQuickResults"), let folder = openProjectBox.get(),
+              let data = try? Data(contentsOf: folder.appendingPathComponent("project.json")),
+              let file = try? { () throws -> ProjectFile in
+                  let dec = JSONDecoder()
+                  dec.dateDecodingStrategy = .iso8601
+                  return try dec.decode(ProjectFile.self, from: data)
+              }() else { return }
+        for key in file.rebuild ?? [] {
+            guard let rel = file.outputs[key], rel.hasPrefix("Work/") else { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(rel))
+        }
+    }
+
+    private var quitObserver: NSObjectProtocol?
+
+    private init() {
+        quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                              object: nil, queue: .main) { _ in
+            ProjectManager.dropQuickResults()
+        }
     }
 
     func save(to folder: URL, pipe: Pipeline, proc: Processor, comp: StarComposerModel) async {

@@ -156,7 +156,8 @@ struct InputSource: Codable, Equatable, Identifiable {
 
     /// Reads the source's pixels (debayered when it is a raw colour mosaic).
     func read() throws -> AstroImage {
-        let img = StackFile.isTIFF(url) ? try TIFF.readStack(url) : try FITS.read(url, hdu: hdu)
+        let img = StackFile.isTIFF(url) ? try TIFF.readStack(url)
+            : StackFile.isXISF(url) ? try XISF.read(url, index: hdu) : try FITS.read(url, hdu: hdu)
         if let bayer, img.channels == 1 { return Debayer.bilinear(img, pattern: bayer) }
         return img
     }
@@ -166,7 +167,8 @@ enum SourceScanner {
     /// The image HDUs of a FITS file as sources, each with a guessed kind.
     static func scan(_ url: URL) throws -> [InputSource] {
         if StackFile.isTIFF(url) { return try scanTIFF(url) }
-        let images = try FITS.hdus(url).filter { $0.isImage && ($0.channels == 1 || $0.channels == 3) }
+        let all = StackFile.isXISF(url) ? try XISF.hdus(url) : try FITS.hdus(url)
+        let images = all.filter { $0.isImage && ($0.channels == 1 || $0.channels == 3) }
         let name = url.deletingPathExtension().lastPathComponent
         var out: [InputSource] = []
         for h in images {
@@ -551,8 +553,32 @@ enum Registration {
 
     /// Median and noise (σ) of the luminance.
     static func background(_ img: AstroImage) -> (Float, Float) {
-        let l = luminance(img)
-        return (LineStats.median(l), LineStats.noise(l, width: img.width, height: img.height))
+        let n = img.planeSize, ch = img.channels, w = img.width
+        @inline(__always) func lum(_ i: Int) -> Float {
+            if ch == 1 { return img.pixels[i] }
+            var s: Float = 0
+            for c in 0..<ch { s += img.pixels[c * n + i] }
+            return s / Float(ch)
+        }
+        // the median from a sample of the whole image (the same sample LineStats.median takes)
+        let step = max(1, n / 300_000)
+        var s: [Float] = []
+        s.reserveCapacity(n / step + 1)
+        var i = 0
+        while i < n { let v = lum(i); if v > 0 { s.append(v) }; i += step }
+        let med = s.isEmpty ? 0 : Quantile.select(&s, 0.5)
+        // the noise is pixel-to-pixel, so a central piece of at most 2048 × 2048 measures it as well as
+        // the whole image, without blurring all of a large one (this runs for every Auto display)
+        let cw = min(w, 2048), chh = min(img.height, 2048)
+        let x0 = (w - cw) / 2, y0 = (img.height - chh) / 2
+        var crop = [Float](repeating: 0, count: cw * chh)
+        crop.withUnsafeMutableBufferPointer { cb in
+            guard let cp = cb.baseAddress else { return }
+            Par.rows(chh) { rows in
+                for y in rows { for x in 0..<cw { cp[y * cw + x] = lum((y0 + y) * w + x0 + x) } }
+            }
+        }
+        return (med, LineStats.noise(crop, width: cw, height: chh))
     }
 }
 

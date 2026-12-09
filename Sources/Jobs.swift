@@ -64,11 +64,19 @@ final class Jobs: ObservableObject {
     private var hideTask: Task<Void, Never>?
 
     var isBusy: Bool { !active.isEmpty }
+    /// Since when something has been running without a break (the shooting star comes when it ends).
+    private var busySince: Date?
+    /// Set by Esc, so a stopped run gets no shooting star.
+    private var stoppedDuringRun = false
     var currentName: String? { active.last?.name }
 
     /// Registers a job; `onCancel` runs on Esc.
     func begin(_ name: String, onCancel: (() -> Void)? = nil) -> Token {
-        if active.isEmpty { Abort.set(false) }
+        if active.isEmpty {
+            Abort.set(false)
+            busySince = Date()
+            stoppedDuringRun = false
+        }
         let t = Token(name)
         if let onCancel { t.onCancel.append(onCancel) }
         active.append(t)
@@ -79,6 +87,13 @@ final class Jobs: ObservableObject {
     func end(_ t: Token) {
         active.removeAll { $0 === t }
         Abort.running.update { _ in (active.count, ()) }
+        if active.isEmpty, busySince != nil {
+            busySince = nil
+            // a process that finished (not stopped): one faint shooting star in the title bar
+            if !stoppedDuringRun && !t.cancelled {
+                NotificationCenter.default.post(name: .nebulistLongRunDone, object: nil)
+            }
+        }
     }
 
     /// Esc: stops every running job.
@@ -87,6 +102,8 @@ final class Jobs: ObservableObject {
         Abort.set(true)
         let jobs = active
         active = []
+        busySince = nil
+        stoppedDuringRun = true
         Abort.running.update { _ in (0, ()) }
         var names: [String] = []
         for t in jobs {
@@ -179,4 +196,9 @@ extension View {
         overlay(alignment: .bottom) { JobStatusBar() }
             .onAppear { EscapeMonitor.install() }
     }
+}
+
+extension Notification.Name {
+    /// A process finished or a tool was applied (the title bar shows a shooting star, unless turned off).
+    static let nebulistLongRunDone = Notification.Name("nebulistLongRunDone")
 }

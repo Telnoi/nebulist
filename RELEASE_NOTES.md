@@ -5,23 +5,32 @@
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
-### What's new in 1.2.0
+### What's new in 1.3.0
 
-- **Undo and Redo for all of Processing** (⌘Z / ⇧⌘Z, and buttons above the preview), separate
-  from each tool window's own Undo, with a **history menu** to jump back or forward to any step.
-  Kept in memory in compressed form: fast, without a large memory overhead. Works with recipes.
-- **Resizable settings panel** in the tool windows; labels wrap between words, at most two lines.
-- **Fixes:** faster Range Limiting in Local Contrast & Texture; the Curves window no longer breaks
-  when made smaller; Vector Color Grading's *Link neighboring colors* links and unlinks reliably,
-  and Reset resets every option and value.
-- **Interface:** one-color title bar (window and full screen, no flicker), language and bug tracker
-  buttons next to the name, American spelling, and a visible gray recipe menu.
-- **Projects:** Save Project opens in the folder of your stacks; projects and recipes use the same
-  files as the coming Windows version.
-- **Bug tracker:** the list refreshes after posting; sign-in explains its setup; the Keychain is
-  only asked when the bug tracker is used.
-- **In development:** Nebulist for Windows, with the same image engine (identical results). Not yet
-  available as a download.
+- **Graphics-chip preview**: the full image is kept on the graphics chip and only the visible
+  part is drawn, as PixInsight does, in the workflow, Processing, the tool windows and the Star
+  composer. Fit and zoom are one view (no reloading, no jumps), and the display stretch and Live
+  stretch are applied while drawing, so their sliders respond at once.
+- **Background extraction against a sky survey** (new *Reference survey* method): the image is
+  plate-solved and compared with a survey of the same field, so faint nebulosity the survey shows
+  is kept, however large. Each line gets its own reference automatically: the Northern Sky
+  Narrowband Survey's Hα, [OIII] and [SII] maps, Finkbeiner's Hα map or DSS2. The gradient scale is
+  set from the field's own nebulosity, faint arcs the survey misses are protected, and a local
+  light-pollution dome is followed where no survey shows emission.
+- **Retouch**, a new Processing tool for the starless image: spot healing, star halo removal,
+  content-aware fill, clone stamp, and brushes for noise and colour blotches.
+- **Stretch**: a *Matched (LinearFit)* mode that brings OIII and SII to Hα's level before one
+  shared curve, each line with its own black point; optional *Compress bright cores*; and a
+  **clipping preview** (red at white, blue at black, with the share in the corner), also in
+  Curves, Vector Color Grading and Local Contrast & Texture (key C).
+- **Linked or per-line** deconvolution and noise reduction, as for the stretch.
+- **Projects**: the work folder moves into the project on the first save (no copy, nothing kept
+  twice), saving and opening are instant, *Compact Project* stores it compressed for archiving,
+  and work files take about a third of the space they did.
+- **Crop and framing** with handles and aspect presets; the Signature builder can rotate and crop.
+- **XISF** stacks open directly; the sky position under the pointer; wide blurs on the graphics
+  chip; a check for updates; and many fixes (Large scale no longer clips dark nebulae to black,
+  tool windows stay on the main window's desktop, and more).
 
 The full list is in the app under **Settings → Version changelist**.
 

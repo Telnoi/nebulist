@@ -103,8 +103,14 @@ enum FITS {
         let height: Int
         let channels: Int
         let bitpix: Int
+        /// A tile-compressed image (stored in a binary table).
+        var compressed = false
 
         var isImage: Bool { width > 0 && height > 0 }
+        /// The size the image stands for: a smooth image stored reduced (see `FITS.writeSmall`) is scaled
+        /// back up to it when read.
+        var fullWidth: Int { Int((kv["NEBFULLW"] ?? "").trimmingCharacters(in: .whitespaces)) ?? width }
+        var fullHeight: Int { Int((kv["NEBFULLH"] ?? "").trimmingCharacters(in: .whitespaces)) ?? height }
         var filter: String { (kv["FILTER"] ?? "").trimmingCharacters(in: .whitespaces) }
         var extname: String { (kv["EXTNAME"] ?? "").trimmingCharacters(in: .whitespaces) }
         var frames: Int? { Int(kv["STACKCNT"] ?? "") }
@@ -148,11 +154,23 @@ enum FITS {
             let elements = dims.isEmpty ? 0 : dims.reduce(1, *)
             let bytes = (abs(bitpix) / 8) * (elements + pcount) * max(1, gcount)
             let isTable = (kv["XTENSION"] ?? "").uppercased().contains("TABLE")
-            result.append(HDU(index: result.count, cards: cards, kv: kv, dataOffset: offset,
-                              width: (!isTable && naxis >= 2) ? dims[0] : 0,
-                              height: (!isTable && naxis >= 2) ? dims[1] : 0,
-                              channels: naxis >= 3 ? dims[2] : 1,
-                              bitpix: bitpix))
+            if isTable, (kv["ZIMAGE"] ?? "").uppercased() == "T" {
+                // a tile-compressed image: its size is in the Z keywords
+                let zn = Int(kv["ZNAXIS"] ?? "0") ?? 0
+                var hdu = HDU(index: result.count, cards: cards, kv: kv, dataOffset: offset,
+                              width: zn >= 2 ? Int(kv["ZNAXIS1"] ?? "0") ?? 0 : 0,
+                              height: zn >= 2 ? Int(kv["ZNAXIS2"] ?? "0") ?? 0 : 0,
+                              channels: zn >= 3 ? Int(kv["ZNAXIS3"] ?? "1") ?? 1 : 1,
+                              bitpix: Int(kv["ZBITPIX"] ?? "0") ?? 0)
+                hdu.compressed = true
+                result.append(hdu)
+            } else {
+                result.append(HDU(index: result.count, cards: cards, kv: kv, dataOffset: offset,
+                                  width: (!isTable && naxis >= 2) ? dims[0] : 0,
+                                  height: (!isTable && naxis >= 2) ? dims[1] : 0,
+                                  channels: naxis >= 3 ? dims[2] : 1,
+                                  bitpix: bitpix))
+            }
             offset += ((bytes + 2879) / 2880) * 2880
         }
         guard !result.isEmpty else { throw ImageFileError.notFITS(name) }
@@ -160,7 +178,8 @@ enum FITS {
     }
 
     /// Reads one image HDU (index 0 = primary). Extension images also get the primary header's cards.
-    static func read(_ url: URL, hdu index: Int = 0) throws -> AstroImage {
+    /// `normalize: false` keeps the values exactly as stored (for copying a file losslessly).
+    static func read(_ url: URL, hdu index: Int = 0, normalize: Bool = true) throws -> AstroImage {
         let data = try Data(contentsOf: url, options: .alwaysMapped)
         let list = try hdus(in: data, name: url.lastPathComponent)
         guard index < list.count else { throw ImageFileError.unsupported(LS("{0} has no image #{1}", url.lastPathComponent, index + 1)) }
@@ -183,70 +202,89 @@ enum FITS {
             throw ImageFileError.unsupported(LS("BITPIX {0}", bitpix))
         }
         let offset = hdu.dataOffset
-        guard data.count >= offset + count * bytes else {
+        guard hdu.compressed || data.count >= offset + count * bytes else {
             throw ImageFileError.io(LS("{0} is truncated", url.lastPathComponent))
         }
 
-        var px = [Float](repeating: 0, count: count)
+        // FITS default row order is bottom-up; stored top-down internally (flipped while converting).
+        let topDown = (kv["ROWORDER"] ?? "").uppercased().contains("TOP")
         let dataOffset = offset
-        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let base = raw.baseAddress!.advanced(by: dataOffset)
-            px.withUnsafeMutableBufferPointer { out in
-                switch bitpix {
-                case 8:
-                    for i in 0..<count {
-                        out[i] = Float(base.load(fromByteOffset: i, as: UInt8.self)) * bscale + bzero
-                    }
-                case 16:
-                    for i in 0..<count {
-                        let u = UInt16(bigEndian: base.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
-                        out[i] = Float(Int16(bitPattern: u)) * bscale + bzero
-                    }
-                case 32:
-                    for i in 0..<count {
-                        let u = UInt32(bigEndian: base.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self))
-                        out[i] = Float(Int32(bitPattern: u)) * bscale + bzero
-                    }
-                case -32:
-                    for i in 0..<count {
-                        let u = UInt32(bigEndian: base.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self))
-                        out[i] = Float(bitPattern: u) * bscale + bzero
-                    }
-                default: // -64
-                    for i in 0..<count {
-                        let u = UInt64(bigEndian: base.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self))
-                        out[i] = Float(Double(bitPattern: u)) * bscale + bzero
+        var px: [Float]
+        if hdu.compressed {
+            let raw = try decodeCompressed(data, hdu, name: url.lastPathComponent)
+            if topDown {
+                px = raw
+            } else {
+                px = raw
+                flipRows(&px, width: w, height: h, channels: c)
+            }
+        } else {
+        // big-endian samples to floats, rows in parallel
+        px = [Float](unsafeUninitializedCapacity: count) { buf, initialized in
+            guard let o = buf.baseAddress else { initialized = 0; return }
+            data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                guard let start = raw.baseAddress else { return }
+                let base = start.advanced(by: dataOffset)
+                Par.rows(c * h) { rows in
+                    for row in rows {
+                        let plane = row / h, y = row % h
+                        let src = row * w
+                        let dst = plane * w * h + (topDown ? y : h - 1 - y) * w
+                        switch bitpix {
+                        case 8:
+                            for x in 0..<w { o[dst + x] = Float(base.load(fromByteOffset: src + x, as: UInt8.self)) * bscale + bzero }
+                        case 16:
+                            for x in 0..<w {
+                                let u = UInt16(bigEndian: base.loadUnaligned(fromByteOffset: (src + x) * 2, as: UInt16.self))
+                                o[dst + x] = Float(Int16(bitPattern: u)) * bscale + bzero
+                            }
+                        case 32:
+                            for x in 0..<w {
+                                let u = UInt32(bigEndian: base.loadUnaligned(fromByteOffset: (src + x) * 4, as: UInt32.self))
+                                o[dst + x] = Float(Int32(bitPattern: u)) * bscale + bzero
+                            }
+                        case -32:
+                            for x in 0..<w {
+                                let u = UInt32(bigEndian: base.loadUnaligned(fromByteOffset: (src + x) * 4, as: UInt32.self))
+                                o[dst + x] = Float(bitPattern: u) * bscale + bzero
+                            }
+                        default: // -64
+                            for x in 0..<w {
+                                let u = UInt64(bigEndian: base.loadUnaligned(fromByteOffset: (src + x) * 8, as: UInt64.self))
+                                o[dst + x] = Float(Double(bitPattern: u)) * bscale + bzero
+                            }
+                        }
                     }
                 }
             }
+            initialized = count
+        }
         }
 
-        // Normalize to 0…1.
-        var maxV: Float = 0
-        var minV: Float = 0
-        vDSP_maxv(px, 1, &maxV, vDSP_Length(count))
-        vDSP_minv(px, 1, &minV, vDSP_Length(count))
-        var scale: Float = 1
-        if bitpix > 0 {
-            let full = Float((1 << UInt(bitpix)) - 1)
-            scale = maxV > 1.0 ? (maxV <= full ? full : maxV) : 1
-        } else if maxV > 1.0 {
-            scale = maxV
-        }
-        px.withUnsafeMutableBufferPointer { buf in
-            guard let p = buf.baseAddress else { return }
-            if scale != 1 {
-                var s = 1 / scale
-                vDSP_vsmul(p, 1, &s, p, 1, vDSP_Length(count))
+        if normalize {
+            // Normalize to 0…1.
+            var maxV: Float = 0
+            var minV: Float = 0
+            vDSP_maxv(px, 1, &maxV, vDSP_Length(count))
+            vDSP_minv(px, 1, &minV, vDSP_Length(count))
+            var scale: Float = 1
+            if bitpix > 0 {
+                let full = Float((1 << UInt(bitpix)) - 1)
+                scale = maxV > 1.0 ? (maxV <= full ? full : maxV) : 1
+            } else if maxV > 1.0 {
+                scale = maxV
             }
-            var lo: Float = 0
-            var hi: Float = 1
-            vDSP_vclip(p, 1, &lo, &hi, p, 1, vDSP_Length(count))
+            px.withUnsafeMutableBufferPointer { buf in
+                guard let p = buf.baseAddress else { return }
+                if scale != 1 {
+                    var s = 1 / scale
+                    vDSP_vsmul(p, 1, &s, p, 1, vDSP_Length(count))
+                }
+                var lo: Float = 0
+                var hi: Float = 1
+                vDSP_vclip(p, 1, &lo, &hi, p, 1, vDSP_Length(count))
+            }
         }
-
-        // FITS default row order is bottom-up; store top-down internally.
-        let topDown = (kv["ROWORDER"] ?? "").uppercased().contains("TOP")
-        if !topDown { flipRows(&px, width: w, height: h, channels: c) }
 
         // Header to carry: the primary's cards first (for extensions), then this HDU's own.
         var carried: [String] = []
@@ -254,8 +292,78 @@ enum FITS {
         if hdu.index > 0, let primary = list.first {
             carried += primary.cards.filter { !structural.contains(keyword($0)) && !skipFromPrimary.contains(keyword($0)) && !keyword($0).isEmpty }
         }
-        carried += hdu.cards.filter { !structural.contains(keyword($0)) && !keyword($0).isEmpty }
-        return AstroImage(width: w, height: h, channels: c, pixels: px, header: carried)
+        carried += hdu.cards.filter {
+            !structural.contains(keyword($0)) && !keyword($0).isEmpty
+                && !(hdu.compressed && compressionKeywords.contains(keyword($0)))
+        }
+        let img = AstroImage(width: w, height: h, channels: c, pixels: px,
+                             header: carried.filter { !["NEBFULLW", "NEBFULLH"].contains(keyword($0)) })
+        // stored reduced (a smooth background model or survey): scaled back up to its full size
+        if hdu.fullWidth != w || hdu.fullHeight != h, hdu.fullWidth > 0, hdu.fullHeight > 0 {
+            return enlarge(img, to: hdu.fullWidth, hdu.fullHeight)
+        }
+        return img
+    }
+
+    /// Writes a smooth image (a background model, the reference survey: both worked out at about 512 px)
+    /// at 1/`factor` of its size; reading it gives the full size again. About 1/64 of the space.
+    static func writeSmall(_ img: AstroImage, to url: URL, factor: Int = 8, history: [String] = []) throws {
+        let f = max(1, factor)
+        let w2 = max(1, (img.width + f - 1) / f), h2 = max(1, (img.height + f - 1) / f)
+        var small = AstroImage(width: w2, height: h2, channels: img.channels)
+        let n = img.planeSize, n2 = w2 * h2
+        img.pixels.withUnsafeBufferPointer { src in
+            small.pixels.withUnsafeMutableBufferPointer { dst in
+                guard let s = src.baseAddress, let d = dst.baseAddress else { return }
+                for c in 0..<img.channels {
+                    Par.ranges(h2) { rows in
+                        for y2 in rows {
+                            let y0 = y2 * f, y1 = min(img.height, y0 + f)
+                            for x2 in 0..<w2 {
+                                let x0 = x2 * f, x1 = min(img.width, x0 + f)
+                                var sum: Float = 0
+                                for y in y0..<y1 { for x in x0..<x1 { sum += s[c * n + y * img.width + x] } }
+                                d[c * n2 + y2 * w2 + x2] = sum / Float((y1 - y0) * (x1 - x0))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        small.header = img.header.filter { !["NEBFULLW", "NEBFULLH"].contains(keyword($0)) }
+            + [card("NEBFULLW", "\(img.width)", "full width (stored reduced: a smooth image)"),
+               card("NEBFULLH", "\(img.height)", "full height (stored reduced: a smooth image)")]
+        try write(small, to: url, history: history)
+    }
+
+    /// Bilinear enlargement to `w` × `h` (pixel centres aligned).
+    static func enlarge(_ img: AstroImage, to w: Int, _ h: Int) -> AstroImage {
+        var out = AstroImage(width: w, height: h, channels: img.channels)
+        out.header = img.header
+        let sw = img.width, sh = img.height, n = img.planeSize, n2 = w * h
+        let sx = Float(sw) / Float(w), sy = Float(sh) / Float(h)
+        img.pixels.withUnsafeBufferPointer { src in
+            out.pixels.withUnsafeMutableBufferPointer { dst in
+                guard let s = src.baseAddress, let d = dst.baseAddress else { return }
+                for c in 0..<img.channels {
+                    Par.ranges(h) { rows in
+                        for y in rows {
+                            let fy = max(0, min(Float(sh - 1), (Float(y) + 0.5) * sy - 0.5))
+                            let y0 = Int(fy), y1 = min(sh - 1, y0 + 1), ty = fy - Float(y0)
+                            for x in 0..<w {
+                                let fx = max(0, min(Float(sw - 1), (Float(x) + 0.5) * sx - 0.5))
+                                let x0 = Int(fx), x1 = min(sw - 1, x0 + 1), tx = fx - Float(x0)
+                                let a = s[c * n + y0 * sw + x0], b = s[c * n + y0 * sw + x1]
+                                let p = s[c * n + y1 * sw + x0], q = s[c * n + y1 * sw + x1]
+                                let top = a + (b - a) * tx, bottom = p + (q - p) * tx
+                                d[c * n2 + y * w + x] = top + (bottom - top) * ty
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /// Header cards of every HDU (pixels are not read).
@@ -266,7 +374,7 @@ enum FITS {
     /// Size of the first image in the file: (width, height, channels).
     static func dimensions(_ url: URL) -> (Int, Int, Int)? {
         guard let list = try? hdus(url), let img = list.first(where: { $0.isImage }) else { return nil }
-        return (img.width, img.height, img.channels)
+        return (img.fullWidth, img.fullHeight, img.channels)
     }
 
     static func flipRows(_ px: inout [Float], width: Int, height: Int, channels: Int) {
@@ -285,7 +393,7 @@ enum FITS {
         }
     }
 
-    private static func card(_ key: String, _ value: String, _ comment: String = "") -> String {
+    static func card(_ key: String, _ value: String, _ comment: String = "") -> String {
         var s = key.padding(toLength: 8, withPad: " ", startingAt: 0) + "= "
         // Strings start in column 11; numbers and logicals are right-justified to column 30.
         let v = value.hasPrefix("'") ? value
@@ -295,7 +403,7 @@ enum FITS {
         return pad80(s)
     }
 
-    private static func pad80(_ s: String) -> String {
+    static func pad80(_ s: String) -> String {
         let ascii = String(s.unicodeScalars.map { $0.isASCII ? Character($0) : "?" })
         if ascii.count >= 80 { return String(ascii.prefix(80)) }
         return ascii.padding(toLength: 80, withPad: " ", startingAt: 0)
@@ -324,7 +432,7 @@ enum FITS {
         fh.write(cards.joined().data(using: .ascii) ?? Data())
 
         // Write the pixel data in chunks of rows (big-endian floats).
-        let rowsPerChunk = max(1, 4_000_000 / max(1, img.width))
+        let rowsPerChunk = max(1, 16_000_000 / max(1, img.width))
         let n = img.planeSize
         var written = 0
         img.pixels.withUnsafeBufferPointer { src in
@@ -336,8 +444,9 @@ enum FITS {
                     let len = rows * img.width
                     var chunk = Data(count: len * 4)
                     chunk.withUnsafeMutableBytes { dst in
-                        let p = dst.bindMemory(to: UInt32.self)
-                        for i in 0..<len { p[i] = src[start + i].bitPattern.bigEndian }
+                        guard let p = dst.bindMemory(to: UInt32.self).baseAddress, let sp = src.baseAddress else { return }
+                        // to big-endian in parallel
+                        Par.ranges(len) { r in for i in r { p[i] = sp[start + i].bitPattern.bigEndian } }
                     }
                     fh.write(chunk)
                     written += len * 4
@@ -356,10 +465,12 @@ enum FITS {
 enum StackFile {
     static let fitsExtensions: Set<String> = ["fits", "fit", "fts"]
     static let tiffExtensions: Set<String> = ["tif", "tiff"]
-    static var extensions: Set<String> { fitsExtensions.union(tiffExtensions) }
+    static let xisfExtensions: Set<String> = ["xisf"]
+    static var extensions: Set<String> { fitsExtensions.union(tiffExtensions).union(xisfExtensions) }
 
     static func isStack(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
     static func isTIFF(_ url: URL) -> Bool { tiffExtensions.contains(url.pathExtension.lowercased()) }
+    static func isXISF(_ url: URL) -> Bool { xisfExtensions.contains(url.pathExtension.lowercased()) }
 
     /// For open panels.
     static var contentTypes: [UTType] { extensions.sorted().compactMap { UTType(filenameExtension: $0) } }

@@ -82,7 +82,7 @@ enum StarExtraction {
         }
         let img = stars.channels >= 3 ? stars
             : AstroImage.fromPlanes([stars.pixels, stars.pixels, stars.pixels], width: stars.width, height: stars.height, header: stars.header)
-        let m = Double(max(1e-6, min(0.4999, plan.curve.m)))
+        let m = Double(max(1e-6, min(0.4999, plan.equivalentM)))
         let k = (1 - m) / m
         let autoLogD = min(25, max(0, 1 + 2 * log(k) / log(3)))
         return StarLines(image: img, autoLogD: autoLogD, fieldBalance: (1, 1))
@@ -577,6 +577,7 @@ final class StarComposerModel: ObservableObject {
         do {
             let sol = try await Jobs.run(LS("Plate solving")) { try await PlateSolver.solve(image: lin, hints: hints, log: logger) }
             solution = sol
+            pipe.skySolution = (sol, CGSize(width: lin.width, height: lin.height))
             pipe.addLog("Plate solved: " + sol.summary)
             busy = LS("Color calibration (SPCC) with Gaia DR3…")
             let cal = try await Jobs.run(LS("Colour calibration (SPCC)")) { try await SPCC.calibrate(lines: lin, solution: sol, log: logger) }
@@ -698,6 +699,7 @@ struct StarComposerView: View {
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
     @State private var view: StarView = .final
+    private let showClipping = false
     @State private var base: AstroImage?
     @State private var baseImage: CGImage?
     @State private var finalImage: CGImage?
@@ -748,7 +750,7 @@ struct StarComposerView: View {
             await comp.buildCatalogMap(pipe: pipe)
         }
         .task(id: RevKey(params: comp.params, rev: baseRev + (comp.ready ? 100_000 : 0) + comp.calibrationRev * 1_000
-                         + comp.mapRev * 10_000_000)) {
+                         + comp.mapRev * 10_000_000 + (showClipping ? 1_000_000_000 : 0))) {
             guard comp.ready, let b = base, let stars = comp.linearPreview,
                   b.width == stars.width, b.height == stars.height else { return }
             try? await Task.sleep(nanoseconds: 80_000_000)
@@ -985,28 +987,8 @@ struct ZoomPreview: View {
             ZStack {
                 Color(nsColor: .underPageBackgroundColor)
                 if let img = image {
-                    if zoomFit {
-                        GeometryReader { geo in
-                            Image(decorative: img, scale: 1)
-                                .resizable()
-                                .interpolation(.medium)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .scaleEffect(max(1, pinchScale))
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    MagnificationGesture()
-                                        .onChanged { pinchScale = $0 }
-                                        .onEnded { value in
-                                            pinchScale = 1
-                                            if value > 1.02 { setZoom(fitMagnification * value) }
-                                        }
-                                )
-                        }
-                        .padding(8)
-                    } else {
-                        ZoomableImage(image: img, magnification: $magnification, center: $center)
-                    }
+                    // one view for Fit and zoom (drawn by the graphics chip): leaving Fit never swaps it
+                    ZoomableImage(image: img, magnification: $magnification, center: $center, fit: $zoomFit)
                 } else {
                     Text(placeholder).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
                 }

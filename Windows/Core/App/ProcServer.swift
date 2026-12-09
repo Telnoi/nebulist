@@ -98,6 +98,7 @@ extension AppServer {
         case .vectra: return (try? dec.decode(VectraParams.self, from: d)).map { .vectra($0) }
         case .lct: return (try? dec.decode(LCTParams.self, from: d)).map { .lct($0) }
         case .scnr: return (try? dec.decode(SCNRParams.self, from: d)).map { .scnr($0) }
+        case .residue: return (try? dec.decode(ResidueParams.self, from: d)).map { .residue($0) }
         case .nxt: return nil
         }
     }
@@ -135,25 +136,35 @@ extension AppServer {
             case .vectra: params = self.encode(p.vectra)
             case .lct: params = self.encode(p.lct)
             case .scnr: params = self.encode(p.scnr)
+            case .residue:
+                var r = p.residue
+                r.spots = []; r.selection.clear()
+                r.refWidth = Double(p.imageSize?.width ?? 0)
+                params = self.encode(r)
             case .nxt: params = [:]
             }
             return ["tool": t.rawValue, "title": t.title, "params": params,
                     "applied": p.applied(t).map(\.summary), "redoable": p.redoable(t).map(\.summary),
                     "canUndo": p.canUndo(t), "canRedo": p.canRedo(t), "busy": p.busy as Any,
-                    "defaults": self.defaults(t), "options": [
+                    "defaults": self.defaults(t, refWidth: Double(p.imageSize?.width ?? 0)), "options": [
                         "palette": NBNPalette.allCases.map(\.rawValue), "lightness": NBNLightness.allCases.map(\.rawValue),
                         "blendMode": NBNBlendMode.allCases.map(\.rawValue), "protection": ColorProtection.allCases.map(\.rawValue),
-                        "method": SCNRMethod.allCases.map(\.rawValue), "domain": CurveDomain.allCases.map(\.rawValue)]]
+                        "method": SCNRMethod.allCases.map(\.rawValue), "domain": CurveDomain.allCases.map(\.rawValue),
+                        "fill": ResidueFill.allCases.map(\.rawValue)]]
         }
     }
 
-    private func defaults(_ t: ProcDialog) -> Any {
+    private func defaults(_ t: ProcDialog, refWidth: Double = 0) -> Any {
         switch t {
         case .nbn: return encode(NBNParams())
         case .curves: return encode(CurvesParams())
         case .vectra: return encode(VectraParams())
         case .lct: return encode(LCTParams())
         case .scnr: return encode(SCNRParams())
+        case .residue:
+            var r = ResidueParams()
+            r.refWidth = refWidth
+            return encode(r)
         case .nxt: return [:]
         }
     }
@@ -210,6 +221,7 @@ extension AppServer {
             case .curves(let p): out = CurvesOp.mask(img, p)
             case .vectra(let p): out = VectraOp.mask(img, p)
             case .lct(let p): out = LocalContrastOp.mask(img, p)
+            case .residue(let p): out = ResidueOp.mask(img, p)
             default: return .error("no mask")
             }
             return bmp(out)
@@ -222,6 +234,13 @@ extension AppServer {
         case .vectra(let p): out = VectraOp.apply(img, p)
         case .lct(let p): out = LocalContrastOp.apply(img, p)
         case .scnr(let p): out = SCNROp.apply(img, p)
+        case .residue(let p):
+            out = ResidueOp.apply(img, p)
+            var res = bmp(out)
+            res.headers["X-Found"] = String(ResidueOp.detect(img, p).count)
+            let key = (try? JSONSerialization.data(withJSONObject: b["params"] ?? [:], options: [.sortedKeys])) ?? Data()
+            previews.last = (t.rawValue, key, out)
+            return res
         case .nxt: return .error("not here")
         }
         let key = (try? JSONSerialization.data(withJSONObject: b["params"] ?? [:], options: [.sortedKeys])) ?? Data()

@@ -23,11 +23,11 @@ struct CreditEntry: Identifiable {
 }
 
 enum Credits {
-    /// The version number alone (e.g. "1.2.0").
-    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+    /// The version number alone (e.g. "1.3.0").
+    static let shortVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
 
     static let version: String = {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return b.isEmpty ? v : "\(v) (\(b))"
     }()
@@ -59,7 +59,7 @@ enum Credits {
                         licence: "No code included",
                         links: [("PSCM", "https://drraupach.github.io/PSCM/")]),
             CreditEntry(name: "PixInsight", by: "Pleiades Astrophoto",
-                        usedFor: "Ideas of CatalogStarColor, LRGBCombination, SpectrophotometricColorCalibration (colour calibration, step 5), DynamicBackgroundExtraction (built-in background extraction), SCNR (Green Cast Removal) and the midtones transfer function; the XPSD Gaia database format as defined in the open-source PixInsight Class Library (PCL). Written from scratch; no PCL code included.",
+                        usedFor: "Ideas of MultiscaleGradientCorrection (the reference survey method of background extraction, written from its published description), CatalogStarColor, LRGBCombination, SpectrophotometricColorCalibration (colour calibration, step 5), DynamicBackgroundExtraction (built-in background extraction), SCNR (Green Cast Removal) and the midtones transfer function; the XPSD Gaia database format as defined in the open-source PixInsight Class Library (PCL). Written from scratch; no PCL code included.",
                         licence: "PCL: PixInsight Class Library License",
                         links: [("PixInsight", "https://pixinsight.com"), ("PCL source", "https://gitlab.com/pixinsight/PCL")]),
          ]),
@@ -84,6 +84,39 @@ enum Credits {
                         usedFor: "Searching reference images in Match Reference. Images remain the property of their authors.",
                         licence: "AstroBin terms of service",
                         links: [("AstroBin", "https://www.astrobin.com")]),
+         ]),
+        ("Data included in Nebulist",
+         "A small part of this catalogue is built into the app.",
+         [
+            CreditEntry(name: "OpenNGC", by: "Mattia Verga and contributors",
+                        usedFor: "The deep-sky objects named under the pointer in the preview (1640 of them: Messier objects, named objects, the larger nebulae and clusters, the brighter galaxies), with their positions and sizes. Selected and shortened from the NGC, IC and addendum files.",
+                        licence: "CC BY-SA 4.0 (this shortened list stays under CC BY-SA 4.0)",
+                        links: [("OpenNGC", "https://github.com/mattiaverga/OpenNGC"),
+                                ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")]),
+         ]),
+        ("Reference data (fetched for the field when used)",
+         "The reference survey method of background extraction (step 4) fetches cut-outs of these surveys for the image's field; nothing is included in Nebulist.",
+         [
+            CreditEntry(name: "Digitized Sky Survey (DSS2)", by: "Space Telescope Science Institute; plates of the Palomar and UK Schmidt telescopes",
+                        usedFor: "The red and blue plates as references of the reference survey method (step 4). The Digitized Sky Surveys were produced at the Space Telescope Science Institute under U.S. Government grant NAG W-2166. The images of these surveys are based on photographic data obtained using the Oschin Schmidt Telescope on Palomar Mountain and the UK Schmidt Telescope. The plates were processed into the present compressed digital form with the permission of these institutions.",
+                        licence: "Copyright of the survey institutions (AURA, Caltech, AAO, ROE/PPARC); free for research, teaching and other non-profit use with acknowledgment; commercial use needs permission",
+                        links: [("DSS copyright", "https://gsss.stsci.edu/Acknowledgements/DSSCopyrights.htm"),
+                                ("MAST data use policy", "https://archive.stsci.edu/hst/proprietary_rights.html")]),
+            CreditEntry(name: "Full-sky Hα map", by: "Douglas P. Finkbeiner (2003), from VTSS, SHASSA and WHAM",
+                        usedFor: "An Hα reference of the reference survey method (step 4). Finkbeiner, D. P. 2003, ApJS 146, 407.",
+                        licence: "Public data (Finkbeiner 2003); HiPS by CDS under ODbL-1.0",
+                        links: [("Finkbeiner 2003 (ApJS 146, 407)", "https://doi.org/10.1086/374411"),
+                                ("Map and description", "https://faun.rc.fas.harvard.edu/dfink/skymaps/halpha/"),
+                                ("HiPS at CDS", "https://alasky.cds.unistra.fr/FinkbeinerHalpha")]),
+            CreditEntry(name: "Northern Sky Narrowband Survey (NSNS)", by: "Stefan Ziegenbalg (DR0.2, 2025)",
+                        usedFor: "The Hα, [OIII] and [SII] references of the reference survey method (step 4), north of −16°. Northern Sky Narrowband Survey by Stefan Ziegenbalg (doi:10.3847/2515-5172/ad9478). Its Hα data are background-corrected and calibrated with data of the Wisconsin H-Alpha Mapper (WHAM), funded primarily by the National Science Foundation.",
+                        licence: "CC BY-NC-SA 4.0 (non-commercial use, with credit); HiPS hosted by CDS",
+                        links: [("Survey and data releases", "https://www.simg.de/nebulae3/"),
+                                ("Survey paper", "https://doi.org/10.3847/2515-5172/ad9478")]),
+            CreditEntry(name: "hips2fits", by: "CDS, Strasbourg, France",
+                        usedFor: "Cuts the surveys out for the image's field. This research made use of hips2fits, a service provided by CDS.",
+                        licence: "Service terms of CDS",
+                        links: [("hips2fits", "https://alasky.cds.unistra.fr/hips-image-services/hips2fits")]),
          ]),
         ("Programs Nebulist starts (installed separately)",
          "Run as separate programs; none of their code is included in Nebulist.",

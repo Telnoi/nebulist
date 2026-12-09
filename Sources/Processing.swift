@@ -50,8 +50,10 @@ struct ProcessingCanvas: View {
     @State private var center = CGPoint(x: 0.5, y: 0.5)
     @State private var pinchScale: CGFloat = 1
     @State private var areaSize = CGSize(width: 800, height: 600)
-    @State private var image: CGImage?
-    /// `image` is the full-resolution render (for the zoomable view), not the fitted preview.
+    /// What is shown: the full image with its display stretch, drawn by the graphics chip in Fit and zoomed
+    /// alike (one view, so leaving Fit never swaps or reloads the picture).
+    @State private var frame: DisplayFrame?
+    /// (no longer used: Fit and zoom share one view)
     @State private var imageIsFull = false
     /// Where the pointer is over the fitted image (0…1); pinching out of Fit grows around it.
     @State private var hoverPoint: UnitPoint?
@@ -61,9 +63,14 @@ struct ProcessingCanvas: View {
     @State private var fromFitScale: CGFloat?
     @State private var scope: CGImage?
     @State private var loading = false
+    /// Clipped pixels marked (the same switch as in the workflow's preview), and their share.
+    /// Clipping is shown in Curves and Local Contrast & Texture (and Vector Color Grading's own), not here.
+    private let showClipping = false
+    @State private var clipShare: String?
+    @State private var clipShareByKey: [String: String] = [:]
 
     private var renderKey: String {
-        "\(proc.revision)|\(showOriginal)|\(display.rawValue)|\(zoomFit)"
+        "\(proc.revision)|\(proc.baseRevision)|\(showOriginal)|\(display.rawValue)"
     }
 
     private var scopeKey: String { "\(proc.revision)|\(showOriginal)|\(showScope)" }
@@ -74,18 +81,32 @@ struct ProcessingCanvas: View {
             Divider()
             ZStack {
                 Color(nsColor: .underPageBackgroundColor)
-                if let image {
-                    // until the full-resolution render is ready, the fitted preview stays, shown at the new zoom
-                    if zoomFit || !imageIsFull {
-                        fitView(image)
-                    } else {
-                        ZoomableImage(image: image, magnification: $magnification, center: $center)
-                    }
+                if let frame {
+                    ZoomableImage(image: nil, magnification: $magnification, center: $center,
+                                  logicalSize: proc.imageSize.flatMap { s in
+                                      s.width > 0 && Int(s.width) != frame.width ? s : nil
+                                  },
+                                  frame: frame, fit: $zoomFit)
                 } else {
                     Text(proc.hasImage ? LS("Rendering…") : LS("Run the workflow through “LRGB combination”, or open a FITS file, to start processing."))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding()
+                }
+                if showClipping, proc.hasImage, let share = clipShare {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Text(share)
+                                .font(.caption.monospacedDigit())
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.black.opacity(0.6), in: Capsule())
+                                .foregroundStyle(.white)
+                                .padding(10)
+                            Spacer()
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
                 if showScope, proc.hasImage {
                     VStack {
@@ -298,47 +319,49 @@ struct ProcessingCanvas: View {
 
     /// Rendered result/original kept in memory so switching (space bar) is instant;
     /// dropped whenever the image changes (apply, undo, redo, load).
-    @State private var renderCache: [String: CGImage] = [:]
+    @State private var renderCache: [String: DisplayFrame] = [:]
 
     private func cacheKey(original: Bool) -> String {
         // The original never changes while an image is loaded, so its render survives apply / undo / redo.
-        original ? "orig|\(proc.baseRevision)|\(display.rawValue)|\(zoomFit)"
-                 : "\(proc.revision)|false|\(display.rawValue)|\(zoomFit)"
+        original ? "orig|\(proc.baseRevision)|\(display.rawValue)"
+                 : "\(proc.revision)|false|\(display.rawValue)"
     }
 
-    private func render(original: Bool) async -> CGImage? {
+    /// The full image (the reduced copy only until the full one is there), with its display stretch as
+    /// curves for the graphics chip; the image goes to the chip here, off the main thread.
+    private func render(original: Bool) async -> DisplayFrame? {
         let key = cacheKey(original: original)
         if let c = renderCache[key] { return c }
         let src: AstroImage?
         if original {
-            src = zoomFit ? proc.basePreview : await proc.originalFullImage()
+            let full = await proc.originalFullImage()
+            src = full ?? proc.basePreview
         } else {
-            src = zoomFit ? proc.preview : proc.full
+            src = proc.full ?? proc.preview
         }
         guard let src else { return nil }
         let disp = display
-        let img = await Task.detached { Preview.render(src, display: disp) }.value
-        if let img {
-            // keep the original and the current result only
-            let rev = "\(proc.revision)|"
-            renderCache = renderCache.filter { $0.key.hasPrefix(rev) || $0.key.hasPrefix("orig|\(proc.baseRevision)|") }
-            if renderCache.count >= 8 { renderCache = [:] }
-            renderCache[key] = img
-        }
-        return img
+        let f = await Task.detached { () -> DisplayFrame in
+            let f = Preview.prepare(src, display: disp)
+            f.prepareGPU()
+            return f
+        }.value
+        // keep the original and the current result only
+        let rev = "\(proc.revision)|"
+        renderCache = renderCache.filter { $0.key.hasPrefix(rev) || $0.key.hasPrefix("orig|\(proc.baseRevision)|") }
+        if renderCache.count >= 4 { renderCache = [:] }
+        renderCache[key] = f
+        return f
     }
 
     private func reload() async {
-        guard proc.hasImage else { image = nil; renderCache = [:]; return }
+        guard proc.hasImage else { frame = nil; renderCache = [:]; return }
         let original = showOriginal
         if renderCache[cacheKey(original: original)] == nil { loading = true }
         defer { loading = false }
-        let full = !zoomFit
-        guard let img = await render(original: original) else { return }
+        guard let f = await render(original: original) else { return }
         if Task.isCancelled { return }
-        image = img
-        imageIsFull = full
-        if full { fromFitScale = nil }
+        frame = f
         // prepare the other one for the space bar
         loading = false
         if !Task.isCancelled { _ = await render(original: !original) }
@@ -358,7 +381,7 @@ struct ProcessingTools: View {
     /// The order of the tools in the list (kept between launches).
     @AppStorage("processingToolOrder") private var toolOrderText = ""
 
-    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "nxt", "match"]
+    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "residue", "nxt", "match"]
 
     /// The saved order, with tools added in a newer version appended and unknown ones dropped.
     private var toolOrder: Binding<[String]> {
@@ -389,6 +412,9 @@ struct ProcessingTools: View {
         case "scnr":
             ToolButton(title: LS("Green Cast Removal"), detail: LS("SCNR: takes out a green tint, keeps the other colours"),
                        icon: "leaf") { openWindow(id: ProcDialog.scnr.rawValue) }
+        case "residue":
+            ToolButton(title: LS("Retouch"), detail: LS("Heal spots, remove star halos, fill areas, clone and smooth with brushes, matched to the surrounding nebulosity"),
+                       icon: "bandage") { openWindow(id: ProcDialog.residue.rawValue) }
         case "nxt":
             ToolButton(title: LS("Noise Reduction"), detail: LS("NoiseXTerminator on the current image; repeat as often as needed"),
                        icon: "wand.and.stars") { openWindow(id: ProcDialog.nxt.rawValue) }
@@ -531,6 +557,66 @@ struct ToolButton: View {
 // MARK: - Dialog building blocks
 
 /// Common layout: preview on the left, controls on the right, buttons at the bottom.
+/// A mark over a tool's preview, in image proportions; `radius` is a share of the image width.
+struct PreviewMark: Equatable {
+    /// `trail`: the area a brush stroke being painted covers (filled lightly, as one shape).
+    enum Style { case source, brush, trail }
+    var center: CGPoint
+    var radius: CGFloat
+    var style: Style
+}
+
+/// Brushes offered in the selection toolbar (Retouch), painted by dragging over the preview. While one is
+/// chosen, the toolbar shows its `controls` in place of the selection settings, and the preview's mouse
+/// goes to `onStroke` (points 0…1 of the image).
+struct BrushBar {
+    struct Tool: Identifiable {
+        let id: String
+        let icon: String
+        let name: String
+        let help: String
+    }
+    enum Phase { case begin, move, end }
+    var tools: [Tool]
+    var active: Binding<String?>
+    var controls: AnyView
+    var info: String?
+    var onStroke: (Phase, CGPoint) -> Void
+}
+
+/// A piece of the result shown over a tool's preview (`rect` in image proportions).
+struct PreviewPatch {
+    var image: CGImage
+    var rect: CGRect
+    /// The pointer position it was worked out for: drawn moved along with the brush until the next one
+    /// is ready, so it stays under the pointer.
+    var anchor: CGPoint? = nil
+}
+
+/// Draws preview marks and a patch over the fitted preview (the zoomed view draws them itself).
+struct MarksView: NSViewRepresentable {
+    let marks: [PreviewMark]
+    let patch: PreviewPatch?
+
+    final class Canvas: NSView {
+        var marks: [PreviewMark] = []
+        var patch: PreviewPatch?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            ToolDialogFrame<EmptyView, EmptyView>.drawMarks(bounds, marks: marks, patch: patch)
+        }
+    }
+
+    func makeNSView(context: Context) -> Canvas { Canvas() }
+
+    func updateNSView(_ v: Canvas, context: Context) {
+        v.marks = marks
+        v.patch = patch
+        v.needsDisplay = true
+    }
+}
+
 struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     /// The settings panel's width, dragged at its left edge; one width for all tools, remembered.
     @AppStorage("toolPanelWidth") private var panelWidth: Double = 420
@@ -554,11 +640,20 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     let controls: Controls
     /// Optional strip above the preview (e.g. NarrowbandNormalization's palette thumbnails).
     var header: AnyView? = nil
+    /// The "Show clipping" switch (Curves, Local Contrast & Texture).
+    var clipping: Binding<Bool>? = nil
     /// While true, a click on the preview reports the spot (0…1 of the image, from the top left).
     var pickActive = false
     var onPick: ((CGPoint) -> Void)? = nil
     /// Called when a selection tool is chosen while the picker is armed (the picker gives way).
     var onPickCancel: (() -> Void)? = nil
+    /// Marks drawn over the preview (e.g. the clone stamp's source and brush), and a piece of the result
+    /// shown where it would go before a click; `onHover` gets the pointer's place (0…1) or nil.
+    var marks: [PreviewMark] = []
+    var hoverPatch: PreviewPatch? = nil
+    var onHover: ((CGPoint?) -> Void)? = nil
+    var selectionAccessory: AnyView? = nil
+    var brushBar: BrushBar? = nil
     @EnvironmentObject var proc: Processor
     @State private var showBefore = false
     @State private var zoomFit = true
@@ -601,6 +696,13 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     private var pixelScale: CGFloat {
         guard let img = before ?? after, let full = proc.imageSize, full.width > 0 else { return 1 }
         return CGFloat(img.width) / full.width
+    }
+
+    /// How much larger `img` must be drawn than its pixels to match the original's size (the zoom refers
+    /// to the original, `before`).
+    private func displayScale(_ img: CGImage) -> CGFloat {
+        guard let ref = before ?? after, img.width > 0 else { return 1 }
+        return CGFloat(ref.width) / CGFloat(img.width)
     }
 
     private var fitMagnification: CGFloat {
@@ -646,7 +748,75 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
         return c
     }
 
+    /// Marks and a live piece of the result over the preview, and the pointer's place while it moves.
+    func marking(_ marks: [PreviewMark], patch: PreviewPatch?, hover: ((CGPoint?) -> Void)?) -> Self {
+        var c = self
+        c.marks = marks
+        c.hoverPatch = patch
+        c.onHover = hover
+        return c
+    }
+
+    /// Draws the marks and the live patch (AppKit; also used by the zoomed view). `r` is the image's rect.
+    static func drawMarks(_ r: CGRect, marks: [PreviewMark], patch: PreviewPatch?) {
+        if var p = patch {
+            if let a = p.anchor, let b = marks.first(where: { $0.style == .brush }) {
+                p.rect = p.rect.offsetBy(dx: b.center.x - a.x, dy: b.center.y - a.y)
+            }
+            let pr = CGRect(x: r.minX + p.rect.minX * r.width, y: r.minY + p.rect.minY * r.height,
+                            width: p.rect.width * r.width, height: p.rect.height * r.height)
+            NSImage(cgImage: p.image, size: pr.size).draw(in: pr, from: .zero, operation: .sourceOver,
+                                                          fraction: 1, respectFlipped: true, hints: nil)
+        }
+        let trail = marks.filter { $0.style == .trail }
+        if !trail.isEmpty {
+            // one shape, so overlapping dabs are not filled twice
+            let path = NSBezierPath()
+            path.windingRule = .nonZero
+            for m in trail {
+                let c = CGPoint(x: r.minX + m.center.x * r.width, y: r.minY + m.center.y * r.height)
+                let rad = max(2, m.radius * r.width)
+                path.appendOval(in: CGRect(x: c.x - rad, y: c.y - rad, width: 2 * rad, height: 2 * rad))
+            }
+            NSColor.white.withAlphaComponent(0.22).setFill()
+            path.fill()
+        }
+        for m in marks where m.style != .trail {
+            let c = CGPoint(x: r.minX + m.center.x * r.width, y: r.minY + m.center.y * r.height)
+            let rad = max(3, m.radius * r.width)
+            let ring = NSBezierPath(ovalIn: CGRect(x: c.x - rad, y: c.y - rad, width: 2 * rad, height: 2 * rad))
+            NSColor.black.withAlphaComponent(0.7).setStroke(); ring.lineWidth = 2.5; ring.stroke()
+            (m.style == .source ? NSColor.systemYellow : NSColor.white).setStroke(); ring.lineWidth = 1; ring.stroke()
+            if m.style == .source {
+                // a dot and a small cross at the source
+                let dot = NSBezierPath(ovalIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7))
+                NSColor.systemYellow.setFill(); dot.fill()
+                NSColor.black.withAlphaComponent(0.8).setStroke(); dot.lineWidth = 1; dot.stroke()
+                let cross = NSBezierPath()
+                cross.move(to: CGPoint(x: c.x - 9, y: c.y)); cross.line(to: CGPoint(x: c.x - 5, y: c.y))
+                cross.move(to: CGPoint(x: c.x + 5, y: c.y)); cross.line(to: CGPoint(x: c.x + 9, y: c.y))
+                cross.move(to: CGPoint(x: c.x, y: c.y - 9)); cross.line(to: CGPoint(x: c.x, y: c.y - 5))
+                cross.move(to: CGPoint(x: c.x, y: c.y + 5)); cross.line(to: CGPoint(x: c.x, y: c.y + 9))
+                NSColor.systemYellow.setStroke(); cross.lineWidth = 1.5; cross.stroke()
+            }
+        }
+    }
+
     /// Adds the selection toolbar; the selection is worked out on `image` (the tool's preview image).
+    /// Offers brushes in the selection toolbar, painted by dragging over the preview.
+    func brushing(_ bar: BrushBar) -> Self {
+        var c = self
+        c.brushBar = bar
+        return c
+    }
+
+    /// Puts a tool's own controls at the right end of the selection toolbar.
+    func selectionAccessory<V: View>(_ v: V) -> Self {
+        var c = self
+        c.selectionAccessory = AnyView(v)
+        return c
+    }
+
     func selecting(_ binding: Binding<SelectionMask>, image: AstroImage?) -> Self {
         var c = self
         c.selection = binding
@@ -736,7 +906,10 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     }
 
     /// Whether the preview needs the mouse (selection, or the colour picker).
-    private var wantsMouse: Bool { selection != nil || pickActive }
+    private var wantsMouse: Bool { selection != nil || pickActive || brushActive }
+
+    /// A brush is chosen: drags paint.
+    private var brushActive: Bool { brushBar?.active.wrappedValue != nil }
 
     private var drawsByDragging: Bool { selTool == .rectangle || selTool == .ellipse || selTool == .lasso }
 
@@ -745,6 +918,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     /// The crosshair for drawing, with + while Shift is held (add) or − while Control or Option is held
     /// (subtract, when there is a selection to subtract from).
     private func cursor(for flags: NSEvent.ModifierFlags) -> NSCursor {
+        if brushActive { return .crosshair }
         if drawsByDragging || selTool == .magicFill {
             if flags.contains(.shift) { return SelectionCursor.add }
             if hasSelection && (flags.contains(.control) || flags.contains(.option)) { return SelectionCursor.subtract }
@@ -756,6 +930,15 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     /// The mouse on the preview, zoomed (from the zoom view) or fitted (from the drag gesture).
     /// Returns true when the tool takes the drag; otherwise the zoomed view pans.
     private func mouse(_ e: ZoomMouse) -> Bool {
+        if let bar = brushBar, bar.active.wrappedValue != nil {
+            switch e.phase {
+            case .down: bar.onStroke(.begin, e.point); return true
+            case .drag: if e.moved { bar.onStroke(.move, e.point) }; return true
+            case .up: bar.onStroke(.end, e.point); return true
+            case .click: bar.onStroke(.begin, e.point); bar.onStroke(.end, e.point); return true
+            case .secondary: return false
+            }
+        }
         switch e.phase {
         case .down:
             selStart = Self.clampUnit(e.point)
@@ -800,7 +983,10 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
 
     private func extendDraft(to p: CGPoint) {
         switch selTool {
-        case .rectangle, .ellipse:
+        case .ellipse:
+            // drawn from its centre (where the drag began) outward
+            draft = [CGPoint(x: 2 * selStart.x - p.x, y: 2 * selStart.y - p.y), p]
+        case .rectangle:
             draft = [selStart, p]
         case .lasso:
             if draft.isEmpty { draft = [selStart] }
@@ -924,6 +1110,11 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                     .resizable()
                     .interpolation(.medium)
                 if selection != nil, !showBefore, !selHidden || !draft.isEmpty { fitSelection(fitted.size) }
+                if !showBefore && (!marks.isEmpty || hoverPatch != nil) {
+                    MarksView(marks: marks, patch: hoverPatch)
+                        .frame(width: fitted.width, height: fitted.height)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: fitted.width, height: fitted.height)
             .scaleEffect(max(1, pinchScale), anchor: zoomAnchor)
@@ -936,6 +1127,9 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                     hoverPoint = UnitPoint(x: min(1, max(0, (p.x - fitted.minX) / fitted.width)),
                                            y: min(1, max(0, (p.y - fitted.minY) / fitted.height)))
                     if wantsMouse { mouseCursor.set() }
+                    onHover?(CGPoint(x: (p.x - fitted.minX) / fitted.width, y: (p.y - fitted.minY) / fitted.height))
+                } else {
+                    onHover?(nil)
                 }
             }
             .gesture(
@@ -964,9 +1158,22 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             let fraction = CGFloat(1 - outsideVisibility)
             draw = { r in Self.drawSelection(r, outline: unit, dim: dim, fraction: fraction) }
         }
+        if !showBefore && (!marks.isEmpty || hoverPatch != nil) {
+            let previous = draw, mk = marks, patch = hoverPatch
+            draw = { r in
+                previous?(r)
+                Self.drawMarks(r, marks: mk, patch: patch)
+            }
+        }
         var input: ZoomInput? = nil
-        if wantsMouse { input = ZoomInput(cursor: mouseCursor, handler: { e in self.mouse(e) }) }
-        return ZoomableImage(image: img, magnification: $magnification, center: $center, overlay: draw, input: input)
+        if wantsMouse { input = ZoomInput(cursor: mouseCursor, handler: { e in self.mouse(e) }, hover: onHover) }
+        // the zoom is kept for the original's size, so a preview copy of another size shows at the same
+        // size on screen (switching Original/Preview or the preview size does not make it jump)
+        let k = displayScale(img)
+        let m = $magnification
+        let shown = Binding<CGFloat>(get: { m.wrappedValue * k }, set: { m.wrappedValue = $0 / k })
+        return ZoomableImage(image: img, magnification: shown, center: $center, overlay: draw, input: input,
+                             keepsPlace: true, fit: $zoomFit)
     }
 
     private struct SelectionKey: Equatable {
@@ -1001,7 +1208,9 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
 
     @ViewBuilder private var selectionBar: some View {
         if let selection {
-            SelectionToolbar(selection: selection, tool: $selTool, hidden: selHidden && hasSelection)
+            SelectionToolbar(selection: selection, tool: $selTool, hidden: selHidden && hasSelection,
+                             accessory: selectionAccessory, brushTools: brushBar?.tools ?? [],
+                             activeBrush: brushBar?.active, brushControls: brushBar?.controls, brushInfo: brushBar?.info)
             Divider()
         }
     }
@@ -1019,8 +1228,9 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             let ox = 8 + (w - dw) / 2, oy = 8 + (h - dh) / 2
             u = (loc.x - ox) / dw; v = (loc.y - oy) / dh
         } else {
-            u = center.x + (loc.x - size.width / 2) / (magnification * iw)
-            v = center.y + (loc.y - size.height / 2) / (magnification * ih)
+            let k = magnification * displayScale(img)
+            u = center.x + (loc.x - size.width / 2) / (k * iw)
+            v = center.y + (loc.y - size.height / 2) / (k * ih)
         }
         guard u >= 0, u <= 1, v >= 0, v <= 1 else { return nil }
         return CGPoint(x: u, y: v)
@@ -1053,8 +1263,10 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
          afterLabel: String = "Preview", tool: ProcDialog, applying: Bool,
          onUndo: @escaping () -> Void, onRedo: @escaping () -> Void,
          onReset: @escaping () -> Void, onApply: @escaping () -> Void, header: AnyView? = nil,
+         clipping: Binding<Bool>? = nil,
          @ViewBuilder overlay: () -> Overlay, @ViewBuilder controls: () -> Controls) {
         self.header = header
+        self.clipping = clipping
         self.title = title
         self.subtitle = subtitle
         self.before = before
@@ -1073,6 +1285,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ToolWindowBehavior().frame(width: 0, height: 0)
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.title3.bold())
                 Text(subtitle).foregroundStyle(.secondary)
@@ -1090,11 +1303,8 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                 ZStack {
                     Color(nsColor: .underPageBackgroundColor)
                     if let img = (showBefore ? before : after) ?? before {
-                        if zoomFit {
-                            fitView(img)
-                        } else {
-                            zoomView(img)
-                        }
+                        // one view for Fit and zoom (drawn by the graphics chip): leaving Fit never swaps it
+                        zoomView(img)
                     } else {
                         ProgressView()
                     }
@@ -1139,6 +1349,12 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             HStack {
                 IToggle("Show original", isOn: $showBefore)
                     .help(LS("Compare the preview with the image before this tool. Hold the space bar to see the original; release it to return to the preview."))
+                if let clipping {
+                    Divider().frame(height: 18)
+                    IToggle("Show clipping (C)", isOn: clipping)
+                        .help(LS("Marks clipped pixels in the preview: red at full white, blue at pure black. The share of each is shown in the preview's label."))
+                        .onKey("c") { clipping.wrappedValue.toggle() }
+                }
                 Divider().frame(height: 18)
                 HStack(spacing: 4) {
                     Button(LS("Fit")) { zoomFit = true }
@@ -1199,6 +1415,10 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             if let selection { selection.wrappedValue.clear() }
             selHidden = false
         }
+        // then Esc puts the brush away
+        .onKey("\u{1b}", enabled: brushActive && !hasSelection && draft.isEmpty) {
+            if let b = brushBar { b.active.wrappedValue = nil }
+        }
         // arming the colour picker puts the selection tools aside (clicks then pick) and hides the
         // selection, which stays in force; choosing a selection tool shows it again and disarms the picker
         .onChange(of: pickActive) { on in
@@ -1224,6 +1444,22 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             if !zoomFit, m < fitMagnification * 0.97 { zoomFit = true }
         }
     }
+}
+
+/// Makes a tool window open over the main window wherever that is, in full screen too: it joins the
+/// current Space as a helper window (never a full-screen Space of its own, which made macOS switch away
+/// from the main window when a tool window had once been put in full screen or on another Space).
+struct ToolWindowBehavior: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let w = window else { return }
+            if w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }
+            w.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace, .fullScreenDisallowsTiling]
+        }
+    }
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// Closes the tool window the user is working in.
@@ -1655,6 +1891,9 @@ struct NBNDialog: View {
 struct CurvesDialog: View {
     @EnvironmentObject var proc: Processor
     @State private var p = CurvesParams()
+    /// "Show clipping" (shared with Local Contrast & Texture, remembered).
+    @AppStorage("toolClipping") private var toolClipping = false
+    @State private var clipShare: String?
     @State private var domain: CurveDomain = .rgbk
     @State private var selected: Int?
     @State private var base: AstroImage?
@@ -1686,12 +1925,12 @@ struct CurvesDialog: View {
     var body: some View {
         ToolDialogFrame(title: LS("Curves"), subtitle: LS("Spline-based photometric sculpting"),
                         before: before, after: showMask ? maskImage : after, computing: computing,
-                        afterLabel: showMask ? "Mask (white = curves applied)" : "Preview",
+                        afterLabel: showMask ? "Mask (white = curves applied)" : (toolClipping ? LS("Preview") + (clipShare.map { " · " + $0 } ?? "") : "Preview"),
                         tool: .curves, applying: applying,
                         onUndo: { history { await proc.undo(.curves); return true } },
                         onRedo: { history { await proc.redo(.curves); return true } },
                         onReset: { p.curves = [:]; selected = nil },
-                        onApply: { apply() }) {
+                        onApply: { apply() }, clipping: $toolClipping) {
             EmptyView()
         } controls: {
             SectionTitle("Curve Domain")
@@ -1772,7 +2011,7 @@ struct CurvesDialog: View {
             let d = domain
             histogram = await Task.detached { CurvesOp.histogram(b, domain: d) }.value
         }
-        .task(id: RevKey(params: p, rev: baseRev)) {
+        .task(id: RevKey(params: p, rev: baseRev + (toolClipping ? 1_000_000_000 : 0))) {
             guard let b = base else { return }
             try? await Task.sleep(nanoseconds: 40_000_000)
             if Task.isCancelled { return }
@@ -1781,7 +2020,9 @@ struct CurvesDialog: View {
             let img = await Task.detached { CurvesOp.apply(b, params) }.value
             if Task.isCancelled { return }
             quick = (RevKey(params: params, rev: rev), img)
-            after = await renderPlain(img)
+            let r = await renderClipped(img, on: toolClipping)
+            after = r.image
+            clipShare = r.share
             computing = false
         }
     }
@@ -2112,9 +2353,9 @@ struct VectraDialog: View {
     @State private var showMask = false
     @State private var maskImage: CGImage?
     /// Show clipping: pixels this grading turns pure black (blue) or pure white (red).
-    @State private var showClipping = false
-    @State private var clipImage: CGImage?
-    @State private var clipNote: String?
+    /// "Show clipping" (shared with Curves and Local Contrast & Texture, remembered).
+    @AppStorage("toolClipping") private var toolClipping = false
+    @State private var clipShare: String?
     @State private var resultRev = 0
     @State private var applying = false
     @State private var baseRev = 0
@@ -2124,13 +2365,13 @@ struct VectraDialog: View {
 
     var body: some View {
         ToolDialogFrame(title: LS("Vector Color Grading"), subtitle: LS("Vector color grading & chromatic surgery in LCH space"),
-                        before: before, after: showMask ? maskImage : (showClipping ? (clipImage ?? after) : after), computing: computing,
-                        afterLabel: showMask ? "Mask (white = grading applied)" : (showClipping ? "Clipping (blue = pure black, red = pure white)" : "Preview"),
+                        before: before, after: showMask ? maskImage : after, computing: computing,
+                        afterLabel: showMask ? "Mask (white = grading applied)" : (toolClipping ? LS("Preview") + (clipShare.map { " · " + $0 } ?? "") : "Preview"),
                         tool: .vectra, applying: applying,
                         onUndo: { history { await proc.undo(.vectra); return true } },
                         onRedo: { history { await proc.redo(.vectra); return true } },
                         onReset: { resetAll() },
-                        onApply: { apply() }) {
+                        onApply: { apply() }, clipping: $toolClipping) {
             if scopeShown {
                 FloatingScope(image: scopeAfter, params: p, focus: picked?.vector, onClose: { scopeShown = false })
             }
@@ -2189,12 +2430,6 @@ struct VectraDialog: View {
                          help: "Keeps Brightness and Contrast from crushing dark parts to pure black, for every vector and the linked colours. Changes fade out smoothly as a pixel nears black, so the darkest cores of a dark nebula stay dark but keep their detail.\n\n0 = changes are only cut off at black (detail there can be lost); 100 = black is approached gently and never reached. Show clipping (C) marks pixels that turn pure black in blue.")
                 ValueRow(label: "Highlights", value: $p.protectHighlights, range: 0...100, digits: 0, labelWidth: 80,
                          help: "Keeps Brightness and Contrast from burning bright parts to pure white. Changes fade out smoothly as a pixel nears white, so bright gas keeps its structure.\n\n0 = changes are only cut off at white; 100 = white is approached gently and never reached. Show clipping (C) marks pixels that turn pure white in red.")
-                IToggle("Show clipping (C)", isOn: $showClipping,
-                        info: LS("Marks pixels in the preview that this grading turns pure black (blue) or pure white (red), where detail is lost. Raise Tone protection, or lower Brightness or Contrast, until the marks are gone."))
-                    .onKey("c") { showClipping.toggle() }
-                if showClipping, let note = clipNote {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
-                }
             }
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle("Luminance Range")
@@ -2284,7 +2519,7 @@ struct VectraDialog: View {
             if Task.isCancelled { return }
             maskImage = await renderPlain(m)
         }
-        .task(id: RevKey(params: p, rev: baseRev)) {
+        .task(id: RevKey(params: p, rev: baseRev + (toolClipping ? 1_000_000_000 : 0))) {
             guard let b = base else { return }
             try? await Task.sleep(nanoseconds: 60_000_000)
             if Task.isCancelled { return }
@@ -2296,21 +2531,12 @@ struct VectraDialog: View {
             }.value
             if Task.isCancelled { return }
             quick = (RevKey(params: params, rev: rev), result.0)
-            after = await renderPlain(result.0)
+            let r = await renderClipped(result.0, on: toolClipping)
+            after = r.image
+            clipShare = r.share
             scopeAfter = result.1
             resultRev += 1
             computing = false
-        }
-        .task(id: "\(showClipping)|\(resultRev)") {
-            guard showClipping, let b = base, let r = quick?.image, r.width == b.width, r.height == b.height else {
-                clipImage = nil; clipNote = nil; return
-            }
-            let out = await Task.detached { () -> (AstroImage, Int, Int) in Self.clipping(r, before: b) }.value
-            if Task.isCancelled { return }
-            clipImage = await renderPlain(out.0)
-            let total = max(1, r.planeSize)
-            clipNote = String(format: LS("Turned pure black: %.2f %% of the image · pure white: %.2f %%"),
-                              Double(out.1) * 100 / Double(total), Double(out.2) * 100 / Double(total))
         }
     }
 
@@ -2525,7 +2751,6 @@ struct VectraDialog: View {
         pickedRangeHue = nil
         picking = false
         showMask = false
-        showClipping = false
     }
 
     private func clearVectors() {
@@ -2576,7 +2801,6 @@ struct VectraDialog: View {
                     pickedPoint = nil
                     pickNote = nil
                     showMask = false
-                    showClipping = false
                 } else {
                     clearVectors()
                 }
@@ -2960,38 +3184,51 @@ struct NXTDialog: View {
     @State private var base: AstroImage?
     @State private var before: CGImage?
     @State private var after: CGImage?
-    @State private var computing = false
     @State private var applying = false
-    @State private var baseRev = 0
     @State private var previewError: String?
+    /// The preview run in progress (stopped with Esc or Stop).
+    @State private var previewTask: Task<Void, Never>?
+    @State private var running = false
+    /// Which run is current (an older one that was replaced must not reset `running` when it ends).
+    @State private var runID = 0
+    /// Play: the preview runs again whenever a setting or the preview size changes. Starts paused.
+    @State private var live = false
+    @State private var baseRev = 0
+    /// The settings and size the shown preview was made with (nil: none yet).
+    @State private var previewKey: String?
+    /// Longest side of the preview copy NoiseXTerminator works on (remembered).
+    @AppStorage("nxtPreviewSide") private var previewSide = 1024
 
     private var args: [String] {
         guard let product = pipe.rcProducts["nxt"] else { return Tools.splitArgs(extra) }
         return RCLogic.arguments(product: product, settings: settings) + Tools.splitArgs(extra)
     }
 
+    private var currentKey: String { args.joined(separator: " ") + "|\(previewSide)" }
+
     var body: some View {
         ToolDialogFrame(title: LS("Noise Reduction"), subtitle: LS("NoiseXTerminator"),
-                        before: before, after: after, computing: computing,
+                        before: before, after: after, computing: running,
+                        afterLabel: previewKey == nil ? LS("Original (no preview yet)")
+                            : (previewKey == currentKey ? LS("Preview") : LS("Preview (older settings)")),
                         tool: .nxt, applying: applying,
                         onUndo: { history { await proc.undo(.nxt); return true } },
                         onRedo: { history { await proc.redo(.nxt); return true } },
                         onReset: { settings = RCSettings(); extra = "" },
                         onApply: {
+                            stopPreview()
                             let op = ToolOp.nxt(args, pipe.settings.tools.rcAstro)
                             history { await proc.apply(op) }
                         }) {
             EmptyView()
         } controls: {
+            previewBar
             Form {
                 RCEditor(key: "nxt", settings: $settings, extra: $extra)
             }
             .formStyle(.grouped)
             .frame(minHeight: 420)
-            if let e = previewError {
-                Text(e).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-            Text(LS("The preview runs NoiseXTerminator on the reduced preview copy a moment after you change a setting. Apply runs it on the full image; you can apply it again on the result as often as needed."))
+            Text(LS("Nothing runs while the preview is paused. Press Play: NoiseXTerminator then works on a reduced copy at the preview size, and runs again whenever you change a setting, until you press Pause. Esc stops a run and pauses. Apply runs it on the full image; you can apply it again on the result as often as needed."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3000,27 +3237,99 @@ struct NXTDialog: View {
             settings = pipe.settings.nxt
             extra = pipe.settings.nxtArgs
         }
-        .onDisappear { before = nil; after = nil }   // release the kept images when the tool closes
+        .onDisappear {
+            stopPreview()
+            before = nil; after = nil   // release the kept images when the tool closes
+        }
         .task {
             if pipe.rcProducts["nxt"] == nil { await pipe.loadRCProducts() }
             await loadBase()
         }
-        .task(id: RevKey(params: args, rev: baseRev)) {
-            guard let b = base else { return }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        // while playing: run again shortly after a change (a run in progress is replaced)
+        .task(id: "\(live)|\(currentKey)|\(baseRev)|\(applying)|\(base != nil)") {
+            guard live else { stopPreview(); return }
+            guard base != nil, !applying, previewKey != currentKey else { return }
+            try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
-            computing = true
-            previewError = nil
-            let a = args, path = pipe.settings.tools.rcAstro
-            do {
-                let img = try await Task.detached { try await NoiseReduction.run(b, args: a, toolPath: path) }.value
-                if Task.isCancelled { return }
-                after = await renderPlain(img)
-            } catch {
-                previewError = "Preview failed: \(error.localizedDescription)"
-            }
-            computing = false
+            runPreview()
         }
+    }
+
+    /// Play/Pause, the preview size and what the preview shows, at the top of the panel.
+    @ViewBuilder private var previewBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                live.toggle()
+            } label: {
+                Label(live ? LS("Pause") : LS("Run"), systemImage: live ? "pause.fill" : "play.fill")
+                    .frame(minWidth: 70)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(live ? .orange : .accentColor)
+            .disabled(base == nil || (!live && (applying || proc.busy != nil)))
+            .help(LS("Run: the preview runs now and again after every change of a setting. Pause: nothing runs (the default). Esc stops a run and pauses."))
+            if running {
+                ProgressView().controlSize(.small)
+                Text(LS("Updating… (Esc stops)")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                Text(live ? LS("Live") : LS("Paused")).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        Picker(LS("Preview size"), selection: $previewSide) {
+            Text(LS("Low (1024 px, fastest)")).tag(1024)
+            Text(LS("Medium (1536 px)")).tag(1536)
+            Text(LS("High (2048 px)")).tag(2048)
+        }
+        .help(LS("How large the copy is that the preview runs on. Smaller runs much faster. A smaller copy has less visible noise than the full image, so judge the final strength on a larger preview or after Apply."))
+        if previewKey != nil && previewKey != currentKey && !running && !live {
+            Text(LS("The settings have changed since this preview: press Play to see them."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let e = previewError {
+            Text(e).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func runPreview() {
+        guard let b = base else { return }
+        previewTask?.cancel()   // a newer run replaces one in progress
+        let a = args, path = pipe.settings.tools.rcAstro, side = previewSide, key = currentKey
+        previewError = nil
+        running = true
+        runID += 1
+        let id = runID
+        let job = Jobs.shared.begin(LS("Noise reduction preview"))
+        let task = Task { @MainActor in
+            defer {
+                if runID == id { running = false; previewTask = nil }
+                Jobs.shared.end(job)
+            }
+            do {
+                let small = await Task.detached { () -> AstroImage in
+                    max(b.width, b.height) > side ? Preview.downsample(b, maxSide: side) : b
+                }.value
+                if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
+                if Task.isCancelled { return }
+                // awaited in this task, so stopping it (Esc) stops NoiseXTerminator too
+                let img = try await NoiseReduction.run(small, args: a, toolPath: path)
+                if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
+                if Task.isCancelled || runID != id { return }
+                after = await renderPlain(img)
+                previewKey = key
+            } catch {
+                if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
+                if Task.isCancelled || runID != id { return }
+                previewError = LS("Preview failed: {0}", error.localizedDescription)
+            }
+        }
+        previewTask = task
+        job.addCancel { task.cancel() }
+    }
+
+    private func stopPreview() {
+        previewTask?.cancel()
+        previewTask = nil
     }
 
     private func loadBase() async {
@@ -3029,6 +3338,7 @@ struct NXTDialog: View {
         // it is kept while this window is open.
         if before == nil { before = await renderPlain(base) }
         after = before
+        previewKey = nil
         baseRev += 1
     }
 
@@ -3048,6 +3358,9 @@ struct NXTDialog: View {
 struct LCTDialog: View {
     @EnvironmentObject var proc: Processor
     @State private var p = LCTParams()
+    /// "Show clipping" (shared with Curves, remembered).
+    @AppStorage("toolClipping") private var toolClipping = false
+    @State private var clipShare: String?
     @State private var base: AstroImage?
     @State private var before: CGImage?
     @State private var after: CGImage?
@@ -3061,7 +3374,7 @@ struct LCTDialog: View {
     var body: some View {
         ToolDialogFrame(title: LS("Local Contrast & Texture"), subtitle: LS("Multiscale local contrast on the luminance"),
                         before: before, after: showMask ? maskImage : after, computing: computing,
-                        afterLabel: showMask ? "Protection mask (white = enhanced)" : "Preview",
+                        afterLabel: showMask ? "Protection mask (white = enhanced)" : (toolClipping ? LS("Preview") + (clipShare.map { " · " + $0 } ?? "") : "Preview"),
                         tool: .lct, applying: applying,
                         onUndo: { history { await proc.undo(.lct); return true } },
                         onRedo: { history { await proc.redo(.lct); return true } },
@@ -3070,7 +3383,7 @@ struct LCTDialog: View {
                             let params = p
                             let q = quick?.key == RevKey(params: p, rev: baseRev) ? quick?.image : nil
                             history { await proc.apply(.lct(params), preview: q) }
-                        }) {
+                        }, clipping: $toolClipping) {
             EmptyView()
         } controls: {
             SectionTitle("Enhancement")
@@ -3118,7 +3431,7 @@ struct LCTDialog: View {
             if Task.isCancelled { return }
             maskImage = await renderPlain(m)
         }
-        .task(id: RevKey(params: p, rev: baseRev)) {
+        .task(id: RevKey(params: p, rev: baseRev + (toolClipping ? 1_000_000_000 : 0))) {
             guard let b = base else { return }
             try? await Task.sleep(nanoseconds: 120_000_000)
             if Task.isCancelled { return }
@@ -3127,7 +3440,9 @@ struct LCTDialog: View {
             let img = await Task.detached { LocalContrastOp.apply(b, params) }.value
             if Task.isCancelled { return }
             quick = (RevKey(params: params, rev: rev), img)
-            after = await renderPlain(img)
+            let r = await renderClipped(img, on: toolClipping)
+            after = r.image
+            clipShare = r.share
             computing = false
         }
     }

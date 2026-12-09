@@ -15,6 +15,8 @@ struct ContentView: View {
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
+    /// Height of the window's shortcut footer: the split view's columns run underneath it.
+    @Environment(\.footerInset) private var footerInset
 
     var body: some View {
         workflow
@@ -67,30 +69,37 @@ struct ContentView: View {
         return t + LS("\n\nPress Process again to continue, or Cancel to keep everything.")
     }
 
+    @ViewBuilder private var detailContent: some View {
+        if pipe.selectedStage == .processing {
+            ProcessingView()
+        } else if pipe.selectedStage == .starComposer {
+            StarComposerView()
+        } else if pipe.selectedStage == .signature {
+            SignatureView()
+        } else if pipe.selectedStage == .social {
+            SocialView()
+        } else {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    centre
+                    Divider()
+                    LogView().frame(height: 120)
+                }
+                Divider()
+                Inspector().frame(width: 320)
+            }
+        }
+    }
+
     private var workflow: some View {
         NavigationSplitView {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: StageRow.minSidebarWidth, ideal: max(280, StageRow.minSidebarWidth))
         } detail: {
-            if pipe.selectedStage == .processing {
-                ProcessingView()
-            } else if pipe.selectedStage == .starComposer {
-                StarComposerView()
-            } else if pipe.selectedStage == .signature {
-                SignatureView()
-            } else if pipe.selectedStage == .social {
-                SocialView()
-            } else {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        centre
-                        Divider()
-                        LogView().frame(height: 120)
-                    }
-                    Divider()
-                    Inspector().frame(width: 320)
-                }
-            }
+            detailContent
+                // the detail column runs under the window's shortcut footer too (like the sidebar): keep
+                // the settings panels' last buttons and the log above it
+                .padding(.bottom, footerInset)
         }
         .navigationTitle("")
         .toolbar {
@@ -120,6 +129,7 @@ struct ContentView: View {
         case .graxpert: return LS("GraXpert (AI) finds the background by itself, no samples needed. Run the step, then compare Before, After and the removed Background.")
         case .graxpertSampleFree: return LS("GraXpert (sample-free) models the background without samples. Run the step, then compare Before, After and the removed Background.")
         case .deepGradient: return LS("SyQon DeepGradient removes the gradient by itself, no samples needed. Run the step, then compare Before, After and the removed Background.")
+        case .reference: return LS("The reference survey method compares each line with a sky survey of the same field (fetched after plate solving): what the image has at large scales and the survey does not is the gradient. Run the step, then compare Before, After and the removed Background.")
         case .native: return ""
         }
     }
@@ -699,11 +709,14 @@ enum BackgroundView: String, CaseIterable, Identifiable {
     case after = "After"
     case before = "Before"
     case model = "Background"
+    /// The reference survey as it was used (reference method only).
+    case survey = "Survey"
     var id: String { rawValue }
 
     /// Steps with a before/after comparison, and the step whose output is "before".
     static func previous(of stage: Stage) -> Stage? {
         switch stage {
+        case .crop: return .input
         case .background: return .extract
         case .colour: return .background
         case .deconvolution: return .colour
@@ -716,6 +729,7 @@ enum BackgroundView: String, CaseIterable, Identifiable {
     static func options(for stage: Stage) -> [BackgroundView] {
         switch stage {
         case .background: return [.after, .before, .model]
+        case .crop: return [.after, .before]
         case .colour, .deconvolution, .denoise, .starRemoval: return [.after, .before]
         default: return []
         }
@@ -731,11 +745,14 @@ private struct StripHeightKey: PreferenceKey {
 
 struct ShownImage: Identifiable {
     let label: String
-    let image: CGImage
+    /// The image and its curves (drawn by the graphics chip).
+    let frame: DisplayFrame
     /// Rendered at full resolution (for the zoomable view) rather than as a downsampled preview.
     var full = false
+    /// A quick smaller copy standing in for the full image: the size it is shown at.
+    var logical: CGSize? = nil
     var id: String { label }
-    var size: CGSize { CGSize(width: image.width, height: image.height) }
+    var size: CGSize { logical ?? CGSize(width: frame.width, height: frame.height) }
 }
 
 struct PreviewPane: View {
@@ -746,8 +763,19 @@ struct PreviewPane: View {
     @State private var magnification: CGFloat = 1.0
     @State private var linkViews = true
     @State private var pinchScale: CGFloat = 1
+    /// Where the image was drawn when the pinch began (in Fit, or already enlarged while the
+    /// full-resolution image loads): the pinch scales this around the pointer.
+    @State private var pinchBase: CGRect?
     /// Where the pointer is over the fitted image (0…1 of the image); zooming in from Fit grows around it.
     @State private var hoverPoint: UnitPoint?
+    /// The pointer over the image (fraction of it), for the sky position readout.
+    @State private var skyPointer: CGPoint?
+    @AppStorage("showSkyPosition") private var showSkyPosition = true
+    /// Clipped pixels marked (red: white, blue: black), and their share per image shown.
+    @AppStorage("showClipping") private var showClipping = false
+    /// Clipping is shown in Stretch only (where the black and white points are set).
+    private var clipOn: Bool { showClipping && pipe.selectedStage == .stretch }
+    @State private var clipShares: [String: String] = [:]
     @State private var zoomAnchor: UnitPoint = .center
     /// After pinching out of Fit: the on-screen size of the image relative to its fitted size. It is turned
     /// into the zoom level once the full-resolution image is there, from that image's real size (the size
@@ -776,10 +804,11 @@ struct PreviewPane: View {
         return false
     }
 
-    /// Stretch, before it has run (Live stretch off): the linear Noise reduction results are shown.
+    /// Stretch with Live stretch off: the linear Noise reduction results are shown (the step's input), so
+    /// the display method applies; the result of the last run is seen with Live stretch on and in later steps.
     private var stretchFallback: Bool {
-        pipe.selectedStage == .stretch && !isLiveStretch
-            && itemsToShow.allSatisfy { pipe.output(.stretch, $0) == nil }
+        pipe.selectedStage == .stretch && !isLiveStretch && !pipe.inputStretched
+            && itemsToShow.contains { pipe.output(.denoise, $0) != nil }
     }
 
     /// From Stretch on (or with a stretched input) the images are non-linear: shown as they are.
@@ -787,6 +816,9 @@ struct PreviewPane: View {
         if pipe.inputStretched || stage > .stretch { return true }
         return stage == .stretch && !(pipe.selectedStage == .stretch && stretchFallback)
     }
+
+    /// The image shown is already stretched (and no live preview replaces the display): Auto = None.
+    private var autoIsNone: Bool { !isLive && isNonLinear(pipe.selectedStage) }
 
     /// None for non-linear steps, Auto (Siril's autostretch for linear data) before them.
     private func defaultDisplay(_ stage: Stage) -> DisplayStretch { isNonLinear(stage) ? .none : .auto }
@@ -802,7 +834,11 @@ struct PreviewPane: View {
     /// Rendered previews of the selected step (after, before, background model…), kept in memory so
     /// switching between them (e.g. holding the space bar) is instant. Cleared when another step is
     /// selected or a step produces a new result.
-    @State private var renderCache: [String: CGImage] = [:]
+    @State private var renderCache: [String: DisplayFrame] = [:]
+    /// The clipped shares per frame and channel in view (worked out once).
+    @State private var clipShareCache: [String: String] = [:]
+    /// Live HyperMetric stretch: the prepared linear image (Hα, green cast), kept while only the sliders move.
+    @State private var linearCache: [String: AstroImage]?
     /// Layout (images + fit/zoom) of what is on screen, to tell when a new layout is still being prepared.
     @State private var shownLayout = ""
     private var layoutKey: String { itemsToShow.joined(separator: "+") + (zoomFit ? "|fit" : "|full") }
@@ -890,7 +926,7 @@ struct PreviewPane: View {
                 : LS("The images in this step are already stretched")
             return why + LS(", so Display is None: you see the actual pixel values, as they will be saved. Auto shows them the same way (it never stretches a stretched image again).") + explicit + " On a stretched image that is only useful to look into the darkest parts."
         }
-        let fallback = stage == .stretch ? "Stretch has not run yet, so the unstretched results of Noise reduction are shown. " : ""
+        let fallback = stage == .stretch ? LS("Live stretch is off, so the unstretched results of Noise reduction (the input of this step) are shown. ") : ""
         return fallback + LS("The data in this step is linear (dark, straight from stacking), so Auto shows it with Siril's autostretch: black point 2.8 σ below the median, background at 0.25, linked when the channels' backgrounds agree and unlinked when they differ. The file itself is not changed.\n\nNone: the pixel values as they are (mostly black for linear data).") + explicit
     }
 
@@ -956,14 +992,15 @@ struct PreviewPane: View {
         parts.append(display.rawValue)
         parts.append(channel.rawValue)
         parts.append(bgView.rawValue)
-        parts.append(zoomFit ? "fit" : "full")
         for item in itemsToShow {
             parts.append(pipe.output(stage, item)?.path ?? "-")
             parts.append(pipe.output(stage, item + " background")?.path ?? "-")
+            parts.append(pipe.output(stage, item + " survey")?.path ?? "-")
         }
         parts.append(String(pipe.outputRevision))
         parts.append(pipe.sources.map { "\($0.url.path)#\($0.hdu)#\($0.kind.rawValue)" }.joined(separator: ","))
         if bgView != .before { for item in itemsToShow { parts.append(liveSignature(item)) } }
+        parts.append(clipOn ? "clip" : "")
         if isLiveStretch {
             parts.append(String(pipe.settings.stretch.hashValue))
             parts.append("\(pipe.settings.haStrength)|\(pipe.settings.greenRemoval.rawValue)|\(pipe.haRGB)")
@@ -984,7 +1021,6 @@ struct PreviewPane: View {
                 Divider()
             } else {
                 MethodBanner(text: ContentView.backgroundBanner(pipe))
-                Divider()
             }
         }
     }
@@ -1028,14 +1064,24 @@ struct PreviewPane: View {
                     })
             }
             .onPreferenceChange(StripHeightKey.self) { h in stripHeight = h }
+            // the sky position under the pointer, once the image is plate-solved
+            .overlay(alignment: .bottomTrailing) {
+                if showSkyPosition, skyValid, let p = skyPointer, let sol = pipe.skySolution {
+                    SkyReadout(point: p, solution: sol).padding(10)
+                }
+            }
+            .task(id: "\(pipe.selectedStage.rawValue)|\(showSkyPosition)|\(pipe.outputRevision)|\(bgView.rawValue)") {
+                if showSkyPosition && skyValid { pipe.ensureSkySolution() }
+            }
         }
-        .onChange(of: pipe.outputRevision) { _ in renderCache = [:] }
+        .onChange(of: pipe.outputRevision) { _ in renderCache = [:]; linearCache = nil }
         // when Background extraction finishes, show its result
         .onChange(of: backgroundDone) { (done: Bool) in
             if done && pipe.selectedStage == .background { bgView = .after }
         }
         .onChange(of: pipe.selectedStage) { stage in
             renderCache = [:]
+            linearCache = nil
             // linear steps: Auto (Siril's autostretch, linked or unlinked chosen per image); from Stretch on
             // (or with a stretched input) None, as the images are already stretched
             display = defaultDisplay(stage)
@@ -1074,12 +1120,28 @@ struct PreviewPane: View {
         }
     }
 
-    /// Size of the full-resolution image being shown (crop taken into account after the Crop step).
+    /// The image shown covers the plate-solved field: every result from Crop on (not the uncropped stacks).
+    private var skyValid: Bool {
+        let stage = pipe.selectedStage
+        if stage > .crop { return true }
+        return stage == .crop && bgView != .before && pipe.items(.crop).contains { pipe.output(.crop, $0) != nil }
+    }
+
+    /// Size of the full-resolution image being shown: read from the file shown when there is one (the
+    /// crop settings may have changed since the step ran), else worked out from the stacks and the crop.
     private var fullPixelSize: CGSize? {
+        let stage = pipe.selectedStage, item = baseItem(pipe.selectedItem)
+        if bgView == .before, let prev = BackgroundView.previous(of: stage), let s = pipe.pixelSize(prev, item) { return s }
+        if bgView != .before, let s = pipe.pixelSize(stage, item) { return s }
+        return estimatedPixelSize
+    }
+
+    private var estimatedPixelSize: CGSize? {
         guard var size = pipe.inputSize else { return nil }
         let c = pipe.settings.crop
-        if pipe.selectedStage > .crop || (pipe.selectedStage == .crop && pipe.items(.crop).contains { pipe.output(.crop, $0) != nil }),
-           pipe.settings.cropEnabled {
+        let cropped = pipe.selectedStage > .crop
+            || (pipe.selectedStage == .crop && bgView != .before && pipe.items(.crop).contains { pipe.output(.crop, $0) != nil })
+        if cropped && pipe.settings.cropEnabled {
             size.width -= CGFloat(c.left + c.right)
             size.height -= CGFloat(c.top + c.bottom)
         }
@@ -1115,6 +1177,8 @@ struct PreviewPane: View {
                 if pipe.selectedStage == .stretch {
                     IToggle("Live stretch", isOn: $liveStretch)
                         .fixedSize()
+                    IToggle("Clipping", isOn: $showClipping, info: LS("Marks clipped pixels: red where the image is at full white, blue where it is at pure black, judged on its values (in Stretch with Live stretch: on the stretched values). The share of each is shown in the image's corner. A blue sky means the black point cuts into it."))
+                        .fixedSize()
                 }
                 if pipe.selectedStage == .combine && !pipe.colourWorkflow {
                     IToggle("Live combination", isOn: $liveCombine)
@@ -1122,22 +1186,37 @@ struct PreviewPane: View {
                 }
                 if !BackgroundView.options(for: pipe.selectedStage).isEmpty {
                     Picker("", selection: $bgView) {
-                        ForEach(BackgroundView.options(for: pipe.selectedStage)) { Text(LS($0.rawValue)).tag($0) }
+                        ForEach(BackgroundView.options(for: pipe.selectedStage)
+                                    + (pipe.selectedStage == .background && pipe.settings.backgroundMethod == .reference ? [.survey] : [])) {
+                            Text(LS($0.rawValue)).tag($0)
+                        }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
-                    .info(LS("Compare the result of this step (After) with its input (Before). For background extraction, Background shows the gradient model that was removed, and the step opens on Before, where the samples are placed (built-in method), until it has run; then it shows the result (After). The samples are kept: switch to Before to see or change them. Hold the space bar to see the other side; release it to return."))
+                    .info(LS("Compare the result of this step (After) with its input (Before). For background extraction, Background shows the gradient model that was removed, and the step opens on Before, where the samples are placed (built-in method), until it has run; then it shows the result (After). The samples are kept: switch to Before to see or change them. Hold the space bar to see the other side; release it to return. With the reference survey method, Survey shows the survey as it was used, on the image's brightness scale: black where it records nothing, and those parts were left out of the fit."))
                 }
                 Spacer(minLength: 0)
                 if loading { ProgressView().controlSize(.small) }
             }
             HStack(spacing: 12) {
                 IPicker("Display", selection: $display, info: displayHelp) {
-                    ForEach(DisplayStretch.allCases) { Text(LS($0.rawValue)).tag($0) }
+                    ForEach(DisplayStretch.allCases) { d in
+                        // on a stretched image Auto shows it as it is: the same as None
+                        if d == .auto && autoIsNone {
+                            Text(LS("Auto (same as None here)")).tag(d).disabled(true)
+                        } else {
+                            Text(LS(d.rawValue)).tag(d)
+                        }
+                    }
                 }
                 .frame(minWidth: 180, maxWidth: 220)
                 .disabled(isLive)
+                if autoIsNone {
+                    Text(LS("Already stretched: shown as it is"))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        .help(LS("These images are already stretched, so Auto and None both show the actual pixel values. Autostretch (linked / unlinked) still applies Siril's autostretch on top, to look into the darkest parts. In Stretch, press the space bar (Live stretch off) to see the unstretched input, where Auto applies."))
+                }
                 Picker("", selection: $channel) {
                     ForEach(ChannelView.allCases) { Text(LS($0.rawValue)).tag($0) }
                 }
@@ -1192,22 +1271,36 @@ struct PreviewPane: View {
     /// Leaving Fit by pinching: the full-resolution view opens at the same on-screen size, with the image
     /// point under the pointer staying under the pointer (no jump). Everything here is in screen terms, so
     /// it does not depend on the full image's pixel size.
-    private func zoomFromFit(by value: CGFloat, fitted: CGRect, panel: CGSize) {
-        guard fitted.width > 0, fitted.height > 0 else { setZoom((fitMagnification() ?? 0.25) * value); return }
+    /// `base` scaled by `scale` around the pointer (`zoomAnchor`, a fraction of the image), never smaller
+    /// than the fitted image.
+    private func pinchRect(base: CGRect, scale: CGFloat, fitted: CGRect) -> CGRect {
+        guard base.width > 0, base.height > 0 else { return fitted }
+        let w = base.width * scale, h = base.height * scale
+        if w <= fitted.width { return fitted }
+        let a = zoomAnchor
+        let px = base.minX + a.x * base.width, py = base.minY + a.y * base.height
+        return CGRect(x: px - a.x * w, y: py - a.y * h, width: w, height: h)
+    }
+
+    /// Leaving Fit by pinching (or pinching again while the full image loads): the zoom view opens with the
+    /// image where the pinch left it, `r`. Everything here is in screen terms, so it does not depend on
+    /// the full image's pixel size.
+    private func zoomFromFit(to r: CGRect, fitted: CGRect, panel: CGSize) {
+        guard fitted.width > 0, fitted.height > 0, r.width > 0, r.height > 0 else {
+            setZoom((fitMagnification() ?? 0.25) * max(1, r.width / max(1, fitted.width))); return
+        }
         // not beyond the zoom limits (16× of 100 %), judged from the expected size until the real one is known
-        var scale = value
+        var scale = r.width / fitted.width
         if let full = fullPixelSize, full.width > 0 {
             let fit = fitted.width / full.width
-            scale = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, fit * value)) / fit
+            scale = min(ZoomableImage.maxZoom, max(ZoomableImage.minZoom, fit * scale)) / fit
         }
-        let a = zoomAnchor
-        // the pointer's place in the panel (the anchor stays fixed on screen while scaling)
-        let px = fitted.minX + a.x * fitted.width, py = fitted.minY + a.y * fitted.height
-        // on-screen size of the zoomed image, and the image fraction that will sit in the middle of the panel
-        let w = fitted.width * scale, h = fitted.height * scale
-        let cx = a.x - (px - panel.width / 2) / w
-        let cy = a.y - (py - panel.height / 2) / h
-        sharedCenter = CGPoint(x: min(1, max(0, cx)), y: min(1, max(0, cy)))
+        // the image fraction in the middle of the panel
+        let cx = (panel.width / 2 - r.minX) / r.width
+        let cy = (panel.height / 2 - r.minY) / r.height
+        // the point under the pointer stays there, also near an edge (the zoom view takes this centre as
+        // it is, past the image's edge if need be)
+        sharedCenter = CGPoint(x: cx, y: cy)
         fromFitScale = scale
         if let fit = fitMagnification() { magnification = fit * scale }   // provisional, for the % label
         zoomFit = false
@@ -1228,9 +1321,11 @@ struct PreviewPane: View {
             let px = fitted.minX + a.x * fitted.width, py = fitted.minY + a.y * fitted.height
             c = CGPoint(x: a.x - (px - panel.width / 2) / w, y: a.y - (py - panel.height / 2) / h)
         }
+        // the point under the pointer stays under it (as the zoom view does, within half a panel)
         func axis(_ len: CGFloat, _ view: CGFloat, _ frac: CGFloat) -> CGFloat {
-            if len <= view { return (view - len) / 2 }
-            return min(0, max(view - len, view / 2 - frac * len))
+            let usual = len <= view ? (view - len) / 2 : min(0, max(view - len, view / 2 - frac * len))
+            let wanted = view / 2 - frac * len
+            return min(usual + view / 2, max(usual - view / 2, wanted))
         }
         return CGRect(x: axis(w, panel.width, c.x), y: axis(h, panel.height, c.y), width: w, height: h)
     }
@@ -1238,9 +1333,9 @@ struct PreviewPane: View {
     @ViewBuilder
     private func panel(_ s: ShownImage, labeled: Bool) -> some View {
         ZStack(alignment: .top) {
-            // Until the full-resolution image is ready, keep showing the fitted preview
-            // (a downsampled image in the zoom view would briefly appear at the wrong scale).
-            if zoomFit || !s.full {
+            // The Crop step's framing works on the fitted picture; everywhere else one zoom view shows the
+            // image in Fit and zoomed alike (drawn by the graphics chip), so zooming never swaps views.
+            if zoomFit && pipe.selectedStage == .crop, let cg = s.frame.cgImage(channel: channel, clipping: clipOn) {
                 GeometryReader { geo in
                     let fitted = fitRect(s.size, in: geo.size)
                     // while pinching, and while the full-resolution image loads after it, the fitted image
@@ -1250,17 +1345,22 @@ struct PreviewPane: View {
                         if !zoomFit, let full = fullPixelSize, full.width > 0, fitted.width > 0 {
                             return max(1, magnification / (fitted.width / full.width))
                         }
-                        return max(1, pinchScale)
+                        return 1
                     }()
-                    let shownRect = scaledRect(fitted: fitted, panel: geo.size, scale: fitScale)
+                    let restRect = scaledRect(fitted: fitted, panel: geo.size, scale: fitScale)
+                    // a pinch in progress: from where the image was when it began (so a second pinch while
+                    // the full-resolution image loads continues from there, not from Fit)
+                    let shownRect = pinchScale != 1
+                        ? pinchRect(base: pinchBase ?? restRect, scale: pinchScale, fitted: fitted) : restRect
                     ZStack(alignment: .topLeading) {
-                        Image(decorative: s.image, scale: 1)
+                        Image(decorative: cg, scale: 1)
                             .resizable()
                             .interpolation(.medium)
                             .frame(width: shownRect.width, height: shownRect.height)
                             .position(x: shownRect.midX, y: shownRect.midY)
-                        // Only the Crop step previews the crop, and only on the uncropped image.
-                        if pipe.selectedStage == .crop && pipe.output(.crop, baseItem(s.label)) == nil {
+                        // Only the Crop step shows the crop frame, and only on the uncropped image (Before,
+                        // or before the step has run).
+                        if pipe.selectedStage == .crop && (pipe.output(.crop, baseItem(s.label)) == nil || bgView == .before) {
                             cropOverlay(in: fitted)
                         }
                         if showsSamples {
@@ -1271,22 +1371,35 @@ struct PreviewPane: View {
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
                         if case .active(let p) = phase, fitted.width > 0, fitted.height > 0 {
-                            hoverPoint = UnitPoint(x: min(1, max(0, (p.x - fitted.minX) / fitted.width)),
-                                                   y: min(1, max(0, (p.y - fitted.minY) / fitted.height)))
+                            // the pointer's place on the image as drawn (enlarged while the full image loads)
+                            let u = (p.x - shownRect.minX) / shownRect.width, v = (p.y - shownRect.minY) / shownRect.height
+                            hoverPoint = UnitPoint(x: min(1, max(0, u)), y: min(1, max(0, v)))
+                            skyPointer = (0...1).contains(u) && (0...1).contains(v) && zoomFit ? CGPoint(x: u, y: v) : nil
+                        } else {
+                            skyPointer = nil
                         }
                     }
                     // Pinching out leaves Fit and continues in the zoomable full-resolution view, around the pointer.
                     .gesture(
                         MagnificationGesture()
                             .onChanged { v in
-                                if pinchScale == 1 { zoomAnchor = hoverPoint ?? .center }
+                                if pinchScale == 1 {
+                                    zoomAnchor = hoverPoint ?? .center
+                                    pinchBase = restRect
+                                }
                                 pinchScale = v
                             }
                             .onEnded { value in
-                                if value > 1.02 {
-                                    zoomFromFit(by: value, fitted: fitted, panel: geo.size)
-                                }
+                                let r = pinchRect(base: pinchBase ?? restRect, scale: value, fitted: fitted)
                                 pinchScale = 1
+                                pinchBase = nil
+                                if r.width > fitted.width * 1.02 {
+                                    zoomFromFit(to: r, fitted: fitted, panel: geo.size)
+                                } else if !zoomFit {
+                                    // pinched back down while the full image was loading
+                                    fromFitScale = nil
+                                    zoomFit = true
+                                }
                             }
                     )
                     .simultaneousGesture(sampleDrag(s.label, fitted: fitted), including: editsSamples ? .all : .subviews)
@@ -1294,24 +1407,23 @@ struct PreviewPane: View {
             } else {
                 // Full resolution: pinch or use the buttons to zoom, drag with the mouse to move around.
                 ZStack {
-                    // for a moment after leaving Fit, the same image is drawn underneath at the place the
-                    // zoom view is about to show it, so its first frame (still being placed) never flashes
-                    if handoff {
-                        GeometryReader { geo in
-                            let fitted = fitRect(s.size, in: geo.size)
-                            let r = scaledRect(fitted: fitted, panel: geo.size,
-                                               scale: fitted.width > 0 ? magnification / (fitted.width / max(1, s.size.width)) : 1)
-                            Image(decorative: s.image, scale: 1)
-                                .resizable()
-                                .interpolation(.medium)
-                                .frame(width: r.width, height: r.height)
-                                .position(x: r.midX, y: r.midY)
-                        }
-                        .clipped()
-                        .allowsHitTesting(false)
-                    }
                     zoomedPanel(s)
                 }
+            }
+            if clipOn, let share = clipShares[s.label] {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text(share)
+                            .font(.caption.monospacedDigit())
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.black.opacity(0.6), in: Capsule())
+                            .foregroundStyle(.white)
+                        Spacer()
+                    }
+                }
+                .padding(8)
+                .allowsHitTesting(false)
             }
             if labeled {
                 Text(s.label)
@@ -1414,16 +1526,25 @@ struct PreviewPane: View {
     @ViewBuilder
     private func zoomedPanel(_ s: ShownImage) -> some View {
         let center = (showingBoth && !linkViews) ? nil : $sharedCenter
-        if showsSamples {
-            let item = s.label, aspect = s.size
-            let list = samples(item), hb = halfBox(aspect), drag = dragSample
-            let bad = sampleModel.bad(list.count)
-            ZoomableImage(image: s.image, magnification: $magnification, center: center,
-                          overlay: { r in drawBoxes(r, samples: list, half: hb, bad: bad, dragging: drag) },
-                          input: editsSamples ? ZoomInput(cursor: .crosshair, handler: { e in sampleMouse(e, item: item, aspect: aspect) }) : nil)
-        } else {
-            ZoomableImage(image: s.image, magnification: $magnification, center: center)
-        }
+        // One view in every case: when the sky solution arrived (or samples were switched on) a different
+        // branch built a new zoom view, which started from the shared place as it was a moment before.
+        let item = s.label, aspect = s.size
+        let list = showsSamples ? samples(item) : []
+        let hb = halfBox(aspect), drag = dragSample
+        let bad = sampleModel.bad(list.count)
+        let input: ZoomInput? = showsSamples
+            ? (editsSamples ? ZoomInput(cursor: .crosshair, handler: { e in sampleMouse(e, item: item, aspect: aspect) }) : nil)
+            : (showSkyPosition && skyValid
+               // the pointer's place, for the sky position readout (panning works as before)
+               ? ZoomInput(cursor: .openHand, handler: { _ in false }, hover: { p in skyPointer = p })
+               : nil)
+        let overlay: ((CGRect) -> Void)? = showsSamples
+            ? { r in drawBoxes(r, samples: list, half: hb, bad: bad, dragging: drag) } : nil
+        ZoomableImage(image: nil, magnification: $magnification, center: center,
+                      overlay: overlay,
+                      input: input,
+                      logicalSize: s.logical,
+                      frame: s.frame, fit: $zoomFit, channel: channel, clipping: clipOn)
     }
 
     private func hitSample(_ e: ZoomMouse, item: String, aspect: CGSize) -> Int? {
@@ -1527,26 +1648,34 @@ struct PreviewPane: View {
         return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
 
-    @ViewBuilder
-    private func cropOverlay(in r: CGRect) -> some View {
-        let c = pipe.settings.crop
-        if pipe.settings.cropEnabled, !c.isEmpty, let full = fullSize {
-            let sx = r.width / full.width, sy = r.height / full.height
-            let rect = CGRect(x: r.minX + CGFloat(c.left) * sx,
-                              y: r.minY + CGFloat(c.top) * sy,
-                              width: r.width - CGFloat(c.left + c.right) * sx,
-                              height: r.height - CGFloat(c.top + c.bottom) * sy)
-            // Dim what will be cut away, then outline the kept area.
-            Path { p in
-                p.addRect(r)
-                p.addRect(rect)
-            }
-            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
-            Rectangle()
-                .stroke(Color.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                .frame(width: max(1, rect.width), height: max(1, rect.height))
-                .position(x: rect.midX, y: rect.midY)
+    @ViewBuilder private func cropOverlay(in r: CGRect) -> some View {
+        if pipe.settings.cropEnabled, let full = fullSize, full.width > 0, full.height > 0 {
+            let W = full.width, H = full.height
+            CropHandlesView(rect: cropRectBinding(W, H), display: r, canvas: full,
+                            aspect: cropAspectRatio(W, H),
+                            fits: { $0.minX >= -0.5 && $0.minY >= -0.5 && $0.maxX <= W + 0.5 && $0.maxY <= H + 0.5 })
         }
+    }
+
+    /// The crop insets as a frame in the stack's pixels (the whole image when none is set).
+    private func cropRectBinding(_ W: CGFloat, _ H: CGFloat) -> Binding<CGRect> {
+        Binding(get: {
+            let c = pipe.settings.crop
+            return CGRect(x: CGFloat(c.left), y: CGFloat(c.top),
+                          width: max(1, W - CGFloat(c.left + c.right)), height: max(1, H - CGFloat(c.top + c.bottom)))
+        }, set: { r in
+            var c = CropRect()
+            c.left = max(0, Int(r.minX.rounded()))
+            c.top = max(0, Int(r.minY.rounded()))
+            c.right = max(0, Int((W - r.maxX).rounded()))
+            c.bottom = max(0, Int((H - r.maxY).rounded()))
+            if c != pipe.settings.crop { pipe.settings.crop = c }
+        })
+    }
+
+    /// The shape to keep.
+    private func cropAspectRatio(_ W: CGFloat, _ H: CGFloat) -> Double? {
+        pipe.settings.cropAspect.ratio(original: Double(W / H))
     }
 
     /// Full-resolution size of the input stacks (for the crop overlay).
@@ -1565,8 +1694,9 @@ struct PreviewPane: View {
         return "\(pipe.settings.nativeBG.hashValue)|\(sampleModel.samples(pipe, item).hashValue)"
     }
 
-    private func source(for item: String, stage: Stage, live: Bool, view: BackgroundView) async -> AstroImage? {
-        let full = !zoomFit
+    private func source(for item: String, stage: Stage, live: Bool, view: BackgroundView, quick: Bool = false,
+                        fullRes: Bool? = nil) async -> AstroImage? {
+        let full = (fullRes ?? true) && !quick
         if live && stage == .combine { return await liveCombination(full: full) }
         if live { return await pipe.previewImage(.denoise, item, full: full) }
         if nativeLive && (view == .after || view == .model) {
@@ -1588,21 +1718,22 @@ struct PreviewPane: View {
             return r
         }
         if stage == .crop && pipe.output(.crop, item) == nil { return await pipe.previewImage(.input, item, full: full) }
-        // Stretch not run yet: the unstretched results of Noise reduction
-        if stage == .stretch && pipe.output(.stretch, item) == nil { return await pipe.previewImage(.denoise, item, full: full) }
+        // Stretch not run yet, or Live stretch off: the unstretched results of Noise reduction
+        if stage == .stretch && (pipe.output(.stretch, item) == nil || stretchFallback) { return await pipe.previewImage(.denoise, item, full: full) }
         if view == .before, let prev = BackgroundView.previous(of: stage) {
             // star removal: before is the stretched image with its stars (for the stars layer too)
             let base = item.hasSuffix(" stars") ? String(item.dropLast(6)) : item
             return await pipe.previewImage(prev, base, full: full)
         }
         if stage == .background && view == .model { return await pipe.previewImage(.background, "\(item) background", full: full) }
+        if stage == .background && view == .survey { return await pipe.previewImage(.background, "\(item) survey", full: full) }
         return await pipe.previewImage(stage, item, full: full)
     }
 
     /// Live stretch of linked lines (R, G, B, or S, H, O when linked): the one curve from all of them.
-    private func linkedLiveCurve(_ item: String, current: AstroImage) async -> Stretch.Curve? {
+    private func linkedLiveCurve(_ item: String, current: AstroImage, quick: Bool = false, fullRes: Bool? = nil) async -> Stretch.Curve? {
         guard let group = pipe.linkedGroup(for: item) else { return nil }
-        let full = !zoomFit
+        let full = (fullRes ?? true) && !quick
         var planes: [AstroImage] = []
         for g in group {
             if g == item { planes.append(current); continue }
@@ -1612,7 +1743,17 @@ struct PreviewPane: View {
         }
         let p = pipe.settings.stretch
         let all = planes
-        return await Task.detached { Stretch.linkedCurve(for: all, params: p) }.value
+        guard let k = group.firstIndex(of: item) else { return nil }
+        let own = !["R", "G", "B"].contains(item)
+        if own && p.matchLines {
+            // matched lines (LinearFit), as the step does
+            let names = group
+            return await Task.detached { () -> Stretch.Curve? in
+                var notes: [String] = []
+                return Stretch.matchedCurves(for: all, names: names, params: p, notes: &notes).flatMap { k < $0.count ? $0[k] : nil }
+            }.value
+        }
+        return await Task.detached { Stretch.linkedCurves(for: all, params: p, ownBlackPoints: own).flatMap { k < $0.count ? $0[k] : nil } }.value
     }
 
     /// The LRGB combination of the preview copies of the starless lines, with the current settings
@@ -1640,35 +1781,69 @@ struct PreviewPane: View {
         }.value
     }
 
-    private func cacheKey(_ item: String, _ stage: Stage, _ view: BackgroundView) -> String {
-        "\(stage.rawValue)|\(item)|\(view.rawValue)|\(display.rawValue)|\(channel.rawValue)|\(zoomFit)|\(pipe.outputRevision)|\(view == .before ? "" : liveSignature(item))"
+    private func cacheKey(_ item: String, _ stage: Stage, _ view: BackgroundView, fullRes: Bool? = nil) -> String {
+        "\(stage.rawValue)|\(item)|\(view.rawValue)|\(display.rawValue)|\(fullRes ?? true)|\(pipe.outputRevision)|\(view == .before ? "" : liveSignature(item))|\(stage == .stretch && stretchFallback ? "linear" : "")"
+    }
+
+    /// The render cache's key: as `cacheKey`, plus, for Live stretch, the settings it is stretched with
+    /// (so going from Fit to zoom and back needs no new render).
+    private func imageKey(_ item: String, _ stage: Stage, _ view: BackgroundView, live: Bool,
+                          fullRes: Bool? = nil, quick: Bool = false) -> String {
+        let liveStretchKey = live && stage == .stretch
+            ? "|L\(pipe.settings.stretch.hashValue)|\(pipe.stretchParams(for: item).hashValue)|\(pipe.settings.haStrength)|\(pipe.settings.greenRemoval.rawValue)|\(pipe.haRGB)"
+            : ""
+        return cacheKey(item, stage, view, fullRes: fullRes) + liveStretchKey + (quick ? "|quick" : "")
     }
 
     /// Renders one image, from memory when it was rendered before.
-    private func rendered(_ item: String, stage: Stage, live: Bool, view: BackgroundView) async -> CGImage? {
-        let key = cacheKey(item, stage, view)
-        if !live, let c = renderCache[key] { return c }
-        guard let src = await source(for: item, stage: stage, live: live, view: view) else { return nil }
+    private func rendered(_ item: String, stage: Stage, live: Bool, view: BackgroundView, quick: Bool = false,
+                          fullRes: Bool? = nil) async -> DisplayFrame? {
+        let fr = fullRes ?? true
+        let key = imageKey(item, stage, view, live: live, fullRes: fr, quick: quick)
+        let cacheable = (!live || stage == .stretch) && !quick
+        if cacheable, let c = renderCache[key] { return c }
+        guard let src = await source(for: item, stage: stage, live: live, view: view, quick: quick, fullRes: fr) else { return nil }
         // Auto never stretches a non-linear image a second time
         let disp: DisplayStretch = (display == .auto && isNonLinear(stage)) ? .none : display
-        let ch = channel
         let liveStretching = live && stage == .stretch
         let hms = liveStretching && pipe.colourWorkflow
-        let sp: Stretch.Params? = liveStretching && !hms ? pipe.stretchParams(for: item) : nil
-        let curve: Stretch.Curve? = liveStretching && !hms ? await linkedLiveCurve(item, current: src) : nil
+        // core compression is one setting for every line (as in the step)
+        let sp: Stretch.Params? = liveStretching && !hms ? {
+            var q = pipe.stretchParams(for: item)
+            q.compressCores = pipe.settings.stretch.compressCores
+            q.coreStrength = pipe.settings.stretch.coreStrength
+            return q
+        }() : nil
+        let curve: Stretch.Curve? = liveStretching && !hms ? await linkedLiveCurve(item, current: src, quick: quick, fullRes: fr) : nil
         let hp: Stretch.Params? = hms ? pipe.settings.stretch : nil
         var source = src
         if hms {
-            // the same preparation as the step: Hα added (HaRGB), green cast removed
-            let ha: AstroImage? = pipe.haRGB ? await pipe.previewImage(.denoise, "H", full: !zoomFit) : nil
+            // the same preparation as the step: Hα added (HaRGB), green cast removed. It only depends on the
+            // image and these settings, not on the stretch sliders, so it is kept while they move.
             let st = pipe.settings
-            let base = src
-            source = await Task.detached { () -> AstroImage in Pipeline.colourLinear(base, ha: ha, settings: st).0 }.value
+            let lk = "\(item)|\(fr && !quick)|\(pipe.outputRevision)|\(pipe.haRGB)|\(st.haStrength)|\(st.greenRemoval.rawValue)|\(st.stretch.scientific)|\(src.width)x\(src.height)"
+            if let c = linearCache?[lk] {
+                source = c
+            } else {
+                let ha: AstroImage? = pipe.haRGB ? await pipe.previewImage(.denoise, "H", full: fr && !quick) : nil
+                let base = src
+                source = await Task.detached { () -> AstroImage in Pipeline.colourLinear(base, ha: ha, settings: st).0 }.value
+                var cache = linearCache ?? [:]
+                if cache.count >= 2 { cache = [:] }   // the quick and the full-size copy at most
+                cache[lk] = source
+                linearCache = cache
+            }
         }
         let shownSource = source
-        let img = await Task.detached { Preview.render(shownSource, display: disp, channel: ch, stretch: sp, curve: curve, hyperMetric: hp) }.value
-        if !live, let img {
-            if renderCache.count >= 12 { renderCache = [:] }   // zoom/display changes leave old entries behind
+        // the curves stay curves (applied by the graphics chip as it draws); the image goes to it here,
+        // off the main thread
+        let img: DisplayFrame? = await Task.detached { () -> DisplayFrame in
+            let f = Preview.prepare(shownSource, display: disp, stretch: sp, curve: curve, hyperMetric: hp)
+            f.prepareGPU()
+            return f
+        }.value
+        if cacheable, let img {
+            if renderCache.count >= 6 { renderCache = [:] }   // full images: a few at a time
             renderCache[key] = img
         }
         return img
@@ -1676,14 +1851,43 @@ struct PreviewPane: View {
 
     private func reload() async {
         let stage = pipe.selectedStage
+        // a step whose results were left out to save space (Load stacks, Crop, Generate S, H, O, and the
+        // background step's before view and samples): made again first; the new results reload the view
+        if !pipe.droppedKeys.isEmpty && stage <= .background && !pipe.running && pipe.inputsReady {
+            loading = true
+            await pipe.restoreDropped()
+            loading = false
+            return
+        }
         let items = itemsToShow
         let fit = zoomFit
         let layout = layoutKey
         let live = isLive
         let view = bgView
-        let cached = !live && items.allSatisfy { renderCache[cacheKey($0, stage, view)] != nil }
+        let cached = (!live || stage == .stretch) && items.allSatisfy { renderCache[imageKey($0, stage, view, live: live)] != nil }
         if !cached { loading = true }
         defer { loading = false }
+        // zoomed live preview: a quick pass from the small preview copy first, shown at the full image's
+        // size, then full resolution once the sliders rest for a moment (dragging only runs quick passes)
+        // (a curve alone is drawn by the graphics chip at once: no quick pass needed)
+        let heavyLive = stage == .combine || pipe.colourWorkflow || pipe.settings.stretch.compressCores
+            || pipe.settings.stretch.bgContrast > 0
+        if live && heavyLive && !cached {
+            var sizes: [String: CGSize] = [:]
+            for s in shown where s.full { sizes[s.label] = s.size }
+            if !items.isEmpty, items.allSatisfy({ sizes[$0] != nil }) {
+                var quickSet: [ShownImage] = []
+                for item in items {
+                    guard let q = await rendered(item, stage: stage, live: true, view: view, quick: true) else { break }
+                    quickSet.append(ShownImage(label: item, frame: q, full: true, logical: sizes[item]))
+                }
+                if Task.isCancelled { return }
+                if quickSet.count == items.count { shown = quickSet; loading = false }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+                loading = true
+            }
+        }
         var result: [ShownImage] = []
         var missing: [String] = []
         for item in items {
@@ -1691,7 +1895,7 @@ struct PreviewPane: View {
                 missing.append(item)
                 continue
             }
-            result.append(ShownImage(label: item, image: img, full: !fit))
+            result.append(ShownImage(label: item, frame: img, full: true))
         }
         if Task.isCancelled { return }   // a newer request replaces this one; don't flash an outdated set
         // after pinching out of Fit: the zoom that gives the same on-screen size, from the real image size
@@ -1703,7 +1907,35 @@ struct PreviewPane: View {
         }
         if fit { fromFitScale = nil }
         let leavingFit = !fit && result.contains { $0.full } && !shown.contains { $0.full }
+        // the zoom view takes over: a pinch begun on the enlarged preview ends here
+        if leavingFit { pinchScale = 1; pinchBase = nil }
         shown = result
+        // the Crop step frames on a plain picture: made here, off the main thread
+        if stage == .crop {
+            let ch = channel, clip = clipOn
+            for s in result {
+                let f = s.frame
+                _ = await Task.detached { f.cgImage(channel: ch, clipping: clip) }.value
+            }
+        }
+        // the clipped shares of what is shown, in the channel in view
+        if clipOn {
+            let ch = channel
+            var shares: [String: String] = [:]
+            for s in result {
+                let k = "\(ObjectIdentifier(s.frame))|\(ch.rawValue)"
+                if let c = clipShareCache[k] { shares[s.label] = c; continue }
+                let f = s.frame
+                let summary = await Task.detached { Preview.clipShare(f, channel: ch).summary }.value
+                if Task.isCancelled { return }
+                if clipShareCache.count > 40 { clipShareCache = [:] }
+                clipShareCache[k] = summary
+                shares[s.label] = summary
+            }
+            clipShares = shares
+        } else {
+            clipShares = [:]
+        }
         if leavingFit {
             handoff = true
             Task { @MainActor in
@@ -1726,7 +1958,9 @@ struct PreviewPane: View {
             let what = missing.joined(separator: " and ")
             message = !pipe.inputsReady
                 ? "Open or drop your stacks to begin."
-                : (stage == .background && bgView == .model
+                : (stage == .background && bgView == .survey
+                    ? "No survey for \(what): only the Reference survey method shows it, after it has run for that line."
+                : stage == .background && bgView == .model
                     ? "No background model for \(what) yet. Run Background extraction to see it here."
                     : "“\(stage.title)” has not produced \(what) yet. Run the workflow to see it here.")
         }
@@ -1764,6 +1998,21 @@ struct LogView: View {
 
 struct Inspector: View {
     @EnvironmentObject var pipe: Pipeline
+
+    /// A new shape for the crop frame: the largest frame of that shape inside the current one.
+    private func setCropAspect(_ a: CropAspect) {
+        if pipe.settings.cropAspect != a { pipe.settings.cropAspect = a }
+        guard let full = pipe.inputSize, full.width > 0, full.height > 0,
+              let ratio = a.ratio(original: Double(full.width / full.height)) else { return }
+        let c = pipe.settings.crop
+        let r = CGRect(x: CGFloat(c.left), y: CGFloat(c.top),
+                       width: full.width - CGFloat(c.left + c.right), height: full.height - CGFloat(c.top + c.bottom))
+        guard r.width > 1, r.height > 1 else { return }
+        let f = CropAspect.fit(ratio, in: r)
+        let n = CropRect(left: max(0, Int(f.minX.rounded(.up))), top: max(0, Int(f.minY.rounded(.up))),
+                         right: max(0, Int((full.width - f.maxX).rounded(.up))), bottom: max(0, Int((full.height - f.maxY).rounded(.up))))
+        if n != pipe.settings.crop { pipe.settings.crop = n }
+    }
     @EnvironmentObject var proc: Processor
     @State private var confirmNext = false
     @State private var sampleEditor = false
@@ -1870,31 +2119,30 @@ struct Inspector: View {
             IPicker("Method", selection: $pipe.settings.backgroundMethod) {
                 ForEach(BackgroundMethod.allCases) { Text($0.menuTitle).tag($0) }
             }
-            if pipe.settings.backgroundMethod != .native {
+            if pipe.settings.backgroundMethod == .reference {
+                ToolStatusLine(method: LS("GraXpert (fallback)"), path: pipe.settings.tools.graxpert)
+            } else if pipe.settings.backgroundMethod != .native {
                 ToolStatusLine(method: pipe.settings.backgroundMethod.rawValue,
                                path: pipe.settings.backgroundMethod.usesGraXpert ? pipe.settings.tools.graxpert : pipe.settings.tools.syqonStudio)
             }
         } header: {
             Text(LS("Background extraction"))
         } footer: {
-            Text(LS("After running, use After / Before / Background above the preview to compare. Auto display uses the same autostretch as Siril: shadows at −2.8σ, background at 0.25, linked or unlinked."))
+            Text(LS("Auto display uses the same autostretch as Siril: shadows at −2.8σ, background at 0.25, linked or unlinked."))
         }
         if pipe.settings.backgroundMethod == .graxpert {
-            Section {
-                SliderRow(label: LS("Smoothing"), value: $pipe.settings.graxpertSmoothing, range: 0...1, format: "%.2f")
-                graxpertCorrectionPicker
-                ITextField("AI model version (empty = latest)", text: $pipe.settings.graxpertAIVersion)
-                IToggle("Use the graphics chip (GPU)", isOn: $pipe.settings.graxpertGPU)
-            } header: {
-                Text(LS("GraXpert AI background extraction"))
-            } footer: {
-                Text(LS("GraXpert's AI model finds the background by itself, so no sample points are needed. The background model is saved too. GraXpert's command line cannot take sample points; to place samples yourself (or have them placed automatically and adjust them), use “Nebulist (built-in, samples)”."))
-            }
-            .disabled(!pipe.settings.backgroundEnabled)
+            graxpertAISettings
         } else if pipe.settings.backgroundMethod == .graxpertSampleFree {
             sampleFreeSettings
         } else if pipe.settings.backgroundMethod == .native {
             nativeBackgroundSettings
+        } else if pipe.settings.backgroundMethod == .reference {
+            ReferenceBGSettingsSection(params: $pipe.settings.referenceBG)
+                .disabled(!pipe.settings.backgroundEnabled)
+            // the settings of the GraXpert method the reference method falls back on
+            let r = pipe.settings.referenceBG
+            if r.fallback == .graxpert || r.otherLines == .graxpert { graxpertAISettings }
+            if r.fallback == .graxpertSampleFree || r.otherLines == .graxpertSampleFree { sampleFreeSettings }
         } else {
             Section {
                 Text(LS("DeepGradient estimates the sky gradient with a neural network while keeping faint nebulosity, and saves the gradient it removed. It runs through SyQon Studio: sign in there once. DeepGradient is free (beta) for signed-in users."))
@@ -1903,6 +2151,20 @@ struct Inspector: View {
                 Text(LS("SyQon DeepGradient"))
             }
         }
+    }
+
+    private var graxpertAISettings: some View {
+        Section {
+            SliderRow(label: LS("Smoothing"), value: $pipe.settings.graxpertSmoothing, range: 0...1, format: "%.2f")
+            graxpertCorrectionPicker
+            ITextField("AI model version (empty = latest)", text: $pipe.settings.graxpertAIVersion)
+            IToggle("Use the graphics chip (GPU)", isOn: $pipe.settings.graxpertGPU)
+        } header: {
+            Text(LS("GraXpert AI background extraction"))
+        } footer: {
+            Text(LS("The background model is saved too. GraXpert's command line cannot take sample points; to place samples yourself (or have them placed automatically and adjust them), use “Nebulist (built-in, samples)”."))
+        }
+        .disabled(!pipe.settings.backgroundEnabled)
     }
 
     /// RGB together with an Hα line: add the Hα to the colour image, or keep them apart.
@@ -2130,9 +2392,41 @@ struct Inspector: View {
         .disabled(!pipe.settings.backgroundEnabled)
     }
 
+    /// Link lines and, when not linked, the line whose settings are shown (as in Stretch).
+    @ViewBuilder private func toolLinkRows(_ stage: Stage) -> some View {
+        if pipe.stacks.count > 1 {
+            IToggle("Link lines", isOn: Binding<Bool>(get: { pipe.toolLinked(stage) },
+                                                      set: { (v: Bool) in pipe.setToolLinked(stage, v) }))
+            if !pipe.toolLinked(stage) {
+                Picker(LS("Line"), selection: Binding<String>(get: { pipe.toolLine(stage) }, set: { (v: String) in
+                    pipe.switchToolLine(stage, to: v)
+                    if pipe.items(stage).contains(v) { pipe.selectedItem = v }
+                })) {
+                    ForEach(pipe.stacks, id: \.self) { (l: String) in Text(l).tag(l) }
+                }
+                .pickerStyle(.segmented)
+                // the line chosen in the preview is the one whose settings are shown
+                .onChange(of: pipe.selectedItem) { (v: String) in
+                    if pipe.stacks.contains(v) { pipe.switchToolLine(stage, to: v) }
+                }
+            }
+        }
+    }
+
+    private func toolFooter(_ stage: Stage) -> String {
+        var t = LS("After running, switch Before / After above the preview.")
+        if pipe.stacks.count > 1 {
+            t += " " + (pipe.toolLinked(stage)
+                ? LS("Linked: every line gets these settings.")
+                : LS("Not linked: each line has its own settings, such as a gentler setting for a weak OIII line; pick the line above or in the preview. Turned off for a line, that line is passed on unchanged."))
+        }
+        return t
+    }
+
     @ViewBuilder
     private var deconvolutionSettings: some View {
         Section {
+            toolLinkRows(.deconvolution)
             IToggle("Run deconvolution", isOn: $pipe.settings.bxtEnabled)
             IPicker("Method", selection: $pipe.settings.deconvMethod) {
                 ForEach(DeconvolutionMethod.allCases) { Text(LS($0.rawValue)).tag($0) }
@@ -2141,7 +2435,7 @@ struct Inspector: View {
         } header: {
             Text(LS("Deconvolution"))
         } footer: {
-            Text(LS("After running, switch Before / After above the preview."))
+            Text(toolFooter(.deconvolution))
         }
         switch pipe.settings.deconvMethod {
         case .bxt:
@@ -2223,7 +2517,11 @@ struct Inspector: View {
                     pipe.settings.lineStretch[editedLine] = p
                 } else {
                     var p = v
+                    // the line mode and the core compression are set apart from these settings
                     p.linkLines = pipe.settings.stretch.linkLines
+                    p.matchLines = pipe.settings.stretch.matchLines
+                    p.compressCores = pipe.settings.stretch.compressCores
+                    p.coreStrength = pipe.settings.stretch.coreStrength
                     pipe.settings.stretch = p
                 }
             })
@@ -2243,9 +2541,12 @@ struct Inspector: View {
         var t = "Automatic: the black point, the background level (from the line's signal-to-noise) and protection of bright nebulosity are worked out from the data; the log says what was chosen. Turn on “Live stretch” above the preview to see it before running."
         if pipe.hasBroadband { t += " R, G and B always share one curve, so the colours stay natural." }
         if stretchLines.count > 1 {
-            t += pipe.settings.stretch.linkLines
-                ? " Linked: one curve for all lines, so their ratios stay as recorded (a weak line such as OIII stays dark)."
-                : " Not linked: each line has its own curve and its own settings; pick the line above."
+            let st = pipe.settings.stretch
+            t += !st.linkLines
+                ? " Separate: each line has its own curve and its own settings; pick the line above."
+                : st.matchLines
+                    ? " Matched: each line is fitted to the strongest one first (LinearFit; the log gives the factors), then one curve for all, each line with its own black point."
+                    : " Linked: one curve for all lines, so their ratios stay as recorded (a weak line such as OIII stays dark); each line keeps its own black point, so a line whose sky lies lower is not cut off."
         }
         return t
     }
@@ -2258,7 +2559,7 @@ struct Inspector: View {
         }
     }
 
-    /// Broadband colour: the colour-preserving HyperMetric stretch.
+    /// Broadband colour: VeraLux HyperMetric Stretch (as in Siril).
     @ViewBuilder private var hyperMetricSettings: some View {
         let st = $pipe.settings.stretch
         let sci = st.wrappedValue.scientific
@@ -2268,10 +2569,10 @@ struct Inspector: View {
                 Text(LS("Scientific")).tag(true)
             }
             .pickerStyle(.segmented)
-            .info(LS("Ready-to-use (aesthetic): everything is worked out from the data for an export-ready look: the stretch strength from the target background, highlight protection, a soft roll-off for star cores and one colour strategy slider. Green cast removal and a neutral background are applied.\n\nScientific (preserve): a mathematically pure stretch for measurements, mosaics or further processing elsewhere: you set the strength (Log D, with Auto-calculate) and the highlight protection (Protect b) yourself; colours are kept exactly, with no roll-off, no green removal and no background neutralisation."))
+            .info(LS("As in VeraLux HyperMetric Stretch.\n\nReady-to-use: after the stretch, the result is expanded for an export-ready look: the sky floor (median − 2.7 σ) goes near black, the brightest 1 % to 0.98, a midtones curve puts the sky at the target background and a soft clip rounds off the top. One Colour strategy slider sets the colour look.\n\nScientific: the pure stretch for measurements, mosaics or further processing elsewhere: no output expansion; Colour convergence, Colour grip, Shadow convergence and Linear expansion are set by hand."))
             CompactPicker("Sensor profile", selection: st.lumWeights, options: LumWeights.allCases,
-                          short: { (w: LumWeights) in w.short }, full: { (w: LumWeights) in w.rawValue },
-                          info: "How red, green and blue are weighed into the brightness that is stretched. Natural (Rec. 709) follows the eye and suits colour-calibrated data. The camera profiles are typical values for that kind of camera, not measurements of one model; Custom lets you enter your own (for example from your camera's quantum-efficiency curves). It changes how bright each colour ends up, not the colours themselves.")
+                          short: { (w: LumWeights) in w.short }, full: { (w: LumWeights) in LS(w.rawValue) },
+                          info: LS("How red, green and blue are weighed into the brightness that is stretched: VeraLux's profiles. Rec. 709 is the standard for colour-calibrated data; the camera profiles follow each sensor's response; Narrowband HOO (Hα in red, OIII in green and blue) and SHO are for narrowband colour images. It changes how bright each colour ends up, not the colours themselves."))
             if st.wrappedValue.lumWeights == .custom {
                 customWeightRow(st)
             }
@@ -2279,38 +2580,46 @@ struct Inspector: View {
             Text(LS("HyperMetric stretch"))
         }
         Section {
-            if sci {
+            SliderRow(label: LS("Target background"), value: st.hmsTargetBackground, range: 0.05...0.5, format: "%.2f",
+                      info: LS("Where the sky ends up (VeraLux's Target Bg, default 0.20). Log D is worked out from it; in Ready-to-use the final midtones curve also brings the sky exactly there."))
+            if !sci {
+                IToggle("Automatic Log D", isOn: st.autoLogD,
+                        info: LS("Works out Log D from the target background on every run, as VeraLux's Calculate button does. Off: Log D is set by hand below."))
+            }
+            if !sci && st.wrappedValue.autoLogD {
+                Text(LS("Log D is worked out on every run; the log shows the value used."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
                 SliderRow(label: LS("Log D"), value: st.logD, range: 0...7, format: "%.2f",
-                          info: LS("The stretch strength: the arcsinh/hyperbolic curve's D is 10^LogD. Higher brightens the faint parts more. Auto-calculate sets it so the sky lands at the target background."))
-                SliderRow(label: LS("Target background"), value: st.targetBackground, range: 0.02...0.5, format: "%.3f",
-                          info: LS("Where the sky should land. In Scientific mode it sets Log D: moving it recalculates Log D at once, so the sky ends at this level with the current Protect b. Move Log D afterwards to fine-tune by hand."))
+                          info: LS("The stretch strength: the hyperbolic curve asinh(D·x + b) uses D = 10^LogD. Higher lifts the faint parts more."))
+            }
+            if sci {
                 HStack {
                     Spacer()
                     Button(LS("Auto-calculate Log D")) { autoCalcLogD() }
                         .controlSize(.small)
                         .help(LS("Sets Log D from the image so the sky lands at the target background"))
                 }
-                SliderRow(label: LS("Protect b"), value: st.protectB, range: 0.5...15, format: "%.1f",
-                          info: LS("Highlight protection of the hyperbolic curve: higher keeps more contrast in the bright parts (a galaxy or nebula core) and stretches them less; lower stretches the bright parts more, towards a plain midtones curve."))
+            }
+            SliderRow(label: LS("Protect b"), value: st.protectB, range: 0.1...15, format: "%.1f",
+                      info: LS("The hyperbolic curve's b (default 6): higher keeps more contrast in the bright parts (a galaxy or nebula core) and stretches them less; lower stretches them more."))
+            if sci {
+                SliderRow(label: LS("Colour convergence"), value: st.colorConvergence, range: 1...10, format: "%.1f",
+                          info: LS("How bright pixels converge to white: each pixel keeps its colour ratios, mixed towards white by its stretched brightness to this power. Higher keeps colour further up into the highlights; lower whitens bright stars and cores sooner. Default 3.5."))
                 SliderRow(label: LS("Colour grip"), value: st.colorGrip, range: 0...1, format: "%.2f",
-                          info: LS("1: R, G and B of each pixel are scaled by exactly the same factor (colour kept exactly). Lower blends towards stretching each channel on its own, which gives softer, paler stars."))
-                SliderRow(label: LS("Linear expansion"), value: st.linearExpansion, range: 1...3, format: "%.2f",
-                          info: LS("Scales the stretched result up linearly so it fills the range; colours pushed past white are scaled back as a whole. 1 = none."))
+                          info: LS("1: colour from the pixel's ratios alone (vector). Lower blends towards stretching each channel on its own: softer, paler stars."))
+                SliderRow(label: LS("Shadow convergence"), value: st.shadowConvergence, range: 0...3, format: "%.2f",
+                          info: LS("Blends the faintest parts towards a stretch per channel, which calms colour noise in the darkest background. 0 = off."))
+                SliderRow(label: LS("Linear expansion"), value: st.hmsExpansion, range: 0...1, format: "%.2f",
+                          info: LS("Spreads the stretched brightness so its darkest 0.001 % and brightest 0.001 % (or the true maximum of a real bright object) fill the range: 0 = none, 1 = fully."))
             } else {
-                IToggle("Automatic background", isOn: st.autoBackground)
-                SliderRow(label: LS("Target background"), value: st.targetBackground, range: 0.02...0.5, format: "%.3f")
-                    .disabled(st.wrappedValue.autoBackground)
-                IToggle("Protect bright areas", isOn: st.protectHighlights,
-                        info: LS("When the stretch would push the brightest nebulosity (a galaxy core, the core of M42…) above the highlight ceiling, the curve is bent less towards white, so the core keeps its structure and colour while the background stays at its level. Stars are smoothed away first so they don't count."))
-                SliderRow(label: LS("Highlight ceiling"), value: st.ceiling, range: 0.6...0.98, format: "%.2f")
-                    .disabled(!st.wrappedValue.protectHighlights)
-                SliderRow(label: LS("Star core recovery"), value: st.starCore, range: 1...8, format: "%.2f",
-                          info: LS("A soft white point for star cores: colours that the stretch pushes past white, up to this many times white, are rolled off smoothly below white instead of being cut, with R, G and B scaled together so star cores keep their colour. 1 = off (cut at white). Bright areas above 80 % are compressed a little to make room."))
                 VStack(alignment: .leading, spacing: 2) {
                     SliderRow(label: LS("Colour strategy"), value: st.colorStrategy, range: -1...1, format: "%+.2f",
-                              info: LS("One slider for the colour look. 0: balanced, pure vector (every pixel keeps its colour ratios exactly). Towards −1: softer, blending towards a stretch per channel (paler, more traditional stars). Towards +1: more vivid (saturation around each pixel's grey raised)."))
-                    Text(st.wrappedValue.colorStrategy < -0.05 ? LS("Soft (towards per channel)")
-                         : st.wrappedValue.colorStrategy > 0.05 ? LS("Vivid") : LS("Balanced (pure vector)"))
+                              info: LS("One slider for the colour look (VeraLux's, here −1…+1 for −100…+100). 0: balanced, pure vector colour. Towards −1: shadow convergence rises (up to 3), calming colour noise in the faintest parts. Towards +1: colour grip falls (to 0.4), blending towards a stretch per channel for softer, paler highlights and stars."))
+                    let v = st.wrappedValue.colorStrategy
+                    Text(v < -0.005 ? String(format: LS("Smoother shadows (shadow convergence %.2f)"), abs(v) * 3)
+                         : v > 0.005 ? String(format: LS("Softer highlights (colour grip %.2f)"), 1 - v * 0.6)
+                         : LS("Balanced (pure vector)"))
                         .font(.caption).italic().foregroundStyle(.secondary)
                 }
             }
@@ -2318,7 +2627,7 @@ struct Inspector: View {
             Text(sci ? LS("Stretch engine (Scientific)") : LS("Stretch engine (Ready-to-use)"))
         }
         // Scientific: moving the target background recalculates Log D (a moment after it stops moving)
-        .onChange(of: st.wrappedValue.targetBackground) { (_: Double) in
+        .onChange(of: st.wrappedValue.hmsTargetBackground) { (_: Double) in
             guard pipe.settings.stretch.scientific else { return }
             logDTask?.cancel()
             logDTask = Task { @MainActor in
@@ -2328,17 +2637,15 @@ struct Inspector: View {
             }
         }
         Section {
-            IToggle(sci ? "Automatic black point" : LS("Adaptive anchor"), isOn: st.autoBlack,
-                    info: LS("The black point (anchor) of each channel, worked out from the data: as low as possible while at most about 0.05 % of the pixels become black, within 1.5–6 σ below the sky. Turn off for a fixed clipping in σ (below), for example with strong gradients or unusual backgrounds."))
-            SliderRow(label: LS("Shadows clipping (σ)"), value: st.shadowsClipping, range: -6...0, format: "%.2f")
-                .disabled(st.wrappedValue.autoBlack)
+            IToggle("Adaptive anchor", isOn: st.autoBlack,
+                    info: LS("The black point (anchor), one for all channels so the colour balance stays as calibrated. On: from the brightness histogram, where it rises to 6 % of its peak on the dark side. Off: the 0.5 % point of the darkest channel (statistical)."))
+            IToggle("Neutral background", isOn: st.neutralBackground,
+                    info: LS("Nebulist addition (Siril's colour calibration does the same before VeraLux runs). Each channel's background is brought to the same level before the stretch. VeraLux takes every pixel's colour from its ratios above one shared black point, so even a small difference between the channels' backgrounds would turn into a strong colour cast over the whole sky. Turn off only for data whose background is already neutral."))
             SliderRow(label: LS("Background contrast"), value: st.bgContrast, range: 0...1, format: "%.2f",
-                      info: LS("Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. Works on the sky level the stretch has set. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data."))
+                      info: LS("Nebulist addition, not part of VeraLux. Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data."))
             if !sci {
-                IToggle("Neutral background", isOn: st.neutralBackground,
-                        info: LS("Each colour channel gets its own black point, chosen so that the sky background of red, green and blue ends at the same level: a neutral grey sky without a colour cast. The colours of the stars and nebulae are not changed by it. Turn off to keep the background colour as recorded."))
                 IPicker("Green cast removal", selection: $pipe.settings.greenRemoval,
-                        info: LS("Removes a green tint (SCNR, average neutral: green is held to the average of red and blue) on the linear image, before the stretch. Automatic only removes a cast that is really there (the log says what was found). Always: whatever the image. Off: leave green alone.")) {
+                        info: LS("Nebulist addition, not part of VeraLux. Removes a green tint (SCNR, average neutral: green is held to the average of red and blue) on the linear image, before the stretch. Automatic only removes a cast that is really there (the log says what was found). Always: whatever the image. Off: leave green alone, as VeraLux does.")) {
                     ForEach(GreenRemoval.allCases) { (g: GreenRemoval) in Text(LS(g.rawValue)).tag(g) }
                 }
             }
@@ -2348,9 +2655,9 @@ struct Inspector: View {
             }
             Button(LS("Reset to defaults")) { pipe.settings.stretch = Stretch.Params() }
         } header: {
-            Text(LS("Black point and colour"))
+            Text(LS("Anchor and extras"))
         } footer: {
-            Text(LS("For broadband colour, the brightness is stretched and R, G and B of every pixel are scaled by the same factor, so colours stay as recorded, from the faint nebulosity to the brightest unsaturated star (after VeraLux HyperMetric Stretch by Riccardo Paterniti). The log says which Log D, background and black points were used. Turn on “Live stretch” above the preview to see it before running."))
+            Text(LS("VeraLux HyperMetric Stretch by Riccardo Paterniti (GPL-3.0), reimplemented step by step after its engine v1.5, so the result matches Siril's script with the same settings. The log lists the anchor, Log D, background and scaling used. Turn on “Live stretch” above the preview to see it before running."))
         }
     }
 
@@ -2387,7 +2694,7 @@ struct Inspector: View {
             let v = await Task.detached { () -> Double in HyperMetric.autoLogD(linear, params: params) }.value
             pipe.settings.stretch.logD = (v * 100).rounded() / 100
             if !quiet {
-                pipe.addLog(String(format: "Auto-calculated Log D: %.2f (sky at the target background %.3f).", v, params.targetBackground))
+                pipe.addLog(String(format: "Auto-calculated Log D: %.2f (sky at the target background %.2f).", v, params.hmsTargetBackground))
             }
         }
     }
@@ -2396,7 +2703,17 @@ struct Inspector: View {
         let st = stretchBinding
         Section {
             if stretchLines.count > 1 {
-                IToggle("Link lines", isOn: $pipe.settings.stretch.linkLines)
+                IPicker("Lines", selection: Binding<String>(get: {
+                    let s = pipe.settings.stretch
+                    return !s.linkLines ? "separate" : (s.matchLines ? "matched" : "linked")
+                }, set: { (v: String) in
+                    pipe.settings.stretch.linkLines = v != "separate"
+                    pipe.settings.stretch.matchLines = v == "matched"
+                }), info: LS("Linked: one curve for all lines, so their ratios stay as recorded (a weak OIII stays dark). Matched: first each line is fitted to the strongest one (Hα), as PixInsight's LinearFit does, then one curve for all, so OIII and SII arrive at a comparable level as measured; a weak line is lifted at most until it is twice as noisy as Hα. Separate: each line its own curve and settings.")) {
+                    Text(LS("Linked")).tag("linked")
+                    Text(LS("Matched (LinearFit)")).tag("matched")
+                    Text(LS("Separate")).tag("separate")
+                }
             }
             if perLineStretch {
                 stretchLinePicker
@@ -2420,6 +2737,14 @@ struct Inspector: View {
         } footer: {
             Text(stretchFooter)
         }
+        Section {
+            IToggle("Compress bright cores", isOn: $pipe.settings.stretch.compressCores,
+                    info: LS("After the stretch, large bright areas are brought down (where the large-scale brightness is above 0.55), so a burnt-out core gets room while its fine detail stays. The same setting for every line keeps their ratios. Only for targets with a very bright core (M42, Lagoon, Eta Carinae…); on most nebulae it only flattens the image. Strong settings can leave a dark rim around a bright core."))
+            SliderRow(label: LS("Strength"), value: $pipe.settings.stretch.coreStrength, range: 0...1, format: "%.2f")
+                .disabled(!pipe.settings.stretch.compressCores)
+        } header: {
+            Text(LS("Bright cores"))
+        }
         // the settings follow the line shown in the preview
         .onAppear { if stretchLines.contains(pipe.selectedItem) { stretchLine = pipe.selectedItem } }
         .onChange(of: pipe.selectedItem) { (v: String) in
@@ -2430,6 +2755,7 @@ struct Inspector: View {
     @ViewBuilder
     private var denoiseSettings: some View {
         Section {
+            toolLinkRows(.denoise)
             IToggle("Run noise reduction", isOn: $pipe.settings.nxtEnabled)
             IPicker("Method", selection: $pipe.settings.denoiseMethod) {
                 ForEach(DenoiseMethod.allCases) { Text(LS($0.rawValue)).tag($0) }
@@ -2438,7 +2764,7 @@ struct Inspector: View {
         } header: {
             Text(LS("Noise reduction"))
         } footer: {
-            Text(LS("After running, switch Before / After above the preview."))
+            Text(toolFooter(.denoise))
         }
         switch pipe.settings.denoiseMethod {
         case .nxt:
@@ -2609,10 +2935,14 @@ struct Inspector: View {
                 PixelField(label: LS("Top"), value: $pipe.settings.crop.top).disabled(!pipe.settings.cropEnabled)
                 PixelField(label: LS("Right"), value: $pipe.settings.crop.right).disabled(!pipe.settings.cropEnabled)
                 PixelField(label: LS("Bottom"), value: $pipe.settings.crop.bottom).disabled(!pipe.settings.cropEnabled)
+                IPicker("Shape", selection: Binding(get: { pipe.settings.cropAspect }, set: { setCropAspect($0) })) {
+                    ForEach(CropAspect.allCases) { Text($0.title).tag($0) }
+                }
+                .disabled(!pipe.settings.cropEnabled)
             } header: {
                 Text(LS("DynamicCrop"))
             } footer: {
-                Text(LS("The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop."))
+                Text(LS("The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop: drag its inside to move it, an edge or a corner to resize it (on Before once the step has run). Shape keeps the frame's proportions."))
             }
             Section {
                 IPicker("Detect from", selection: $pipe.settings.cropSource) {

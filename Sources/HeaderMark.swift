@@ -15,6 +15,11 @@ struct HeaderMark: View {
     @State private var to: Int = 0
     @State private var start = Date.distantPast
     @State private var duration: Double = 1
+    /// When the last shooting star set off (after a long run), and its path.
+    @State private var meteorStart = Date.distantPast
+    @State private var meteorPath: (CGPoint, CGPoint) = (.zero, .zero)
+    @AppStorage("shootingStar") private var shootingStar = true
+    private static let meteorDuration = 1.1
 
     /// x, y (in a 200 × 28 box), radius, colour index (0 blue, 1 violet, 2 cyan, 3 white): one per step.
     static let dots: [(CGFloat, CGFloat, CGFloat, Int)] = [
@@ -57,6 +62,14 @@ struct HeaderMark: View {
         .help(LS("Nebulist {0}", Credits.shortVersion))
         .onAppear {
             from = Double(clampedStep); to = clampedStep; start = .distantPast
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nebulistLongRunDone).receive(on: RunLoop.main)) { _ in
+            // one at a time: a process that ends right after another (or an Apply after its preview) adds none
+            guard shootingStar, Date().timeIntervalSince(meteorStart) > Self.meteorDuration + 0.8 else { return }
+            // from somewhere along the top towards the lower left, a little different each time
+            let x0 = CGFloat.random(in: 120...195), drop = CGFloat.random(in: 14...20)
+            meteorPath = (CGPoint(x: x0, y: 3), CGPoint(x: x0 - 70, y: 3 + drop))
+            meteorStart = Date()
         }
         .onChange(of: step) { newStep in
             // the new step from the change itself: `self.step` can still hold the previous one here,
@@ -128,6 +141,22 @@ struct HeaderMark: View {
                 let rect = CGRect(x: pts[i].x - r, y: pts[i].y - r, width: 2 * r, height: 2 * r)
                 let o = fade(pts[i].x) + (1 - fade(pts[i].x)) * w
                 ctx.fill(Path(ellipseIn: rect), with: .color(c.opacity(o)))
+            }
+
+            // a shooting star after a long run: a short bright head with a fading tail, once
+            let mt = date.timeIntervalSince(meteorStart) / Self.meteorDuration
+            if mt >= 0 && mt < 1 {
+                let e = 1 - pow(1 - mt, 2)                 // fast, then slowing
+                let (a, b) = meteorPath
+                let head = CGPoint(x: (a.x + (b.x - a.x) * CGFloat(e)) * sx, y: (a.y + (b.y - a.y) * CGFloat(e)) * sy)
+                let tailT = max(0, e - 0.35)
+                let tail = CGPoint(x: (a.x + (b.x - a.x) * CGFloat(tailT)) * sx, y: (a.y + (b.y - a.y) * CGFloat(tailT)) * sy)
+                let alpha = sin(mt * .pi)                  // fades in and out
+                var streak = Path(); streak.move(to: tail); streak.addLine(to: head)
+                ctx.stroke(streak, with: .linearGradient(Gradient(colors: [lc.opacity(0), lc.opacity(0.9 * alpha)]),
+                                                         startPoint: tail, endPoint: head), lineWidth: 1.1)
+                ctx.fill(Path(ellipseIn: CGRect(x: head.x - 1.3, y: head.y - 1.3, width: 2.6, height: 2.6)),
+                         with: .color(Color.white.opacity(alpha)))
             }
         }
     }

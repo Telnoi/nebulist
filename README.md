@@ -12,10 +12,37 @@ LRGB combination → Processing → Star composer → Signature builder → Soci
 
 ## Download
 
-**[⬇️ Download Nebulist 1.2.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.2.0/Nebulist-1.2.0-macOS-universal.tar.xz)**
+**[⬇️ Download Nebulist 1.3.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.3.0/Nebulist-1.3.0-macOS-universal.tar.xz)**
 (universal: Apple Silicon and Intel, macOS 13 Ventura or later)
 
 All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
+
+## What's new in 1.3
+
+- **Graphics-chip preview**: the full image is kept on the graphics chip and only the visible
+  part is drawn, as PixInsight does, in the workflow, Processing, the tool windows and the Star
+  composer. Fit and zoom are one view (no reloading, no jumps), and the display stretch and Live
+  stretch are applied while drawing, so their sliders respond at once.
+- **Background extraction against a sky survey** (new *Reference survey* method): the image is
+  plate-solved and compared with a survey of the same field, so faint nebulosity the survey shows
+  is kept, however large. Each line gets its own reference automatically: the Northern Sky
+  Narrowband Survey's Hα, [OIII] and [SII] maps, Finkbeiner's Hα map or DSS2. The gradient scale is
+  set from the field's own nebulosity, faint arcs the survey misses are protected, and a local
+  light-pollution dome is followed where no survey shows emission.
+- **Retouch**, a new Processing tool for the starless image: spot healing, star halo removal,
+  content-aware fill, clone stamp, and brushes for noise and colour blotches.
+- **Stretch**: a *Matched (LinearFit)* mode that brings OIII and SII to Hα's level before one
+  shared curve, each line with its own black point; optional *Compress bright cores*; and a
+  **clipping preview** (red at white, blue at black, with the share in the corner), also in
+  Curves, Vector Color Grading and Local Contrast & Texture (key C).
+- **Linked or per-line** deconvolution and noise reduction, as for the stretch.
+- **Projects**: the work folder moves into the project on the first save (no copy, nothing kept
+  twice), saving and opening are instant, *Compact Project* stores it compressed for archiving,
+  and work files take about a third of the space they did.
+- **Crop and framing** with handles and aspect presets; the Signature builder can rotate and crop.
+- **XISF** stacks open directly; the sky position under the pointer; wide blurs on the graphics
+  chip; a check for updates; and many fixes (Large scale no longer clips dark nebulae to black,
+  tool windows stay on the main window's desktop, and more).
 
 ## What's new in 1.2
 
@@ -95,9 +122,14 @@ The full list is in the app under **Settings → Version changelist**.
   result so you can go back without waiting again. Press Esc to stop anything.
 - **Narrowband and broadband**: SHO and HOO from dual-band, mono or three-plane stacks,
   bicolour from Hα+OIII alone, natural-colour RGB and HaRGB.
+- **Background extraction against a sky survey**: each line compared with a survey of the same
+  field (NSNS, Finkbeiner's Hα map or DSS2), so faint nebulosity is kept; or GraXpert, SyQon
+  DeepGradient or the built-in sample method.
 - **Processing tools**: NarrowbandNormalization (palettes and line balance), Curves,
-  Vector Color Grading, Local Contrast & Texture, Green Cast Removal, Noise Reduction, each
-  step undoable, with selections and a vector scope.
+  Vector Color Grading, Local Contrast & Texture, Green Cast Removal, Noise Reduction and
+  Retouch, each step undoable, with selections, a clipping preview and a vector scope.
+- **Fast, smooth preview**: the full image on the graphics chip, Fit and zoom in one view, the
+  sky position under the pointer.
 - **Match Reference**: picks tool settings that give your image the look of a reference
   image of the same object (for example from AstroBin).
 - **Star composer**: plate solving against Gaia DR3, true star colours (Gaia catalogue or
@@ -162,6 +194,10 @@ Your images stay on your computer. Nebulist only goes online for:
 - Gaia DR3 star queries for plate solving, star colours and colour calibration (ESA Gaia Archive, CDS VizieR or
   the GAVO Data Center), unless you use a local PixInsight Gaia database;
 - AstroBin searches in Match Reference, when you use them;
+- sky survey cut-outs of your image's field (DSS2, Finkbeiner's Hα map, the Northern Sky
+  Narrowband Survey) from CDS's hips2fits service, for the reference survey method of
+  background extraction;
+- a check for a newer release on GitHub, once a day (can be switched off in Settings);
 - the optional one-time download of the local AI model (from GitHub and Hugging Face);
 - the social media sites you open in step 14, where you sign in yourself. Nebulist never
   sees your passwords.

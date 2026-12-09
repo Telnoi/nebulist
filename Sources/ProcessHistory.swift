@@ -32,42 +32,35 @@ struct PackedDelta {
               a.pixels.count == b.pixels.count, !a.pixels.isEmpty else { return nil }
         let n = a.pixels.count, blk = block
         let m = (n + blk - 1) / blk
-        var datas = [Data](repeating: Data(), count: m)
-        var raws = [Bool](repeating: false, count: m)
+        var parts: [(Data, Bool)] = []
         a.pixels.withUnsafeBufferPointer { pa in
             b.pixels.withUnsafeBufferPointer { pb in
-                datas.withUnsafeMutableBufferPointer { db in
-                    raws.withUnsafeMutableBufferPointer { rb in
-                        guard let sa = pa.baseAddress, let sb = pb.baseAddress,
-                              let dOut = db.baseAddress, let rOut = rb.baseAddress else { return }
-                        DispatchQueue.concurrentPerform(iterations: m) { c in
-                            let s = c * blk, len = min(n, s + blk) - s
-                            var planes = [UInt8](repeating: 0, count: len * 4)
-                            var changed = false
-                            planes.withUnsafeMutableBufferPointer { pl in
-                                guard let p = pl.baseAddress else { return }
-                                for i in 0..<len {
-                                    let x = sa[s + i].bitPattern ^ sb[s + i].bitPattern
-                                    if x != 0 { changed = true }
-                                    p[i] = UInt8(truncatingIfNeeded: x)
-                                    p[len + i] = UInt8(truncatingIfNeeded: x >> 8)
-                                    p[2 * len + i] = UInt8(truncatingIfNeeded: x >> 16)
-                                    p[3 * len + i] = UInt8(truncatingIfNeeded: x >> 24)
-                                }
-                            }
-                            guard changed else { dOut[c] = Data(); rOut[c] = false; return }
-                            var dst = [UInt8](repeating: 0, count: planes.count + 4096)
-                            let w = compression_encode_buffer(&dst, dst.count, planes, planes.count, nil, COMPRESSION_LZ4)
-                            if w == 0 || w >= planes.count {
-                                dOut[c] = Data(planes); rOut[c] = true
-                            } else {
-                                dOut[c] = Data(dst[0..<w]); rOut[c] = false
-                            }
+                guard let sa = pa.baseAddress, let sb = pb.baseAddress else { return }
+                parts = Par.map(m) { c -> (Data, Bool) in
+                    let s = c * blk, len = min(n, s + blk) - s
+                    var planes = [UInt8](repeating: 0, count: len * 4)
+                    var changed = false
+                    planes.withUnsafeMutableBufferPointer { pl in
+                        guard let p = pl.baseAddress else { return }
+                        for i in 0..<len {
+                            let x = sa[s + i].bitPattern ^ sb[s + i].bitPattern
+                            if x != 0 { changed = true }
+                            p[i] = UInt8(truncatingIfNeeded: x)
+                            p[len + i] = UInt8(truncatingIfNeeded: x >> 8)
+                            p[2 * len + i] = UInt8(truncatingIfNeeded: x >> 16)
+                            p[3 * len + i] = UInt8(truncatingIfNeeded: x >> 24)
                         }
                     }
+                    guard changed else { return (Data(), false) }
+                    var dst = [UInt8](repeating: 0, count: planes.count + 4096)
+                    let w = compression_encode_buffer(&dst, dst.count, planes, planes.count, nil, COMPRESSION_LZ4)
+                    if w == 0 || w >= planes.count { return (Data(planes), true) }
+                    return (Data(dst[0..<w]), false)
                 }
             }
         }
+        guard parts.count == m else { return nil }
+        let datas = parts.map(\.0), raws = parts.map(\.1)
         return PackedDelta(width: a.width, height: a.height, channels: a.channels,
                            fromKey: fromKey ?? key(a), toKey: toKey ?? key(b),
                            count: n, blocks: datas, raw: raws)
@@ -80,12 +73,11 @@ struct PackedDelta {
         let blk = Self.block, n = count
         let blocks = self.blocks, raw = self.raw
         var ok = true
-        let lock = NSLock()
         out.pixels.withUnsafeMutableBufferPointer { po in
-            guard let base = po.baseAddress else { return }
-            DispatchQueue.concurrentPerform(iterations: blocks.count) { c in
+            guard let base = po.baseAddress else { ok = false; return }
+            let results = Par.map(blocks.count) { c -> Bool in
                 let d = blocks[c]
-                if d.isEmpty { return }
+                if d.isEmpty { return true }
                 let s = c * blk, len = min(n, s + blk) - s
                 var planes = [UInt8](repeating: 0, count: len * 4)
                 if raw[c] {
@@ -95,7 +87,7 @@ struct PackedDelta {
                         guard let sp = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
                         return compression_decode_buffer(&planes, planes.count, sp, d.count, nil, COMPRESSION_LZ4)
                     }
-                    if got != planes.count { lock.lock(); ok = false; lock.unlock(); return }
+                    if got != planes.count { return false }
                 }
                 planes.withUnsafeBufferPointer { pl in
                     guard let p = pl.baseAddress else { return }
@@ -104,7 +96,9 @@ struct PackedDelta {
                         base[s + i] = Float(bitPattern: base[s + i].bitPattern ^ x)
                     }
                 }
+                return true
             }
+            ok = !results.contains(false)
         }
         return ok ? out : nil
     }

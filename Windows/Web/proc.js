@@ -97,6 +97,7 @@ const TOOLS = [
   { id: "vectra", title: "Vector Color Grading", detail: "Hue and saturation per color vector, with vector scope", icon: "◔" },
   { id: "lct", title: "Local Contrast & Texture", detail: "Multiscale local contrast for fine texture and structure", icon: "⊞" },
   { id: "scnr", title: "Green Cast Removal", detail: "SCNR: takes out a green tint, keeps the other colors", icon: "❧" },
+  { id: "residue", title: "Star Residue Removal", detail: "Heals the star cores left by star removal, and spots you click", icon: "✚" },
 ];
 
 function procInit() {
@@ -259,6 +260,21 @@ const TOOL_UI = {
     SEC("Tone", [TR("Shadow point", "shadowPoint", 0, 1, 3), TR("Highlight reduction", "highlightReduction", 0.5, 4, 2), TR("Brightness", "brightness", 0.5, 4, 2)]),
     SEC("Bright colours", [TP("Protection", "protection", "protection"), TR("Shoulder knee", "knee", 0.5, 0.98, 2)]),
   ],
+  residue: () => {
+    const auto = () => !!tget("automatic");
+    return [
+      SEC("Automatic", [TT("Find residues automatically", "automatic"),
+        TR("Threshold", "threshold", 2, 20, 1, { when: auto }), TR("Max size", "maxSize", 1, 40, 0, { when: auto }),
+        TR("Roundness", "roundness", 0, 1, 2, { when: auto }), TR("Grow", "grow", 0, 3, 2, { when: auto })]),
+      SEC("Healing", [TP("Fill", "fill", "fill"), TT("Thorough", "thorough", { when: () => tget("fill") !== "Smooth" }), TR("Noise", "noise", 0, 1.5, 2, { when: () => tget("fill") === "Smooth" }),
+        TR("Feather", "feather", 0, 10, 1)]),
+      SEC("Heal by hand", [TR("Brush", "brush", 2, 60, 0), { type: "spots" }]),
+      SEC("Limits", [TT("Enable Range Limiting", "rangeEnabled", { when: auto }),
+        TR("Range Min", "rangeMin", 0, 1, 3, { when: () => auto() && tget("rangeEnabled") }),
+        TR("Range Max", "rangeMax", 0, 1, 3, { when: () => auto() && tget("rangeEnabled") }),
+        TR("Feather", "rangeFeather", 0, 1, 3, { when: () => auto() && tget("rangeEnabled") })]),
+    ];
+  },
   vectra: () => [
     SEC("", [{ type: "vtoggles" }]),
     SEC("Dark & bright areas", [TR("Recovery", "recovery", -100, 100, 0)]),
@@ -273,7 +289,15 @@ const VNAMES = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
 const VCOL = ["#ef5a5a", "#e8d24a", "#5fc46a", "#4ad3e0", "#4a8cf0", "#d65ad6"];
 
 function twInit() {
-  twViewer = new Viewer($("twViewer"), { onClick: (x, y) => { if (TW && TW.picking) vectraPick(x, y); } });
+  twViewer = new Viewer($("twViewer"), { onClick: (x, y) => {
+    if (!TW || !TW.picking) return;
+    if (TW.tool === "vectra") vectraPick(x, y);
+    else if (TW.tool === "residue") {
+      // each click heals a spot of the brush size; healing stays on for the next click
+      TW.params.spots = (TW.params.spots || []).concat([{ x, y, r: TW.params.brush || 8 }]);
+      twChanged();
+    }
+  } });
   $("twClose").onclick = closeTool;
   $("twApply").onclick = applyTool;
   $("twUndo").onclick = async () => { twSetState(await postJSON("/api/tool/undo", { tool: TW.tool })); twAfterHistory(); };
@@ -349,17 +373,30 @@ async function twPreview() {
   $("twBusy").classList.remove("hidden");
   const orig = $("twOriginal").checked;
   const path = orig ? "/api/tool/before" : TW.mask ? "/api/tool/mask" : "/api/tool/preview";
-  $("twLabel").textContent = orig ? "Original" : TW.mask ? "Mask (white = applied)" : "Preview";
+  $("twLabel").textContent = orig ? "Original" : TW.mask ? (TW.tool === "residue" ? "Mask (white = healed)" : "Mask (white = applied)") : "Preview";
   const r = await post(path, { tool: TW.tool, params: twParams() });
   if (seq !== twSeq) return;
   $("twBusy").classList.add("hidden");
   if (!r.ok) { twViewer.show(null); return; }
+  if (TW.tool === "residue" && !orig && !TW.mask) {
+    const f = r.headers.get("X-Found");
+    if (f !== null) note(TW.params.automatic ? (f === "1" ? "1 residue found in the preview." : `${f} residues found in the preview.`) : "");
+  }
   twViewer.show(await r.blob(), null);
 }
 
 function twBuildBar() {
   const bar = $("twBar"); bar.innerHTML = "";
-  const hasMask = ["curves", "vectra", "lct"].includes(TW.tool);
+  const hasMask = ["curves", "vectra", "lct", "residue"].includes(TW.tool);
+  if (TW.tool === "residue") {
+    const b = document.createElement("button"); b.className = "btn small"; b.id = "twPick"; b.textContent = "✚ Heal spots by clicking";
+    b.title = "While on, every click in the preview heals a spot of the brush size. Click again to stop, or press Esc.";
+    b.onclick = () => {
+      TW.picking = !TW.picking; twViewer.picking = TW.picking; b.classList.toggle("primary", TW.picking);
+      b.textContent = TW.picking ? "✚ Click spots in the image…" : "✚ Heal spots by clicking"; twViewer.layout();
+    };
+    bar.appendChild(b);
+  }
   if (TW.tool === "vectra") {
     const b = document.createElement("button"); b.className = "btn small"; b.id = "twPick"; b.textContent = "✎ Pick color";
     b.title = "Click a spot in the preview: the vector that controls its color is shown (and linked / masked when those switches are on)";
@@ -441,6 +478,16 @@ function twControl(it) {
     M.onchange = () => { TW.autoMask = M.checked; localStorage.setItem("vectraAutoMask", M.checked); if (!M.checked) tset("rangeEnabled", false); else note("Automatic masking: pick a spot in the preview (Pick color)."); };
     C.onchange = () => { tset("colourRange.enabled", C.checked); if (C.checked && TW.rangeHue != null) tset("colourRange.center", Math.round(TW.rangeHue)); };
     d._upd = () => { L.checked = TW.autoLink; M.checked = TW.autoMask; C.checked = !!tget("colourRange.enabled"); };
+  } else if (it.type === "spots") {
+    d.style.gap = "8px";
+    d.innerHTML = '<span class="name"></span><button class="btn small">Remove last</button><button class="btn small">Clear</button>';
+    const [lbl, last, clear] = [d.children[0], d.children[1], d.children[2]];
+    last.onclick = () => { TW.params.spots = (TW.params.spots || []).slice(0, -1); twChanged(); };
+    clear.onclick = () => { TW.params.spots = []; twChanged(); };
+    d._upd = () => {
+      const n = (TW.params.spots || []).length;
+      lbl.textContent = `Spots by hand: ${n}`; last.disabled = !n; clear.disabled = !n;
+    };
   } else if (it.type === "vectors") {
     d.style.flexDirection = "column"; d.style.alignItems = "stretch"; d.style.padding = "0";
     vectorPanel(d);

@@ -126,6 +126,7 @@ enum BackgroundMethod: String, Codable, CaseIterable, Identifiable {
     case graxpert = "GraXpert (AI)"
     case graxpertSampleFree = "GraXpert (sample-free)"
     case deepGradient = "SyQon DeepGradient"
+    case reference = "Reference survey (DSS2 or Hα map)"
     case native = "Nebulist (built-in, samples)"
     var id: String { rawValue }
     var usesGraXpert: Bool { self == .graxpert || self == .graxpertSampleFree }
@@ -135,6 +136,7 @@ enum BackgroundMethod: String, Codable, CaseIterable, Identifiable {
         case .graxpert: return LS("GraXpert AI")
         case .graxpertSampleFree: return LS("GraXpert sample-free")
         case .deepGradient: return LS("SyQon DeepGradient")
+        case .reference: return LS("Reference survey")
         case .native: return LS("Built-in (samples)")
         }
     }
@@ -207,6 +209,72 @@ enum DenoiseMethod: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// The deconvolution settings of one line.
+struct DeconvSet: Codable, Equatable {
+    var bxtEnabled = true
+    var bxtArgs = ""
+    var bxt = RCSettings()
+    var deconvMethod: DeconvolutionMethod = .bxt
+    var graxpertDeconvMode = "both"
+    var graxpertDeconvStrength = 0.5
+    var graxpertDeconvPSF = 0.3
+    var parallaxModel = "parallax-nano"
+    var parallaxFamily = "aesthetics"
+    var parallaxCorrection = true
+    var parallaxReduction = false
+    var parallaxReductionLevel = 5.0
+    var parallaxDeblur = true
+    var parallaxDeblurStrength = 0.5
+}
+
+/// The noise reduction settings of one line.
+struct DenoiseSet: Codable, Equatable {
+    var nxtEnabled = true
+    var nxtArgs = ""
+    var nxt = RCSettings()
+    var denoiseMethod: DenoiseMethod = .nxt
+    var graxpertDenoiseStrength = 0.5
+    var prismModel = "prism-essential"
+    var prismApplication = 1.0
+}
+
+extension PipelineSettings {
+    /// The deconvolution settings in use (those of the line being edited when not linked).
+    var deconvSet: DeconvSet {
+        get {
+            DeconvSet(bxtEnabled: bxtEnabled, bxtArgs: bxtArgs, bxt: bxt, deconvMethod: deconvMethod,
+                      graxpertDeconvMode: graxpertDeconvMode, graxpertDeconvStrength: graxpertDeconvStrength,
+                      graxpertDeconvPSF: graxpertDeconvPSF, parallaxModel: parallaxModel, parallaxFamily: parallaxFamily,
+                      parallaxCorrection: parallaxCorrection, parallaxReduction: parallaxReduction,
+                      parallaxReductionLevel: parallaxReductionLevel, parallaxDeblur: parallaxDeblur,
+                      parallaxDeblurStrength: parallaxDeblurStrength)
+        }
+        set {
+            bxtEnabled = newValue.bxtEnabled; bxtArgs = newValue.bxtArgs; bxt = newValue.bxt
+            deconvMethod = newValue.deconvMethod; graxpertDeconvMode = newValue.graxpertDeconvMode
+            graxpertDeconvStrength = newValue.graxpertDeconvStrength; graxpertDeconvPSF = newValue.graxpertDeconvPSF
+            parallaxModel = newValue.parallaxModel; parallaxFamily = newValue.parallaxFamily
+            parallaxCorrection = newValue.parallaxCorrection; parallaxReduction = newValue.parallaxReduction
+            parallaxReductionLevel = newValue.parallaxReductionLevel; parallaxDeblur = newValue.parallaxDeblur
+            parallaxDeblurStrength = newValue.parallaxDeblurStrength
+        }
+    }
+
+    /// The noise reduction settings in use (those of the line being edited when not linked).
+    var denoiseSet: DenoiseSet {
+        get {
+            DenoiseSet(nxtEnabled: nxtEnabled, nxtArgs: nxtArgs, nxt: nxt, denoiseMethod: denoiseMethod,
+                       graxpertDenoiseStrength: graxpertDenoiseStrength, prismModel: prismModel,
+                       prismApplication: prismApplication)
+        }
+        set {
+            nxtEnabled = newValue.nxtEnabled; nxtArgs = newValue.nxtArgs; nxt = newValue.nxt
+            denoiseMethod = newValue.denoiseMethod; graxpertDenoiseStrength = newValue.graxpertDenoiseStrength
+            prismModel = newValue.prismModel; prismApplication = newValue.prismApplication
+        }
+    }
+}
+
 struct PipelineSettings: Codable, Equatable {
     var cropEnabled = true
     var crop = CropRect()
@@ -222,6 +290,8 @@ struct PipelineSettings: Codable, Equatable {
     var cropMinCoverage = 70.0
     /// HO only: how far in from each border the noise profile searches (px).
     var cropSearchDepth = 400
+    /// The shape the crop frame keeps when its handles are dragged.
+    var cropAspect: CropAspect = .free
 
     var backgroundEnabled = true
     var backgroundMethod: BackgroundMethod = .graxpert
@@ -231,6 +301,8 @@ struct PipelineSettings: Codable, Equatable {
     var graxpertSampleFree = GraxpertSampleFree()
     /// Built-in sample-based background extraction.
     var nativeBG = NativeBGParams()
+    /// Gradient correction against a reference survey (Finkbeiner's Hα map).
+    var referenceBG = ReferenceBGParams()
     /// GraXpert: use the graphics chip for its AI models.
     var graxpertGPU = true
     /// GraXpert: image tiles processed at once (denoising and deconvolution).
@@ -260,6 +332,16 @@ struct PipelineSettings: Codable, Equatable {
     var graxpertDenoiseStrength = 0.5
     var prismModel = "prism-essential"
     var prismApplication = 1.0
+
+    /// Deconvolution and noise reduction: one set of settings for all lines (linked), or one per line.
+    /// Not linked, the settings above are those of the line being edited (`deconvLine`, `denoiseLine`);
+    /// the other lines' are kept in `lineDeconv` / `lineDenoise`.
+    var linkDeconv = true
+    var linkDenoise = true
+    var deconvLine = ""
+    var denoiseLine = ""
+    var lineDeconv: [String: DeconvSet] = [:]
+    var lineDenoise: [String: DenoiseSet] = [:]
 
     var stretch = Stretch.Params()
     /// Stretch settings of each narrowband line (S, H, O) when the lines are not linked.
@@ -305,10 +387,12 @@ struct PipelineSettings: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case cropEnabled, crop, cropMargin, cropSource, cropCheckChannels, cropNoiseProfile, cropMinCoverage, cropSearchDepth
-        case backgroundEnabled, graxpertSmoothing, graxpertCorrection, graxpertAIVersion, graxpertSampleFree, nativeBG
+        case cropAspect
+        case backgroundEnabled, graxpertSmoothing, graxpertCorrection, graxpertAIVersion, graxpertSampleFree, nativeBG, referenceBG
         case bxtEnabled, bxtArgs, bxt, nxtEnabled, nxtArgs, nxt, stretch, starMethod, sxtArgs, syqonDevice
         case blueWeight, greenWeight, o1Weight, lrgb, outputName, tools, workFolder
         case autoGreenBlue, oCombine, alignInputs, forceLinear, lineStretch
+        case linkDeconv, linkDenoise, deconvLine, denoiseLine, lineDeconv, lineDenoise
         case colourCalibration, colourWhite, greenRemoval, haIntoRGB, haStrength
         case backgroundMethod, graxpertGPU, graxpertBatch
         case deconvMethod, graxpertDeconvMode, graxpertDeconvStrength, graxpertDeconvPSF
@@ -331,11 +415,13 @@ struct PipelineSettings: Codable, Equatable {
         cropNoiseProfile = v(.cropNoiseProfile, d.cropNoiseProfile)
         cropMinCoverage = v(.cropMinCoverage, d.cropMinCoverage)
         cropSearchDepth = v(.cropSearchDepth, d.cropSearchDepth)
+        cropAspect = v(.cropAspect, d.cropAspect)
         backgroundEnabled = v(.backgroundEnabled, d.backgroundEnabled)
         graxpertSmoothing = v(.graxpertSmoothing, d.graxpertSmoothing)
         graxpertCorrection = v(.graxpertCorrection, d.graxpertCorrection)
         graxpertAIVersion = v(.graxpertAIVersion, d.graxpertAIVersion)
         graxpertSampleFree = v(.graxpertSampleFree, d.graxpertSampleFree)
+        referenceBG = v(.referenceBG, d.referenceBG)
         nativeBG = v(.nativeBG, d.nativeBG)
         bxtEnabled = v(.bxtEnabled, d.bxtEnabled)
         bxtArgs = v(.bxtArgs, d.bxtArgs)
@@ -355,6 +441,12 @@ struct PipelineSettings: Codable, Equatable {
         alignInputs = v(.alignInputs, d.alignInputs)
         forceLinear = v(.forceLinear, d.forceLinear)
         lineStretch = v(.lineStretch, d.lineStretch)
+        linkDeconv = v(.linkDeconv, d.linkDeconv)
+        linkDenoise = v(.linkDenoise, d.linkDenoise)
+        deconvLine = v(.deconvLine, d.deconvLine)
+        denoiseLine = v(.denoiseLine, d.denoiseLine)
+        lineDeconv = v(.lineDeconv, d.lineDeconv)
+        lineDenoise = v(.lineDenoise, d.lineDenoise)
         colourCalibration = v(.colourCalibration, d.colourCalibration)
         colourWhite = v(.colourWhite, d.colourWhite)
         greenRemoval = v(.greenRemoval, d.greenRemoval)
@@ -429,6 +521,39 @@ struct DracoLayer: Identifiable, Equatable {
 
 @MainActor
 final class Pipeline: ObservableObject {
+    /// Where the lines' pixels lie on the sky (for the position under the pointer): from step 4's
+    /// reference method, the Star composer, or solved once for the readout. `size`: the image it was
+    /// solved on (the same field as every result from Crop on, at that size).
+    @Published var skySolution: (solution: PlateSolution, size: CGSize)?
+    private var skySolveKey: String?
+
+    /// Solves the first line once, quietly, when the pointer readout needs a solution and none exists.
+    func ensureSkySolution() {
+        // the first line's earliest result still on disk (Generate S, H, O's files may have been left out)
+        guard skySolution == nil, !running, let item = items(.extract).first,
+              let url = [Stage.extract, .background, .colour, .deconvolution, .denoise].lazy
+                .compactMap({ self.output($0, item) })
+                .first(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return }
+        let key = url.path
+        guard skySolveKey != key else { return }
+        skySolveKey = key
+        Task { [self] in
+            do {
+                let img = try await Task.detached { try FITS.read(url) }.value
+                let sol = try await PlateSolver.solve(image: img, hints: SolveHints.from(header: img.header), log: { _ in })
+                guard skySolveKey == key else { return }
+                skySolution = (sol, CGSize(width: img.width, height: img.height))
+                addLog("Plate solved for the sky position under the pointer: \(sol.summary)")
+            } catch {
+                addLog("Sky position under the pointer: plate solving failed (\(error.localizedDescription)); it needs RA and DEC in the stack's header.")
+            }
+        }
+    }
+
+    func clearSkySolution() {
+        skySolution = nil
+        skySolveKey = nil
+    }
     /// Kept for older callers; loading no longer has modes (every file becomes one or more sources).
     @Published var inputMode: InputMode = .combined
 
@@ -437,6 +562,7 @@ final class Pipeline: ObservableObject {
         didSet {
             guard oldValue != sources else { return }
             if !restoringProject {
+                workDirOverride = nil             // new stacks: no longer the open project's folder
                 settings.crop = CropRect()        // another set of stacks: detect the edges again
                 clearLaterResults(.input)         // Processing and the Star composer held the previous image
             }
@@ -619,7 +745,7 @@ final class Pipeline: ObservableObject {
             return
         }
         guard StackFile.isStack(url) else {
-            addLog("“\(url.lastPathComponent)” is not a FITS or TIFF file or a project.")
+            addLog("“\(url.lastPathComponent)” is not a FITS, XISF or TIFF file or a project.")
             return
         }
         assign(urls: [url])
@@ -682,6 +808,30 @@ final class Pipeline: ObservableObject {
     private var previewCache: [String: AstroImage] = [:]
     /// The last three full-resolution images shown while zoomed (S, H, O for the live combination).
     private var fullCache: [(key: String, image: AstroImage)] = []
+    /// Pixel size of result files, read from their headers (key: path, size and date of the file).
+    private var pixelSizes: [String: CGSize] = [:]
+
+    /// The real pixel size of a step's result (from its file), or nil when it has none yet.
+    func pixelSize(_ stage: Stage, _ item: String) -> CGSize? {
+        guard let url = output(stage, item) else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let stamp = "\((attrs?[.size] as? NSNumber)?.intValue ?? 0)|\((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        let key = url.path + "|" + stamp
+        if let s = pixelSizes[key] { return s }
+        guard url.pathExtension.lowercased().hasPrefix("fit"),
+              let h = try? FITS.hdus(url).first(where: { $0.isImage }) else { return nil }
+        let s = CGSize(width: h.fullWidth, height: h.fullHeight)
+        if pixelSizes.count > 200 { pixelSizes.removeAll() }
+        pixelSizes[key] = s
+        return s
+    }
+    /// Preview keys, least recently used first.
+    private var previewOrder: [String] = []
+    private static let fullCacheLimit = max(Int64(1) << 30, Int64(ProcessInfo.processInfo.physicalMemory / 5))
+    private static let previewCacheLimit = max(Int64(256) << 20, Int64(ProcessInfo.processInfo.physicalMemory / 24))
+    private static func bytes(_ images: [AstroImage]) -> Int64 {
+        images.reduce(Int64(0)) { $0 + Int64($1.pixels.count) * 4 }
+    }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "pipelineSettings"),
@@ -729,7 +879,12 @@ final class Pipeline: ObservableObject {
     /// Folder of the input file(s): default place for results.
     var inputFolder: URL? { sources.first?.url.deletingLastPathComponent() }
 
+    /// While a saved project is open: its own work folder (in the app's caches), so working on it does
+    /// not fill the project folder; Save writes the results into the project, compressed.
+    var workDirOverride: URL?
+
     var workDir: URL? {
+        if let o = workDirOverride { return o }
         let custom = settings.workFolder.trimmingCharacters(in: .whitespaces)
         if !custom.isEmpty {
             // One subfolder per image, named after the (first) input file.
@@ -897,12 +1052,15 @@ final class Pipeline: ObservableObject {
     func resetAll() {
         // every cached preview (here and in the views) belonged to the previous stacks
         outputRevision += 1
+        clearSkySolution()
         for s in Stage.allCases { states[s] = .pending }
+        droppedKeys = []
         // the signed image belonged to the previous file
         SignatureModel.shared.reset()
         SocialModel.shared.reset()
         outputs = [:]
         previewCache = [:]
+        previewOrder = []
         fullCache = []
         finalFile = nil
     }
@@ -928,6 +1086,18 @@ final class Pipeline: ObservableObject {
         var selectedStage: Stage
     }
 
+    /// The work folder moved (into a saved project): results that pointed into it point to the new place.
+    func relocate(from old: URL, to new: URL) {
+        let o = old.standardizedFileURL.path, n = new.standardizedFileURL.path
+        func map(_ u: URL) -> URL {
+            let p = u.standardizedFileURL.path
+            guard p.hasPrefix(o + "/") else { return u }
+            return URL(fileURLWithPath: n + p.dropFirst(o.count))
+        }
+        outputs = outputs.mapValues(map)
+        finalFile = finalFile.map(map)
+    }
+
     func projectState() -> ProjectState {
         var done: [Stage] = [], skipped: [Stage] = []
         for (st, v) in states {
@@ -942,6 +1112,7 @@ final class Pipeline: ObservableObject {
     func restoreProject(_ p: ProjectState) {
         restoringProject = true
         defer { restoringProject = false }
+        droppedKeys = []
         settings = p.settings
         let missing = p.sources.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
         for m in missing { addLog("The stack \(m.url.path) is not there any more; the saved results are still available.") }
@@ -957,6 +1128,49 @@ final class Pipeline: ObservableObject {
         outputRevision += 1
         selectedStage = p.selectedStage
         selectedItem = items(p.selectedStage).first ?? ""
+    }
+
+    /// Results a saved project left out because they are quick to make again exactly (the input copies,
+    /// Crop, the lines, the stretch and the background models): made again in order after opening, in
+    /// the project's work folder, without changing anything else. The other results came with the project.
+    func rebuildMissing(_ keys: [String]) async {
+        let missing = keys.filter { outputs[$0] == nil }
+        guard !missing.isEmpty, !running, inputsReady else { return }
+        func stageOf(_ k: String) -> Stage? { Int(k.split(separator: "|").first ?? "").flatMap(Stage.init(rawValue:)) }
+        let isModel: (String) -> Bool = { $0.hasSuffix(" background") }
+        let stages = Set(missing.filter { !isModel($0) }.compactMap(stageOf)).sorted()
+        running = true
+        let job = Jobs.shared.begin(LS("Restoring the workflow's results"))
+        let kept = states
+        defer {
+            states = kept
+            running = false
+            Jobs.shared.end(job)
+        }
+        addLog("Making the results the project left out again (quick steps: \(stages.map(\.title).joined(separator: ", ")))…")
+        for stage in stages {
+            do {
+                try await run(stage)
+            } catch {
+                addLog("✖ \(stage.title) could not be made again: \(error.localizedDescription). Run it again to continue from it.")
+                return
+            }
+        }
+        for k in missing where isModel(k) {
+            let parts = k.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let st = stageOf(k), let work = workDir else { continue }
+            let item = String(parts[1].dropLast(" background".count))
+            guard let before = output(.extract, item), let after = output(st, item) else { continue }
+            let out = work.appendingPathComponent("03_model_\(item.replacingOccurrences(of: " ", with: "_")).fits")
+            do {
+                try await Self.backgroundModel(before: before, after: after, to: out)
+                await Task.detached { Pipeline.storeSmall(out) }.value
+                store(st, "\(item) background", out)
+            } catch {
+                addLog("The background model of \(item) could not be made again: \(error.localizedDescription)")
+            }
+        }
+        addLog("✔ The workflow's results are complete again.")
     }
 
     /// A pending "process again?" question.
@@ -989,6 +1203,8 @@ final class Pipeline: ObservableObject {
     /// files in the work folder moved to the Trash, and Processing, Star composer and Signature builder
     /// cleared), so nothing left over from the old result is used further down.
     func invalidate(after stage: Stage) {
+        // a new crop or new lines: the field may have moved
+        if stage < .extract { clearSkySolution() }
         let work = workDir?.standardizedFileURL.path
         for (k, url) in outputs {
             guard let n = Int(k.split(separator: "|").first ?? ""), n > stage.rawValue else { continue }
@@ -999,6 +1215,7 @@ final class Pipeline: ObservableObject {
             }
         }
         for s in Stage.allCases where s > stage { states[s] = .pending }
+        droppedKeys = droppedKeys.filter { (Self.stageOfKey($0) ?? .input) <= stage }
         previewCache = previewCache.filter { (Int($0.key.split(separator: "|").first ?? "") ?? 0) <= stage.rawValue }
         fullCache.removeAll { (Int($0.key.split(separator: "|").first ?? "") ?? 0) > stage.rawValue }
         outputRevision += 1
@@ -1061,6 +1278,7 @@ final class Pipeline: ObservableObject {
         var end = requestedEnd
         while let next = Stage(rawValue: end.rawValue + 1), next <= .combine, notApplicable(next) { end = next }
         let first = startStage
+        let previous = outputs
         for s in Stage.allCases where s >= first && s <= end { states[s] = .pending }
         for k in outputs.keys where (Int(k.split(separator: "|").first ?? "") ?? 0) >= first.rawValue && first != .input {
             outputs[k] = nil
@@ -1073,6 +1291,15 @@ final class Pipeline: ObservableObject {
         task = Task { [weak self] in
             guard let self else { Jobs.shared.end(job); return }
             defer { Jobs.shared.end(job) }
+            // results left out to save space that this run starts from: made again first
+            do {
+                try await self.rebuildDropped(before: first)
+            } catch {
+                self.addLog("✖ The earlier results could not be made again: \(error.localizedDescription)")
+                self.running = false
+                self.currentStage = nil
+                return
+            }
             for stage in Stage.allCases where stage >= first && stage <= end {
                 if Task.isCancelled { break }
                 self.currentStage = stage
@@ -1081,6 +1308,7 @@ final class Pipeline: ObservableObject {
                 do {
                     try await self.run(stage)
                     if case .running = self.states[stage] ?? .pending { self.states[stage] = .done }
+                    await self.tidy(after: stage, previous: previous)
                     // a pass-through step is not shown on its own
                     if !self.notApplicable(stage) {
                         self.selectedStage = stage
@@ -1101,6 +1329,134 @@ final class Pipeline: ObservableObject {
     func cancel() {
         task?.cancel()
         addLog("Cancelling…")
+    }
+
+    // MARK: Keeping the work folder small
+
+    nonisolated static func stageOfKey(_ k: String) -> Stage? {
+        Int(k.split(separator: "|").first ?? "").flatMap(Stage.init(rawValue:))
+    }
+
+    /// Results of Load stacks, Crop and Generate S, H, O whose files were removed once a later step had
+    /// its result (made again exactly, in a moment, when a step or a view needs them).
+    @Published private(set) var droppedKeys: Set<String> = []
+
+    /// Results a saved project left out that are quick to make again: made when a step or view needs them.
+    func markDropped(_ keys: [String]) {
+        for k in keys where outputs[k] == nil { droppedKeys.insert(k) }
+    }
+
+    /// A plain copy of a compressed step file, for an external tool (they read plain FITS only).
+    private func plainInput(_ url: URL) async throws -> URL {
+        guard FITS.isCompressed(url) else { return url }
+        let plain = url.deletingLastPathComponent().appendingPathComponent("tmpplain_" + url.lastPathComponent)
+        try await Task.detached { try FITS.write(try FITS.read(url, normalize: false), to: plain) }.value
+        return plain
+    }
+
+    /// After a step has its result:
+    /// 1. the step's results of an earlier run that this run did not make again are removed (a switched
+    ///    method's files no longer pile up);
+    /// 2. the tools' raw outputs, once turned into results, and plain copies made for a tool, are removed;
+    /// 3. background models and the reference survey (smooth, worked out at about 512 px) are stored at
+    ///    1/8 size and scaled up when read;
+    /// 4. results no tool reads (noise reduction, star removal) are compressed without loss;
+    /// 5. once a step after Generate S, H, O is done, the files of Load stacks, Crop and Generate S, H, O
+    ///    are removed (made again exactly when needed).
+    func tidy(after stage: Stage, previous: [String: URL]) async {
+        let fm = FileManager.default
+        guard let workURL = workDir else { return }
+        let work = workURL.standardizedFileURL.path
+        func inWork(_ u: URL) -> Bool { u.standardizedFileURL.path.hasPrefix(work + "/") }
+        let current = Set(outputs.values.map { $0.standardizedFileURL.path })
+        for (k, u) in previous where Self.stageOfKey(k) == stage && inWork(u) && !current.contains(u.standardizedFileURL.path) {
+            try? fm.removeItem(at: u)
+        }
+        if let names = try? fm.contentsOfDirectory(atPath: workURL.path) {
+            for name in names where name.contains("_raw_") || name.hasPrefix("tmpplain_")
+                || name.hasPrefix("07_syqon_in_") || name.hasPrefix("07_syqon_out_") {
+                let u = workURL.appendingPathComponent(name)
+                if !current.contains(u.standardizedFileURL.path) { try? fm.removeItem(at: u) }
+            }
+        }
+        // files that are also an earlier step's result (a step passing its input on) are left as they are
+        let earlier = Set(outputs.filter { (Self.stageOfKey($0.key) ?? stage) < stage }.values.map { $0.standardizedFileURL.path })
+        var shrink: [URL] = [], pack: [URL] = []
+        for (k, u) in outputs where Self.stageOfKey(k) == stage && inWork(u) && !earlier.contains(u.standardizedFileURL.path) {
+            if k.hasSuffix(" background") || k.hasSuffix(" survey") { shrink.append(u) }
+            else if stage == .denoise || stage == .starRemoval { pack.append(u) }
+        }
+        if !shrink.isEmpty || !pack.isEmpty {
+            await Task.detached {
+                for u in shrink { Pipeline.storeSmall(u) }
+                for u in pack where !FITS.isCompressed(u) {
+                    guard let img = try? FITS.read(u, normalize: false) else { continue }
+                    try? ProjectCache.writePacked(img, to: u)
+                }
+            }.value
+        }
+        if stage > .extract { dropQuickFiles() }
+    }
+
+    /// A smooth image rewritten at 1/8 size (once).
+    nonisolated static func storeSmall(_ u: URL) {
+        guard let h = try? FITS.hdus(u).first(where: { $0.isImage }), !h.compressed,
+              h.fullWidth == h.width, h.fullHeight == h.height, h.width > 64,
+              let img = try? FITS.read(u, normalize: false) else { return }
+        let part = u.appendingPathExtension("part")
+        guard (try? FITS.writeSmall(img, to: part)) != nil else { try? FileManager.default.removeItem(at: part); return }
+        try? FileManager.default.removeItem(at: u)
+        try? FileManager.default.moveItem(at: part, to: u)
+    }
+
+    /// Removes the files of Load stacks, Crop and Generate S, H, O (only when the stacks are there to make
+    /// them again; never a stack itself, nor a file a later step uses as its own result).
+    private func dropQuickFiles() {
+        let fm = FileManager.default
+        guard let work = workDir?.standardizedFileURL.path,
+              activeSources.allSatisfy({ fm.fileExists(atPath: $0.url.path) }) else { return }
+        let quick: Set<Stage> = [.input, .crop, .extract]
+        for (k, url) in outputs {
+            guard let st = Self.stageOfKey(k), quick.contains(st) else { continue }
+            let p = url.standardizedFileURL.path
+            guard p.hasPrefix(work + "/"), fm.fileExists(atPath: url.path) else { continue }
+            let usedLater = outputs.contains { o in
+                (Self.stageOfKey(o.key).map { !quick.contains($0) } ?? false) && o.value.standardizedFileURL.path == p
+            }
+            if usedLater { continue }
+            try? fm.removeItem(at: url)
+            droppedKeys.insert(k)
+        }
+    }
+
+    /// Makes the left-out results of the steps before `first` again (inside a run; step states kept).
+    private func rebuildDropped(before first: Stage) async throws {
+        // the steps this run makes anyway are not made twice
+        droppedKeys = droppedKeys.filter { (Self.stageOfKey($0) ?? .input) < first }
+        let keys = droppedKeys
+        guard !keys.isEmpty else { return }
+        for k in keys { outputs[k] = nil }
+        droppedKeys = []
+        let stages = Set(keys.compactMap(Self.stageOfKey)).sorted()
+        let kept = states
+        defer { states = kept }
+        addLog("Making \(stages.map(\.title).joined(separator: ", ")) again (left out to save space)…")
+        for st in stages { try await run(st) }
+    }
+
+    /// Makes left-out results again for a view that shows them (Crop, Generate S, H, O, the background
+    /// step's before view and samples).
+    func restoreDropped() async {
+        guard !running, !droppedKeys.isEmpty, inputsReady else { return }
+        running = true
+        let job = Jobs.shared.begin(LS("Restoring the workflow's results"))
+        defer {
+            running = false
+            Jobs.shared.end(job)
+        }
+        do { try await rebuildDropped(before: .background) } catch {
+            addLog("✖ The earlier results could not be made again: \(error.localizedDescription)")
+        }
     }
 
     private func setProgress(_ stage: Stage, _ p: Double) {
@@ -1156,6 +1512,9 @@ final class Pipeline: ObservableObject {
 
     private func run(_ stage: Stage) async throws {
         guard inputsReady, let work = workDir, let inFolder = inputFolder else { return }
+        // a link left where an earlier work folder moved into a saved project: a new session must not
+        // write into that project
+        if workDirOverride == nil && WorkCache.isLink(work) { try? FileManager.default.removeItem(at: work) }
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         WorkCache.register(work)
         let s = settings
@@ -1261,11 +1620,45 @@ final class Pipeline: ObservableObject {
             }
 
         case .background:
-            let stacks = self.stacks
+            var stacks = self.stacks
             let enabled = s.backgroundEnabled && !inputStretched
+            let refMode = enabled && s.backgroundMethod == .reference
+            let survey = s.referenceBG.survey
+            /// The method each line gets: with the reference survey, the lines it has a band for use it,
+            /// the others their own.
+            func method(_ item: String) -> BackgroundMethod {
+                guard s.backgroundMethod == .reference else { return s.backgroundMethod }
+                if ReferenceGradient.bands(for: item, survey: survey) != nil { return .reference }
+                switch s.referenceBG.otherLines {
+                case .graxpert: return .graxpert
+                case .graxpertSampleFree: return .graxpertSampleFree
+                case .native: return .native
+                case .haGuided: return stacks.contains(Line.H.rawValue) ? .reference : s.referenceBG.fallback.method
+                }
+            }
+            // Hα first: the other lines may follow its corrected image
+            if refMode, let h = stacks.firstIndex(of: Line.H.rawValue) { stacks.insert(stacks.remove(at: h), at: 0) }
+            var refSolution: PlateSolution?
+            var correctedHa: (values: [Float], size: (Int, Int))?
+            if refMode && stacks.contains(where: { method($0) == .reference }), let first = stacks.first {
+                // solved once, on Hα if there is one (it comes first), for every line
+                let hURL = try require(.extract, first)
+                let hImg = try await Task.detached { try FITS.read(hURL) }.value
+                do {
+                    refSolution = try await PlateSolver.solve(image: hImg, hints: SolveHints.from(header: hImg.header), log: logger)
+                    if let sol = refSolution {
+                        addLog("Plate solved for the reference: \(sol.summary)")
+                        skySolution = (sol, CGSize(width: hImg.width, height: hImg.height))
+                    }
+                } catch {
+                    addLog("⚠︎ Plate solving failed (\(error.localizedDescription)): the lines get \(s.referenceBG.fallback.title) instead of the reference.")
+                }
+            } else if refMode {
+                addLog("The reference survey has no band for these lines; they get \(s.referenceBG.otherLines.title).")
+            }
             // Built-in method: the sample positions of each line (shared by all lines unless switched off)
             var nativeSamples: [String: [BGSample]] = [:]
-            if enabled && s.backgroundMethod == .native {
+            if enabled && stacks.contains(where: { method($0) == .native }) {
                 let p = s.nativeBG
                 if p.placement == .manual {
                     for item in stacks { nativeSamples[item] = p.manual[p.key(item)] ?? [] }
@@ -1282,11 +1675,134 @@ final class Pipeline: ObservableObject {
             for (i, item) in stacks.enumerated() {
                 let input = try require(.extract, item)
                 if !enabled { store(.background, item, input); continue }
-                switch s.backgroundMethod {
+                var m = method(item)
+                // without a plate solution (or the Hα result to follow) the reference cannot be used
+                // the references to try, best first (Automatic: the line's own NSNS map, Finkbeiner, DSS2)
+                let candidates = ReferenceGradient.candidates(for: item, survey: survey, dec: refSolution?.centerDec)
+                if m == .reference && (refSolution == nil || (candidates.isEmpty && correctedHa == nil)) { m = s.referenceBG.fallback.method }
+                var refResult: ReferenceGradient.Result?
+                var refHeader: [String] = []
+                if m == .reference, let sol = refSolution {
+                    let img = try await Task.detached { try FITS.read(input) }.value
+                    refHeader = img.header
+                    let (scaleWork, f) = ReferenceGradient.workScale(sol, width: img.width, height: img.height)
+                    // no survey band for this line: the corrected Hα line as its guide (Hα-guided)
+                    let attempts: [[[ReferenceGradient.Band]]?] = candidates.isEmpty ? [nil] : candidates.map { Optional($0) }
+                    var lastSurvey: AstroImage?
+                    var reasons: [String] = []
+                    // other maps of the field, so local departures where any of them shows emission are not
+                    // taken for gradient: NSNS's three lines (where it covers the field) and the corrected Hα
+                    var evidence: [[Float]] = []
+                    let ew = img.width / f, eh = img.height / f
+                    if let ha = correctedHa, ha.size.0 == ew, ha.size.1 == eh { evidence.append(ha.values) }
+                    for b in [ReferenceGradient.nsnsHa, ReferenceGradient.nsnsO, ReferenceGradient.nsnsS] where sol.centerDec >= b.minDec {
+                        guard let map = try? await ReferenceGradient.fetchReference(sol, width: img.width, height: img.height,
+                                                                                     band: b, log: { _ in }),
+                              let sm = try? await Task.detached(operation: { try ReferenceGradient.sample(map, sol: sol, ww: ew, wh: eh, f: f) }).value
+                        else { continue }
+                        evidence.append(sm)
+                    }
+                    let ev = evidence
+                    tries: for (n, attempt) in attempts.enumerated() {
+                        let p = s.referenceBG
+                        do {
+                            /// references per plane, on the work grid
+                            var perPlane: [[[Float]]] = []
+                            var fwhm = 0.0
+                            var sharp = false
+                            var label = "\(item) against the corrected Hα line"
+                            if var bands = attempt {
+                                // a plane count other than expected: every plane gets all the bands
+                                if bands.count != img.channels {
+                                    var all: [ReferenceGradient.Band] = []
+                                    for b in bands.joined() where !all.contains(where: { $0.hips == b.hips }) { all.append(b) }
+                                    bands = [[ReferenceGradient.Band]](repeating: all, count: img.channels)
+                                }
+                                let ww0 = img.width / f, wh0 = img.height / f
+                                var sampled: [String: [Float]] = [:]
+                                var names: [String] = []
+                                for b in bands.joined() where sampled[b.hips] == nil {
+                                    let map = try await ReferenceGradient.fetchReference(sol, width: img.width, height: img.height, band: b, log: logger)
+                                    sampled[b.hips] = try await Task.detached {
+                                        try ReferenceGradient.sample(map, sol: sol, ww: ww0, wh: wh0, f: f)
+                                    }.value
+                                    names.append(b.name)
+                                    fwhm = max(fwhm, b.fwhm * 60 / scaleWork)
+                                    sharp = sharp || b.sharp
+                                }
+                                perPlane = bands.map { $0.compactMap { sampled[$0.hips] } }
+                                label = "\(item) against \(names.joined(separator: " and "))"
+                            } else if let guide = correctedHa {
+                                perPlane = [[guide.values]]
+                            } else {
+                                throw ReferenceGradient.Failure.message(LS("no reference for this line"))
+                            }
+                            // a one-plane guide for a colour image: one model for all planes, as before
+                            let params = p
+                            if perPlane.count == 1 && img.channels > 1 && attempt == nil {
+                                let ref = perPlane[0][0], lbl = label
+                                refResult = try await Task.detached {
+                                    try ReferenceGradient.correct(img, reference: ref, refFWHM: 0, scaleWork: scaleWork, params: params,
+                                                                  label: lbl, evidence: ev)
+                                }.value
+                            } else {
+                                let refs = perPlane, lbl = label, sharpRef = sharp, fw = fwhm
+                                let planeNames = img.channels == 3 ? [LS("red"), LS("green"), LS("blue")] : []
+                                refResult = try await Task.detached {
+                                    try ReferenceGradient.correctChannels(img, references: refs, names: planeNames, refFWHM: fw,
+                                                                          scaleWork: scaleWork, params: params, label: lbl,
+                                                                          sharpReference: sharpRef, evidence: ev)
+                                }.value
+                            }
+                            break tries
+                        } catch {
+                            if case ReferenceGradient.Failure.noMatch(_, let sv) = error { lastSurvey = sv }
+                            let name = attempt.map { Array($0.joined()).map(\.name).joined(separator: " and ") } ?? LS("the corrected Hα line")
+                            reasons.append("\(name): \(error.localizedDescription)")
+                            if n < attempts.count - 1 {
+                                logger("\(item): \(name) not used (\(error.localizedDescription)); trying the next reference.")
+                            }
+                        }
+                    }
+                    if refResult == nil {
+                        addLog("⚠︎ \(item): the reference method failed (\(reasons.joined(separator: "; "))); \(s.referenceBG.fallback.title) is used for this line.")
+                        m = s.referenceBG.fallback.method
+                        // the survey as fetched stays viewable (Survey view), to see why it did not match
+                        if let sv = lastSurvey {
+                            let surveyOut = work.appendingPathComponent("03_reference_\(item)_survey.fits")
+                            if (try? await Task.detached { try FITS.writeSmall(sv, to: surveyOut) }.value) != nil {
+                                store(.background, "\(item) survey", surveyOut)
+                            }
+                        }
+                    }
+                }
+                switch m {
+                case .reference:
+                    guard let r = refResult else { break }
+                    let out = work.appendingPathComponent("03_reference_\(item).fits")
+                    let modelOut = work.appendingPathComponent("03_reference_\(item)_model.fits")
+                    let surveyOut = work.appendingPathComponent("03_reference_\(item)_survey.fits")
+                    let header = refHeader
+                    try await Task.detached {
+                        var res = r.image
+                        res.header = header
+                        try FITS.write(res, to: out, history: ["Nebulist background extraction (reference): " + r.summary])
+                        var mod = r.model
+                        mod.header = header
+                        try FITS.write(mod, to: modelOut, history: ["Nebulist background model (reference)"])
+                        var sv = r.survey
+                        sv.header = header
+                        try FITS.write(sv, to: surveyOut, history: ["Reference survey for the field, as used (CDS hips2fits)"])
+                    }.value
+                    if item == Line.H.rawValue { correctedHa = (r.correctedWork, r.workSize) }
+                    logger("Background extraction: \(r.summary)")
+                    store(.background, item, out)
+                    store(.background, "\(item) background", modelOut)
+                    store(.background, "\(item) survey", surveyOut)
                 case .graxpert, .graxpertSampleFree:
                     let base = work.appendingPathComponent("03_graxpert_\(item)")
-                    let sampleFree = s.backgroundMethod == .graxpertSampleFree ? s.graxpertSampleFree : nil
-                    let result = try await Tools.graxpert(path: s.tools.graxpert, input: input, outputBase: base,
+                    let sampleFree = m == .graxpertSampleFree ? s.graxpertSampleFree : nil
+                    let result = try await Tools.graxpert(path: s.tools.graxpert, input: try await plainInput(input), outputBase: base,
                                                           smoothing: s.graxpertSmoothing, correction: s.graxpertCorrection,
                                                           aiVersion: s.graxpertAIVersion, gpu: s.graxpertGPU,
                                                           sampleFree: sampleFree?.arguments, log: logger)
@@ -1302,7 +1818,7 @@ final class Pipeline: ObservableObject {
                     let raw = work.appendingPathComponent("03_deepgradient_raw_\(item).fits")
                     let grad = work.appendingPathComponent("03_deepgradient_\(item)_model.fits")
                     let out = work.appendingPathComponent("03_deepgradient_\(item).fits")
-                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: "deep-gradient", input: input, output: raw,
+                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: "deep-gradient", input: try await plainInput(input), output: raw,
                                                 domain: "linear", options: ["--gradient-output", grad.path],
                                                 progress: stageProgress(.background, i, stacks.count), log: logger)
                     try await Self.adoptHeader(from: input, result: raw, to: out,
@@ -1358,24 +1874,37 @@ final class Pipeline: ObservableObject {
 
         case .deconvolution, .denoise:
             let isDeconv = stage == .deconvolution
-            let enabled = (isDeconv ? s.bxtEnabled : s.nxtEnabled) && !inputStretched
-            let usesRC = isDeconv ? s.deconvMethod == .bxt : s.denoiseMethod == .nxt
-            let product = isDeconv ? "bxt" : "nxt"
-            let doc = rcProducts[product]
-            let rc = isDeconv ? s.bxt : s.nxt
-            let extra = (doc.map { RCLogic.arguments(product: $0, settings: rc) } ?? [])
-                + Tools.splitArgs(isDeconv ? s.bxtArgs : s.nxtArgs)
-            if usesRC && !extra.isEmpty { addLog("\(product) options: \(extra.joined(separator: " "))") }
+            let base = s
+            let perLine = !toolLinked(stage) && self.stacks.count > 1
+            if perLine { addLog("\(stage.title): each line with its own settings (not linked).") }
             let prev: Stage = isDeconv ? .colour : .deconvolution
             let prefix = isDeconv ? "04" : "05"
             let stacks = self.stacks
+            var anyEnabled = false
             for (i, item) in stacks.enumerated() {
+                // the settings of this line (the shared ones when linked)
+                let s = toolSettings(stage, item, base: base)
+                let enabled = (isDeconv ? s.bxtEnabled : s.nxtEnabled) && !inputStretched
+                let usesRC = isDeconv ? s.deconvMethod == .bxt : s.denoiseMethod == .nxt
+                let product = isDeconv ? "bxt" : "nxt"
+                let doc = rcProducts[product]
+                let rc = isDeconv ? s.bxt : s.nxt
+                let extra = (doc.map { RCLogic.arguments(product: $0, settings: rc) } ?? [])
+                    + Tools.splitArgs(isDeconv ? s.bxtArgs : s.nxtArgs)
+                if usesRC && !extra.isEmpty && (perLine || i == 0) {
+                    addLog("\(product) options\(perLine ? " for \(item)" : ""): \(extra.joined(separator: " "))")
+                }
                 let input = try require(prev, item)
-                if !enabled { store(stage, item, input); continue }
+                if !enabled {
+                    if perLine { addLog("\(stage.title) is off for \(item): passed on unchanged.") }
+                    store(stage, item, input)
+                    continue
+                }
+                anyEnabled = true
                 let progress = stageProgress(stage, i, stacks.count)
                 if usesRC {
                     let out = work.appendingPathComponent("\(prefix)_\(product)_\(item).fits")
-                    try await Tools.rcAstro(path: s.tools.rcAstro, product: product, input: input, output: out,
+                    try await Tools.rcAstro(path: s.tools.rcAstro, product: product, input: try await plainInput(input), output: out,
                                             extraArgs: extra, progress: progress, log: logger)
                     store(stage, item, out)
                 } else if isDeconv && s.deconvMethod == .graxpert {
@@ -1404,14 +1933,14 @@ final class Pipeline: ObservableObject {
                              "--deblur-strength", String(format: "%.2f", s.parallaxDeblurStrength)]
                     let raw = work.appendingPathComponent("04_parallax_raw_\(item).fits")
                     let out = work.appendingPathComponent("04_parallax_\(item).fits")
-                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.parallaxModel, input: input, output: raw,
+                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.parallaxModel, input: try await plainInput(input), output: raw,
                                                 domain: "linear", options: opts, progress: progress, log: logger)
                     try await Self.adoptHeader(from: input, result: raw, to: out,
                                                history: "Nebulist deconvolution: SyQon \(Tools.syqonModelNames[s.parallaxModel] ?? "Parallax")")
                     store(stage, item, out)
                 } else if s.denoiseMethod == .graxpert {
                     let out = try await Tools.graxpertDenoise(
-                        path: s.tools.graxpert, input: input,
+                        path: s.tools.graxpert, input: try await plainInput(input),
                         outputBase: work.appendingPathComponent("05_graxpert_denoise_\(item)"),
                         strength: s.graxpertDenoiseStrength, batchSize: s.graxpertBatch,
                         aiVersion: "", gpu: s.graxpertGPU, log: logger)
@@ -1420,7 +1949,7 @@ final class Pipeline: ObservableObject {
                     // SyQon Prism
                     let raw = work.appendingPathComponent("05_prism_raw_\(item).fits")
                     let out = work.appendingPathComponent("05_prism_\(item).fits")
-                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.prismModel, input: input, output: raw,
+                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.prismModel, input: try await plainInput(input), output: raw,
                                                 domain: "linear",
                                                 options: ["--application", String(format: "%.2f", s.prismApplication)],
                                                 progress: progress, log: logger)
@@ -1429,7 +1958,7 @@ final class Pipeline: ObservableObject {
                     store(stage, item, out)
                 }
             }
-            if !enabled { states[stage] = .skipped }
+            if !anyEnabled { states[stage] = .skipped }
 
         case .stretch:
             let params = s.stretch
@@ -1462,17 +1991,15 @@ final class Pipeline: ObservableObject {
                     let plan = HyperMetric.plan(img, params: p)
                     var res = HyperMetric.apply(img, plan: plan)
                     res.header = img.header
-                    let c = plan.curve
                     let mode = p.scientific ? "Scientific" : "Ready-to-use"
-                    var how = String(format: LS("%@, Log D %.2f, background %.3f, black points %@"), mode, plan.logD,
-                                     c.background, plan.c0.map { String(format: "%.5f", $0) }.joined(separator: " / "))
+                    var how = String(format: LS("%@, sensor profile %@, Log D %.2f, Protect b %.1f, anchor %.5f, background %.3f"),
+                                     mode, LS(p.lumWeights.rawValue), plan.logD, plan.b, Double(plan.anchor), Double(plan.background))
                     if p.scientific {
-                        how += String(format: LS(", protect b %.1f, colour grip %.2f, linear expansion %.2f"),
-                                      p.protectB, Double(plan.grip), Double(plan.expansion))
+                        how += String(format: LS(", colour convergence %.1f, colour grip %.2f, shadow convergence %.2f, linear expansion %.2f"),
+                                      Double(plan.convergence), Double(plan.grip), Double(plan.shadow), Double(plan.expansion))
                     } else {
-                        how += String(format: LS(", colour strategy %+.2f, star core recovery %.1f, brightest nebulosity at %.2f"),
-                                      p.colorStrategy, Double(plan.starCore), c.peak)
-                            + (c.protected ? " (bright areas protected)" : "")
+                        how += String(format: LS(", colour strategy %+.0f, contrast scaling ×%.2f from %.4f"),
+                                      p.colorStrategy * 100, Double(plan.scale), Double(plan.floor))
                     }
                     try FITS.write(res, to: out, history: ["Nebulist HyperMetric stretch: " + how])
                     return how
@@ -1506,20 +2033,34 @@ final class Pipeline: ObservableObject {
             }
             let narrow = stacks.filter { !(hasBroadband && ["R", "G", "B"].contains($0)) }
             // linked lines: one curve from all of them, so the lines keep their ratios
-            var shared: Stretch.Curve? = nil
+            var shared: [Stretch.Curve]? = nil
             if params.linkLines && narrow.count > 1 {
                 let inputs = try narrow.map { try require(.denoise, $0) }
                 let p = params
-                shared = try await Task.detached { () -> Stretch.Curve? in
-                    Stretch.linkedCurve(for: try inputs.map { try FITS.read($0) }, params: p)
-                }.value
-                addLog("Stretching " + narrow.joined(separator: ", ") + " with one curve (lines linked).")
+                if p.matchLines {
+                    let names = narrow
+                    let (curves, notes) = try await Task.detached { () -> ([Stretch.Curve]?, [String]) in
+                        var n: [String] = []
+                        let c = Stretch.matchedCurves(for: try inputs.map { try FITS.read($0) }, names: names, params: p, notes: &n)
+                        return (c, n)
+                    }.value
+                    shared = curves
+                    addLog("Stretching " + narrow.joined(separator: ", ") + " matched (LinearFit to the strongest line, then one curve; each line's own black point).")
+                    for note in notes { addLog("  " + note) }
+                } else {
+                    shared = try await Task.detached { () -> [Stretch.Curve]? in
+                        Stretch.linkedCurves(for: try inputs.map { try FITS.read($0) }, params: p)
+                    }.value
+                    addLog("Stretching " + narrow.joined(separator: ", ") + " with one curve (lines linked; each line's own black point, so none is cut off below the others' sky).")
+                }
             }
-            let sharedCurve = shared
+            let cores = params.compressCores ? params.coreStrength : 0
+            if cores > 0 { addLog(String(format: "Bright cores compressed after the stretch (strength %.2f, the same for every line).", cores)) }
             for (i, item) in narrow.enumerated() {
                 let input = try require(.denoise, item)
                 let out = work.appendingPathComponent("06_stretch_\(item).fits")
                 let lineParams = stretchParams(for: item)
+                let sharedCurve: Stretch.Curve? = shared.flatMap { i < $0.count ? $0[i] : nil }
                 let info = try await Task.detached { () -> String in
                     let img = try FITS.read(input)
                     let st = Stats.channels(img)
@@ -1534,6 +2075,7 @@ final class Pipeline: ObservableObject {
                     if bgc > 0 {
                         stretched = BackgroundContrast.apply(stretched, sky: curves.map(\.background), strength: bgc)
                     }
+                    if cores > 0 { stretched = Stretch.compressCores(stretched, strength: cores) }
                     let c = curves[0]
                     let how = String(format: LS("background %.3f, black point %.5f"), c.background > 0 ? c.background : Float(lineParams.targetBackground), c.c0)
                         + (c.protected ? String(format: LS(", bright areas protected (brightest nebulosity at %.2f)"), c.peak) : (lineParams.protectHighlights ? String(format: LS(", brightest nebulosity at %.2f"), c.peak) : ""))
@@ -1559,7 +2101,7 @@ final class Pipeline: ObservableObject {
                     let out = work.appendingPathComponent("07_starless_\(item).fits")
                     let sxtArgs = (rcProducts["sxt"].map { RCLogic.arguments(product: $0, settings: s.sxt) } ?? [])
                         + Tools.splitArgs(s.sxtArgs)
-                    try await Tools.rcAstro(path: s.tools.rcAstro, product: "sxt", input: input, output: out,
+                    try await Tools.rcAstro(path: s.tools.rcAstro, product: "sxt", input: try await plainInput(input), output: out,
                                             extraArgs: sxtArgs,
                                             progress: { [weak self] p in
                                                 Task { @MainActor in self?.setProgress(.starRemoval, (Double(i) + p) / Double(stacks.count)) }
@@ -1597,7 +2139,7 @@ final class Pipeline: ObservableObject {
                     let rawStars = work.appendingPathComponent("07_axiom_stars_raw_\(item).fits")
                     let out = work.appendingPathComponent("07_starless_\(item).fits")
                     let starsOut = work.appendingPathComponent("07_stars_\(item).fits")
-                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.axiomModel, input: input, output: raw,
+                    try await Tools.syqonStudio(path: s.tools.syqonStudio, model: s.axiomModel, input: try await plainInput(input), output: raw,
                                                 domain: "nonlinear",
                                                 options: ["--axiom-stretch", "identity", "--stars-output", rawStars.path],
                                                 progress: stageProgress(.starRemoval, i, stacks.count), log: logger)
@@ -2012,6 +2554,73 @@ final class Pipeline: ObservableObject {
         return p
     }
 
+    // MARK: Deconvolution and noise reduction per line
+
+    /// The settings a line is deconvolved or denoised with: the shared ones when linked, else its own.
+    func toolSettings(_ stage: Stage, _ item: String, base: PipelineSettings) -> PipelineSettings {
+        var s = base
+        guard stacks.count > 1 else { return s }
+        if stage == .deconvolution, !s.linkDeconv, item != s.deconvLine, let set = s.lineDeconv[item] { s.deconvSet = set }
+        if stage == .denoise, !s.linkDenoise, item != s.denoiseLine, let set = s.lineDenoise[item] { s.denoiseSet = set }
+        return s
+    }
+
+    /// Whether the lines share one set of settings in this step.
+    func toolLinked(_ stage: Stage) -> Bool {
+        stage == .deconvolution ? settings.linkDeconv : settings.linkDenoise
+    }
+
+    /// The line whose settings are shown (not linked).
+    func toolLine(_ stage: Stage) -> String {
+        let line = stage == .deconvolution ? settings.deconvLine : settings.denoiseLine
+        return stacks.contains(line) ? line : (stacks.first ?? "")
+    }
+
+    /// Links or unlinks the lines' settings. Unlinking starts every line from the current settings.
+    func setToolLinked(_ stage: Stage, _ linked: Bool) {
+        var s = settings
+        let edited = stacks.contains(selectedItem) ? selectedItem : (stacks.first ?? "")
+        if stage == .deconvolution {
+            if !linked && s.linkDeconv {
+                for l in stacks where s.lineDeconv[l] == nil || l == edited { s.lineDeconv[l] = s.deconvSet }
+                if let own = s.lineDeconv[edited] { s.deconvSet = own }
+                s.deconvLine = edited
+            } else if linked && !s.linkDeconv {
+                s.lineDeconv[s.deconvLine] = s.deconvSet
+            }
+            s.linkDeconv = linked
+        } else {
+            if !linked && s.linkDenoise {
+                for l in stacks where s.lineDenoise[l] == nil || l == edited { s.lineDenoise[l] = s.denoiseSet }
+                if let own = s.lineDenoise[edited] { s.denoiseSet = own }
+                s.denoiseLine = edited
+            } else if linked && !s.linkDenoise {
+                s.lineDenoise[s.denoiseLine] = s.denoiseSet
+            }
+            s.linkDenoise = linked
+        }
+        settings = s
+    }
+
+    /// Shows another line's settings (not linked): the edited line's are kept, the other's loaded.
+    func switchToolLine(_ stage: Stage, to item: String) {
+        var s = settings
+        if stage == .deconvolution {
+            let cur = toolLine(stage)
+            guard item != cur || s.deconvLine != item else { return }
+            s.lineDeconv[cur] = s.deconvSet
+            s.deconvSet = s.lineDeconv[item] ?? s.deconvSet
+            s.deconvLine = item
+        } else {
+            let cur = toolLine(stage)
+            guard item != cur || s.denoiseLine != item else { return }
+            s.lineDenoise[cur] = s.denoiseSet
+            s.denoiseSet = s.lineDenoise[item] ?? s.denoiseSet
+            s.denoiseLine = item
+        }
+        settings = s
+    }
+
     /// The lines stretched together with `item` by one curve, if any (R, G, B always; S, H, O when linked).
     func linkedGroup(for item: String) -> [String]? {
         if hasBroadband && ["R", "G", "B"].contains(item) { return ["R", "G", "B"] }
@@ -2024,8 +2633,17 @@ final class Pipeline: ObservableObject {
         let k = Self.key(stage, item) + (full ? "|full" : "")
         // a load that finishes after the stacks or results changed must not land in the cache
         let revision = outputRevision
-        if full, let c = fullCache.first(where: { $0.key == k }) { return c.image }
-        if !full, let c = previewCache[k] { return c }
+        if full, let at = fullCache.firstIndex(where: { $0.key == k }) {
+            // most recently used last
+            let hit = fullCache.remove(at: at)
+            fullCache.append(hit)
+            return hit.image
+        }
+        if !full, let c = previewCache[k] {
+            previewOrder.removeAll { $0 == k }
+            previewOrder.append(k)
+            return c
+        }
         let small = !full
         let img: AstroImage?
         if let url = output(stage, item) {
@@ -2045,9 +2663,20 @@ final class Pipeline: ObservableObject {
         if let img {
             if full {
                 fullCache.append((key: k, image: img))
-                if fullCache.count > 3 { fullCache.removeFirst(fullCache.count - 3) }
+                // at most 6 full images (the preview shows full images in Fit too), and no more memory
+                // than a share of this Mac's
+                while fullCache.count > 1 && (fullCache.count > 6 || Self.bytes(fullCache.map { $0.image }) > Self.fullCacheLimit) {
+                    fullCache.removeFirst()
+                }
             } else {
                 previewCache[k] = img
+                previewOrder.removeAll { $0 == k }
+                previewOrder.append(k)
+                // small copies: the least recently used go first beyond the limit
+                while previewOrder.count > 1 && Self.bytes(Array(previewCache.values)) > Self.previewCacheLimit {
+                    let old = previewOrder.removeFirst()
+                    previewCache[old] = nil
+                }
             }
         }
         return img

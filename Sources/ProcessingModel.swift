@@ -99,6 +99,7 @@ final class Processor: ObservableObject {
     var vectra = VectraParams()
     var lct = LCTParams()
     var scnr = SCNRParams()
+    var residue = ResidueParams()
 
     private(set) var full: AstroImage?
     private var baseURL: URL?
@@ -349,6 +350,8 @@ final class Processor: ObservableObject {
             r = LocalContrastOp.apply(cur, p)
         case .scnr(let p):
             r = SCNROp.apply(cur, p)
+        case .residue(let p):
+            r = ResidueOp.apply(cur, p)
         case .nxt(let args, let toolPath):
             r = try await NoiseReduction.run(cur, args: args, toolPath: toolPath)
         }
@@ -383,6 +386,7 @@ final class Processor: ObservableObject {
         vectra = VectraParams()
         lct = LCTParams()
         scnr = SCNRParams()
+        residue = ResidueParams()
     }
 
     private func remember(_ op: ToolOp) {
@@ -392,6 +396,7 @@ final class Processor: ObservableObject {
         case .vectra(let p): vectra = p
         case .lct(let p): lct = p
         case .scnr(let p): scnr = p
+        case .residue(let p): residue = p
         case .nxt: break
         }
     }
@@ -504,6 +509,8 @@ final class Processor: ObservableObject {
         steps.append(step)
         recordDelta(step.id, from: cur, to: result)
         status = LS("{0} applied.", op.tool.title)
+        // applied from a finished preview (no new run): the shooting star comes from here
+        if cached != nil { NotificationCenter.default.post(name: .nebulistLongRunDone, object: nil) }
         return true
     }
 
@@ -516,7 +523,25 @@ final class Processor: ObservableObject {
         }
         if let img = steps[k - 1].image { return img }
         let url = steps[k - 1].url
-        return try await Task.detached { try FITS.read(url) }.value
+        if FileManager.default.fileExists(atPath: url.path) {
+            return try await Task.detached { try FITS.read(url) }.value
+        }
+        // Not kept (a saved project keeps only every few results): made again from the nearest result
+        // that is there, with each step's own settings.
+        guard let baseURL else { throw ImageFileError.unsupported(LS("No image loaded.")) }
+        var j = k - 1
+        while j > 0 && steps[j - 1].image == nil && !FileManager.default.fileExists(atPath: steps[j - 1].url.path) { j -= 1 }
+        var img = try await image(before: j)
+        let urls = lineURLs
+        for i in j..<k {
+            let op = steps[i].op
+            let mem: NBNLines? = op.tool == .nbn ? await linesFull() : nil
+            let input = img
+            img = try await Task.detached {
+                try await Processor.perform(op, on: input, lineURLs: urls, baseURL: baseURL, lines: mem)
+            }.value
+        }
+        return img
     }
 
     /// The last applied reference match: its steps, and the steps it replaced (re-applied on undo).
@@ -779,11 +804,45 @@ final class Processor: ObservableObject {
         }
     }
 
-    /// Called when a tool window closes: writes the results to disk and frees the memory they used.
+    /// The actions whose result is kept on disk: the latest, the slow ones (NoiseXTerminator, residue
+    /// removal) and every few in a row; the others are made again from the nearest kept one when needed
+    /// (undo, a saved project), which takes a moment for these tools.
+    func checkpoints() -> Set<Int> {
+        var keep = Set<Int>()
+        var run = 0
+        for (i, st) in steps.enumerated() {
+            if i == steps.count - 1 || st.op.tool == .nxt || st.op.tool == .residue || run >= Self.projectReplayRun {
+                keep.insert(i)
+                run = 0
+            } else {
+                run += 1
+            }
+        }
+        return keep
+    }
+
+    /// Called when a tool window closes: writes the kept results to disk (see `checkpoints`), removes the
+    /// files of results that are no longer kept, and frees the memory they used.
     func flush() async {
         await settle()
-        let pending = steps.enumerated().filter { !$0.element.saved && $0.element.image != nil }
+        let keep = checkpoints()
+        // results made again when needed: not written, their memory freed
         let lastIndex = steps.count - 1
+        for i in steps.indices where !keep.contains(i) && !steps[i].saved && steps[i].image != nil {
+            steps[i].saved = true
+            steps[i].image = nil
+            steps[i].views = nil
+        }
+        // files of this session's results that are no longer kept (an earlier latest result)
+        if let dir = folder?.standardizedFileURL.path {
+            for i in steps.indices where !keep.contains(i) {
+                let u = steps[i].url
+                guard u.standardizedFileURL.path.hasPrefix(dir + "/"), FileManager.default.fileExists(atPath: u.path) else { continue }
+                // the one before a result that is made again must stay readable: the nearest kept one is
+                try? FileManager.default.removeItem(at: u)
+            }
+        }
+        let pending = steps.enumerated().filter { !$0.element.saved && $0.element.image != nil }
         if !pending.isEmpty {
             let jobs = pending.map { ($0.offset, $0.element.url, $0.element.image!, $0.element.op.summary) }
             let written = await Task.detached { () -> [Int] in
@@ -809,23 +868,45 @@ final class Processor: ObservableObject {
     /// The loaded image, the S/H/O lines, and every applied action with its result file.
     var projectBase: URL? { baseURL }
     var projectLines: [URL]? { lineURLs }
+    /// Files the applied actions' results are kept in.
+    var stepFiles: [URL] { steps.map(\.url) + historyRedo.map(\.url) }
 
-    /// Writes every action's result into `dir` (from memory where possible) and returns the actions
-    /// with their file names, in order.
-    func exportSteps(to dir: URL) async throws -> [(ToolOp, String)] {
+    /// Steps in a row whose result a saved project leaves out (they are made again from their settings).
+    static let projectReplayRun = 4
+
+    /// Writes the results a project keeps into `dir`, compressed, and returns every action with its file
+    /// name (nil where only the settings are kept). Kept: the last result, Noise Reduction and Retouch
+    /// (an external tool, and the slowest), and at least every fifth step, so going back never has to redo
+    /// more than four steps. Undo, redo and the history work the same; a result that was left out is
+    /// computed again when it is needed.
+    func exportSteps(to dir: URL, progress: (String) -> Void = { _ in }) async throws -> [(ToolOp, String?)] {
         await settle()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var out: [(ToolOp, String)] = []
+        var out: [(ToolOp, String?)] = []
+        var run = 0
         for (i, st) in steps.enumerated() {
+            let keep = i == steps.count - 1 || st.op.tool == .nxt || st.op.tool == .residue || run >= Self.projectReplayRun
+            guard keep else {
+                run += 1
+                out.append((st.op, nil))
+                continue
+            }
+            run = 0
             let name = String(format: "%03d_", i + 1) + st.op.tool.fileName + ".fits"
             let dest = dir.appendingPathComponent(name)
-            if let img = st.image {
-                let summary = st.op.summary
-                try await Task.detached { try FITS.write(img, to: dest, history: ["Nebulist processing: \(summary)"]) }.value
-            } else if st.url.standardizedFileURL != dest.standardizedFileURL {
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.copyItem(at: st.url, to: dest)
+            let summary = st.op.summary
+            if st.image == nil || st.saved, ProjectCache.unchanged(st.url, as: dest) {
+                out.append((st.op, name))
+                continue
             }
+            progress(LS("Saving processing step {0} of {1}…", i + 1, steps.count))
+            let img: AstroImage
+            if let m = st.image {
+                img = m
+            } else {
+                img = try await image(before: i + 1)
+            }
+            try await Task.detached { try ProjectCache.writePacked(img, to: dest, history: ["Nebulist processing: \(summary)"]) }.value
             out.append((st.op, name))
         }
         return out
@@ -833,16 +914,23 @@ final class Processor: ObservableObject {
 
     /// Opens the saved base image and puts the saved actions back (their results are read from disk);
     /// new actions are written next to them.
-    func restoreProject(base: URL, lines: [URL]?, steps saved: [(ToolOp, URL)], folder dir: URL) async {
+    /// Steps without a file (only their settings were saved) are computed again when needed.
+    func restoreProject(base: URL, lines: [URL]?, steps saved: [(ToolOp, URL?)], folder dir: URL) async {
         await open(base, workDir: dir, lines: lines)
         guard !saved.isEmpty, full != nil else { return }
-        folder = dir.appendingPathComponent("Processing", isDirectory: true)
-        steps = saved.map { Step(op: $0.0, url: $0.1, image: nil, saved: true) }
+        let procDir = dir.appendingPathComponent("Processing", isDirectory: true)
+        folder = procDir
+        steps = saved.enumerated().map { i, s in
+            if let u = s.1 { return Step(op: s.0, url: u, image: nil, saved: true) }
+            // where its result would be written if it is ever made again and kept
+            let u = procDir.appendingPathComponent(String(format: "%03d_r_", i + 1) + s.0.tool.fileName + ".fits")
+            return Step(op: s.0, url: u, image: nil, saved: false)
+        }
         fileCounter = saved.count + 1
         for (op, _) in saved { remember(op) }
         busy = LS("Loading the processed image…")
         defer { busy = nil }
-        if let last = saved.last?.1, let img = try? await Task.detached(operation: { try FITS.read(last) }).value {
+        if let img = try? await image(before: steps.count) {
             steps[steps.count - 1].image = img
             steps[steps.count - 1].views = await setCurrent(img)
         }
@@ -878,6 +966,17 @@ func renderPlain(_ img: AstroImage?) async -> CGImage? {
     return await Task.detached { Preview.render(img, display: .none) }.value
 }
 
+/// As `renderPlain`, with clipped pixels marked when `on` (red: full white, blue: pure black), and their
+/// share ("0.02 % black · 0.01 % white").
+func renderClipped(_ img: AstroImage?, on: Bool) async -> (image: CGImage?, share: String?) {
+    guard let img else { return (nil, nil) }
+    return await Task.detached { () -> (image: CGImage?, share: String?) in
+        let st = ClipStats()
+        let cg = Preview.render(img, display: .none, clipping: on, stats: on ? st : nil)
+        return (cg, on ? st.summary : nil)
+    }.value
+}
+
 /// `task(id:)` key: the settings plus whether the inputs are loaded.
 struct ReadyKey<P: Equatable>: Equatable {
     let params: P
@@ -887,7 +986,7 @@ struct ReadyKey<P: Equatable>: Equatable {
 // MARK: - Processing step
 
 enum ProcDialog: String, Identifiable {
-    case nbn, curves, vectra, lct, scnr, nxt
+    case nbn, curves, vectra, lct, scnr, residue, nxt
     var id: String { rawValue }
 
     /// The English name: kept for file names, recipes and the help texts.
@@ -898,6 +997,7 @@ enum ProcDialog: String, Identifiable {
         case .vectra: return "Vector Color Grading"
         case .lct: return "Local Contrast & Texture"
         case .scnr: return "Green Cast Removal"
+        case .residue: return "Retouch"
         case .nxt: return "Noise Reduction"
         }
     }
@@ -915,6 +1015,8 @@ enum ToolOp: Codable {
     case lct(LCTParams)
     /// Green cast removal (SCNR).
     case scnr(SCNRParams)
+    /// Star residue removal (and other small blemishes).
+    case residue(ResidueParams)
     /// NoiseXTerminator with its command-line options and the rc-astro path.
     case nxt([String], String)
 
@@ -925,6 +1027,7 @@ enum ToolOp: Codable {
         case .vectra: return .vectra
         case .lct: return .lct
         case .scnr: return .scnr
+        case .residue: return .residue
         case .nxt: return .nxt
         }
     }
@@ -975,6 +1078,8 @@ enum ToolOp: Codable {
                 + (p.selection.isEmpty ? "" : " (" + p.selection.label + ")")
         case .scnr(let p):
             return p.summary
+        case .residue(let p):
+            return LS("Retouch: {0}", p.summary)
         case .nxt(let args, _):
             return args.isEmpty ? "NoiseXTerminator, default settings" : "NoiseXTerminator " + args.joined(separator: " ")
         }

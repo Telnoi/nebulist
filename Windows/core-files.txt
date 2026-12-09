@@ -16,3 +16,8 @@ Spelling.swift
 ProcessingModel.swift
 ProcessHistory.swift
 ProjectModel.swift
+ResidueOps.swift
+ResidueTexture.swift
+ResidueHalo.swift
+ResidueClone.swift
+ResidueBrush.swift

@@ -29,6 +29,8 @@ struct ZoomMouse {
 struct ZoomInput {
     var cursor: NSCursor = .crosshair
     var handler: (ZoomMouse) -> Bool
+    /// Where the pointer is over the image while no button is pressed (0…1), nil when it leaves.
+    var hover: ((CGPoint?) -> Void)? = nil
 }
 
 /// Draws on top of the zoomable image, in step with zoom and scrolling. The closure gets the rect the
@@ -76,13 +78,38 @@ final class PanImageView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func setImage(_ image: CGImage) {
+    /// Shows `image`, at `size` (the full image's pixels) when it is a smaller quick copy: the layer
+    /// scales it up, so the view keeps its size and place.
+    func setImage(_ image: CGImage?, size: CGSize? = nil) {
+        // nil: the picture is drawn above by the graphics chip; this view only gives the size and the mouse
         layer?.contents = image
-        setFrameSize(NSSize(width: image.width, height: image.height))
+        let s = size ?? CGSize(width: image?.width ?? 0, height: image?.height ?? 0)
+        if frame.size != s { setFrameSize(s) }
     }
 
     override func resetCursorRects() {
         addCursorRect(visibleRect, cursor: input?.cursor ?? .openHand)
+    }
+
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let hover = input?.hover, bounds.width > 0, bounds.height > 0 else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        hover(CGPoint(x: p.x / bounds.width, y: p.y / bounds.height))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        input?.hover?(nil)
     }
 
     private func mouse(_ phase: ZoomMouse.Phase, _ event: NSEvent) -> Bool {
@@ -140,15 +167,51 @@ final class PanImageView: NSView {
 }
 
 /// Keeps an image that is smaller than the view in the middle of it (instead of in a corner, with
-/// an empty band beside it).
+/// an empty band beside it), and one that is larger flush with the view's edges, except where a zoom
+/// needs it elsewhere: zooming keeps the point under the pointer where it is, so near an edge the image
+/// may move past its usual place (up to half the view). That offset is then kept, and only shrinks as
+/// the image is panned back; it never jumps back on its own.
 final class CenteringClipView: NSClipView {
-    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
-        var r = super.constrainBoundsRect(proposedBounds)
+    /// While zooming (or placing the view where another one is): any place within the limit.
+    var free = false
+    /// How far the view is past its usual place now, per side (document points).
+    private var slackX: (neg: CGFloat, pos: CGFloat) = (0, 0)
+    private var slackY: (neg: CGFloat, pos: CGFloat) = (0, 0)
+
+    /// The usual place: centred where the image is smaller than the view, within the image elsewhere.
+    private func standard(_ proposed: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposed)
         guard let doc = documentView else { return r }
         let f = doc.frame
         if r.width > f.width { r.origin.x = (f.width - r.width) / 2 }
         if r.height > f.height { r.origin.y = (f.height - r.height) / 2 }
         return r
+    }
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var r = standard(proposedBounds)
+        let limit = free ? max(proposedBounds.width, proposedBounds.height) * 0.5 : 0
+        let dx = proposedBounds.origin.x - r.origin.x, dy = proposedBounds.origin.y - r.origin.y
+        r.origin.x += dx < 0 ? -min(-dx, max(limit, slackX.neg)) : min(dx, max(limit, slackX.pos))
+        r.origin.y += dy < 0 ? -min(-dy, max(limit, slackY.neg)) : min(dy, max(limit, slackY.pos))
+        return r
+    }
+
+    /// Zooming out: the offset past the usual place fades (multiplied by `f` < 1), so the image glides
+    /// back to the middle or the edges instead of staying in a corner.
+    func shrinkSlack(_ f: CGFloat) {
+        let k = max(0, min(1, f))
+        slackX = (slackX.neg * k, slackX.pos * k)
+        slackY = (slackY.neg * k, slackY.pos * k)
+    }
+
+    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        super.setBoundsOrigin(newOrigin)
+        // the offset in use now is all that may stay (so panning back can only shrink it)
+        let s = standard(bounds)
+        let dx = bounds.origin.x - s.origin.x, dy = bounds.origin.y - s.origin.y
+        slackX = (dx < 0 ? -dx : 0, dx > 0 ? dx : 0)
+        slackY = (dy < 0 ? -dy : 0, dy > 0 ? dy : 0)
     }
 }
 
@@ -250,10 +313,70 @@ final class ScrollIndicatorView: NSView {
 /// Scroll view that also zooms with ⌘/⌥ + scroll wheel, around the mouse pointer.
 final class ZoomScrollView: NSScrollView {
     var onMagnificationChange: ((CGFloat) -> Void)?
+    /// True inside one zoom step: AppKit changes the zoom and then the position, and reports a scroll in
+    /// between; that half-way position must not reach the linked view (it jumped there and back).
+    private(set) var inZoomStep = false
     /// Drawn above the image, outside the magnified content, so lines stay sharp at any zoom.
     let overlayView = ZoomOverlayView()
     /// The scroll bars (see `ScrollIndicatorView`).
     let indicatorView = ScrollIndicatorView()
+    /// The picture, drawn by the graphics chip over the visible area (when a `DisplayFrame` is shown).
+    let displayView = DisplayLayerView()
+    /// Fit: the whole image in the view, kept so when the view changes size. Zooming in leaves it,
+    /// zooming out stops at it (and returns to it).
+    var fitMode = false
+    var onFitChange: ((Bool) -> Void)?
+    private var fitting = false
+
+    /// The zoom at which the whole image fits the view.
+    var fitMagnification: CGFloat? {
+        guard let doc = documentView, doc.frame.width > 0, doc.frame.height > 0,
+              contentView.frame.width > 1, contentView.frame.height > 1 else { return nil }
+        let m = min(contentView.frame.width / doc.frame.width, contentView.frame.height / doc.frame.height)
+        return min(maxMagnification, max(minMagnification, m))
+    }
+
+    /// The whole image, in the middle of the view.
+    func applyFit() {
+        guard let m = fitMagnification, let doc = documentView else { return }
+        let clip = contentView as? CenteringClipView
+        clip?.shrinkSlack(0)
+        inZoomStep = true
+        if abs(magnification - m) > 1e-6 { magnification = m }
+        let b = contentView.bounds
+        let r = contentView.constrainBoundsRect(NSRect(x: (doc.frame.width - b.width) / 2, y: (doc.frame.height - b.height) / 2,
+                                                       width: b.width, height: b.height))
+        contentView.scroll(to: r.origin)
+        reflectScrolledClipView(contentView)
+        inZoomStep = false
+        onMagnificationChange?(magnification)
+    }
+
+    /// A zoom step from the pointer: leaves Fit when zooming in, ends in Fit when zooming out past it.
+    private func zoomStep(to wanted: CGFloat, at point: NSPoint) {
+        var newMag = min(maxMagnification, max(minMagnification, wanted))
+        let fit = fitMagnification
+        if let fit, newMag <= fit * 1.0005 {
+            newMag = fit
+            if !fitMode {
+                fitMode = true
+                onFitChange?(true)
+            }
+            applyFit()
+            return
+        }
+        if fitMode {
+            fitMode = false
+            onFitChange?(false)
+        }
+        let clip = contentView as? CenteringClipView
+        if newMag >= magnification { clip?.free = true } else { clip?.shrinkSlack(pow(newMag / magnification, 6)) }
+        inZoomStep = true
+        setMagnification(newMag, centeredAt: point)
+        inZoomStep = false
+        clip?.free = false
+        onMagnificationChange?(newMag)
+    }
 
     /// The scroll bars float over the image instead of taking room from it: with room-taking scroll
     /// bars the visible area shrinks the moment they appear (zooming in from Fit), and the image jumps.
@@ -269,6 +392,32 @@ final class ZoomScrollView: NSScrollView {
         overlayView.frame = contentView.frame
         indicatorView.frame = contentView.frame
         indicatorView.needsDisplay = true
+        if displayView.frame != contentView.frame { displayView.frame = contentView.frame }
+        if fitMode && !fitting {
+            fitting = true
+            applyFit()
+            fitting = false
+        }
+        displayView.setNeedsDraw()
+    }
+
+    /// Pinch: zoomed step by step around the point under the pointer now. AppKit's own pinch keeps the
+    /// point where the pinch began under the fingers; while the image is smaller than the view it is kept
+    /// in the middle instead, so that point drifts away, and the moment the image outgrows the view (the
+    /// scroll bars appear) AppKit pulled it back: a jump.
+    override func magnify(with event: NSEvent) {
+        guard let doc = documentView else { super.magnify(with: event); return }
+        if event.phase.contains(.began) {
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveMagnifyNotification, object: self)
+        }
+        if event.magnification != 0 {
+            // zooming in: the point under the pointer stays there, also near an edge (the image may move
+            // past it); zooming out: any such offset fades, so the image goes back to its usual place
+            zoomStep(to: magnification * (1 + event.magnification), at: doc.convert(event.locationInWindow, from: nil))
+        }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            NotificationCenter.default.post(name: NSScrollView.didEndLiveMagnifyNotification, object: self)
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -279,17 +428,15 @@ final class ZoomScrollView: NSScrollView {
         }
         let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.01 : event.scrollingDeltaY * 0.1
         guard delta != 0 else { return }
-        let newMag = min(maxMagnification, max(minMagnification, magnification * exp(delta)))
-        let point = doc.convert(event.locationInWindow, from: nil)
-        setMagnification(newMag, centeredAt: point)
-        onMagnificationChange?(newMag)
+        zoomStep(to: magnification * exp(delta), at: doc.convert(event.locationInWindow, from: nil))
     }
 }
 
 /// Scrollable, zoomable image (pinch, buttons, scroll wheel, left-drag to pan).
 /// `magnification` 1.0 = 100 % (one image pixel per point).
 struct ZoomableImage: NSViewRepresentable {
-    let image: CGImage
+    /// A picture drawn as it is (Processing, Star composer); the main preview passes `frame` instead.
+    let image: CGImage?
     @Binding var magnification: CGFloat
     /// Shared view centre as a fraction of the image (0…1). When set, all views using it scroll together.
     var center: Binding<CGPoint>? = nil
@@ -297,6 +444,56 @@ struct ZoomableImage: NSViewRepresentable {
     var overlay: ((CGRect) -> Void)? = nil
     /// A tool's use of the mouse (see `ZoomInput`).
     var input: ZoomInput? = nil
+    /// When the image is swapped for one of another size (a smaller or larger preview copy), keep the
+    /// place on screen: the same part stays in the middle, at the zoom the binding gives for the new
+    /// image (the caller converts it so the picture keeps its size), instead of re-centring.
+    var keepsPlace = false
+    /// The size the image stands for, when it is a smaller quick copy of a larger one (nil: its own).
+    var logicalSize: CGSize? = nil
+    /// The image and its curves, drawn by the graphics chip (only the visible part, at screen resolution).
+    var frame: DisplayFrame? = nil
+    /// Fit: the whole image in the view; zooming in leaves it, zooming out ends in it.
+    var fit: Binding<Bool>? = nil
+    var channel: ChannelView = .rgb
+    var clipping = false
+
+    /// What is shown, for noticing a new image, and its pixel size.
+    private var content: AnyObject? {
+        if let f = frame { return f }
+        return image
+    }
+    private var pixelSize: CGSize {
+        if let f = frame { return CGSize(width: f.width, height: f.height) }
+        if let i = image { return CGSize(width: i.width, height: i.height) }
+        return .zero
+    }
+
+    /// Puts the picture into the view: by the graphics chip, or as a plain image where it can't draw.
+    private func show(in sv: ZoomScrollView, doc: PanImageView, co: Coordinator) {
+        let size = logicalSize ?? pixelSize
+        // a finished picture goes to the graphics chip too (once per picture)
+        if frame == nil, let img = image, DisplayGPU.available {
+            if co.pictureFrame?.picture !== img { co.pictureFrame = DisplayFrame(picture: img) }
+            doc.setImage(nil, size: size)
+            sv.displayView.isHidden = false
+            sv.displayView.frameShown = co.pictureFrame
+            return
+        }
+        if let f = frame {
+            if DisplayGPU.available {
+                doc.setImage(nil, size: size)
+                sv.displayView.isHidden = false
+                sv.displayView.frameShown = f
+            } else {
+                doc.setImage(f.cgImage(channel: channel, clipping: clipping), size: size)
+                sv.displayView.isHidden = true
+            }
+        } else {
+            doc.setImage(image, size: size)
+            sv.displayView.frameShown = nil
+            sv.displayView.isHidden = true
+        }
+    }
 
     static let minZoom: CGFloat = 1.0 / 16
     static let maxZoom: CGFloat = 16
@@ -304,7 +501,14 @@ struct ZoomableImage: NSViewRepresentable {
     final class Coordinator: NSObject {
         var parent: ZoomableImage
         weak var scrollView: NSScrollView?
-        var lastImage: CGImage?
+        var lastImage: AnyObject?
+        var lastChannel: ChannelView = .rgb
+        /// A finished picture shown by the graphics chip (made once per picture).
+        var pictureFrame: DisplayFrame?
+        /// Fit as this view last changed it itself, until SwiftUI has it.
+        var requestedFit: Bool?
+        var lastClipping = false
+        var lastSize: CGSize = .zero
         /// True while this view scrolls itself to the shared centre (so it doesn't echo the change back).
         var applying = false
         /// True during a trackpad pinch.
@@ -331,28 +535,49 @@ struct ZoomableImage: NSViewRepresentable {
             report(sv.magnification)
         }
 
-        func report(_ m: CGFloat) {
+        func report(_ m: CGFloat) { send(includeCenter: ready && !applying) }
+
+        /// Sends the zoom level and (when it moved) the centre to SwiftUI in one update, so a linked view
+        /// gets both at once and redraws once, instead of first zooming around its old centre and then
+        /// moving (a flicker on every pinch step).
+        func send(includeCenter: Bool) {
+            guard let sv = scrollView else { return }
+            let m = sv.magnification
+            var newMag: CGFloat?
             if abs(parent.magnification - m) > 0.0005 {
                 sentMags.append(m)
                 if sentMags.count > 60 { sentMags.removeFirst(sentMags.count - 60) }
-                DispatchQueue.main.async { self.parent.magnification = m }
+                newMag = m
+            }
+            var newCenter: CGPoint?
+            if includeCenter, let binding = parent.center, let c = ZoomableImage.currentCenter(sv) {
+                let old = binding.wrappedValue
+                // with a new zoom level always the exact centre (small steps below the threshold made the
+                // linked view drift and then snap)
+                if newMag != nil || abs(old.x - c.x) > 0.0005 || abs(old.y - c.y) > 0.0005 {
+                    sentCenters.append(c)
+                    if sentCenters.count > 60 { sentCenters.removeFirst(sentCenters.count - 60) }
+                    newCenter = c
+                }
+            }
+            guard newMag != nil || newCenter != nil else { return }
+            let binding = parent.center
+            DispatchQueue.main.async {
+                if let m = newMag { self.parent.magnification = m }
+                if let c = newCenter { binding?.wrappedValue = c }
             }
         }
 
         @objc func scrolled(_ note: Notification) {
+            // the picture follows at once (drawn with the scroll position, in the same moment)
+            (scrollView as? ZoomScrollView)?.displayView.setNeedsDraw()
             (scrollView as? ZoomScrollView)?.overlayView.needsDisplay = true
             (scrollView as? ZoomScrollView)?.indicatorView.needsDisplay = true
             guard ready, !applying, let sv = scrollView else { return }
-            // Keep the zoom level in step while pinching, so a redraw never resets it.
-            report(sv.magnification)
-            guard let binding = parent.center,
-                  let c = ZoomableImage.currentCenter(sv) else { return }
-            let old = binding.wrappedValue
-            if abs(old.x - c.x) > 0.0005 || abs(old.y - c.y) > 0.0005 {
-                sentCenters.append(c)
-                if sentCenters.count > 60 { sentCenters.removeFirst(sentCenters.count - 60) }
-                DispatchQueue.main.async { binding.wrappedValue = c }
-            }
+            // within a zoom step the position is half-way: the step sends the finished one itself
+            if (sv as? ZoomScrollView)?.inZoomStep == true { return }
+            // zoom level (kept in step while pinching, so a redraw never resets it) and position together
+            send(includeCenter: true)
         }
     }
 
@@ -373,24 +598,35 @@ struct ZoomableImage: NSViewRepresentable {
         sv.drawsBackground = false
         sv.contentView.drawsBackground = false
         let doc = PanImageView(frame: .zero)
-        doc.setImage(image)
         doc.input = input
         sv.documentView = doc
+        sv.displayView.scrollView = sv
+        show(in: sv, doc: doc, co: context.coordinator)
         sv.overlayView.doc = doc
         sv.overlayView.drawer = overlay
         sv.overlayView.isHidden = overlay == nil
         sv.addSubview(sv.overlayView, positioned: .above, relativeTo: sv.contentView)
         sv.indicatorView.scrollView = sv
         sv.addSubview(sv.indicatorView, positioned: .above, relativeTo: sv.overlayView)
+        // the picture right above the clip view: below the drawn overlay and the scroll bars
+        sv.addSubview(sv.displayView, positioned: .above, relativeTo: sv.contentView)
         sv.magnification = magnification
         context.coordinator.scrollView = sv
-        context.coordinator.lastImage = image
+        context.coordinator.lastImage = content
+        context.coordinator.lastSize = logicalSize ?? pixelSize
+        context.coordinator.lastChannel = channel
+        context.coordinator.lastClipping = clipping
+        sv.fitMode = fit?.wrappedValue ?? false
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.magnified(_:)),
                                                name: NSScrollView.didEndLiveMagnifyNotification, object: sv)
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.magnifyStarted(_:)),
                                                name: NSScrollView.willStartLiveMagnifyNotification, object: sv)
         let coord = context.coordinator
         sv.onMagnificationChange = { m in coord.report(m) }
+        sv.onFitChange = { on in
+            coord.requestedFit = on
+            DispatchQueue.main.async { if coord.parent.fit?.wrappedValue != on { coord.parent.fit?.wrappedValue = on } }
+        }
         sv.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled(_:)),
                                                name: NSView.boundsDidChangeNotification, object: sv.contentView)
@@ -407,7 +643,13 @@ struct ZoomableImage: NSViewRepresentable {
                 DispatchQueue.main.async { place(tries + 1) }
                 return
             }
-            if let start { Self.scroll(sv, to: start, coordinator: coordinator) } else { Self.center(sv) }
+            if sv.fitMode {
+                sv.applyFit()
+            } else if let start {
+                Self.scroll(sv, to: start, coordinator: coordinator)
+            } else {
+                Self.center(sv)
+            }
             coordinator.ready = true
             sv.alphaValue = 1
         }
@@ -421,14 +663,68 @@ struct ZoomableImage: NSViewRepresentable {
         sv.overlayView.drawer = overlay
         sv.overlayView.isHidden = overlay == nil
         sv.overlayView.needsDisplay = true
-        if let doc = sv.documentView as? PanImageView, context.coordinator.lastImage !== image {
-            let sizeChanged = context.coordinator.lastImage.map { $0.width != image.width || $0.height != image.height } ?? true
-            doc.setImage(image)
-            context.coordinator.lastImage = image
-            if sizeChanged { DispatchQueue.main.async { Self.center(sv) } }
+        if let doc = sv.documentView as? PanImageView, context.coordinator.lastImage !== content {
+            let size = logicalSize ?? pixelSize
+            let sizeChanged = context.coordinator.lastImage == nil || context.coordinator.lastSize != size
+            let co = context.coordinator
+            co.lastSize = size
+            if sizeChanged, keepsPlace, co.ready, co.lastImage != nil {
+                let c = center?.wrappedValue ?? Self.currentCenter(sv) ?? CGPoint(x: 0.5, y: 0.5)
+                co.applying = true
+                show(in: sv, doc: doc, co: context.coordinator)
+                co.lastImage = content
+                sv.magnification = min(Self.maxZoom, max(Self.minZoom, magnification))
+                co.applying = false
+                Self.scroll(sv, to: c, coordinator: co)
+                return
+            }
+            // a new image of another size (a re-render, the full-resolution copy after a quick one):
+            // the same part stays in the middle. During a pinch the view's own place counts, as the shared
+            // one lags behind it. Re-centring here sent the image from the corner being zoomed into to
+            // the middle: a jump the opposite way.
+            let keep: CGPoint? = (sizeChanged && co.ready && co.lastImage != nil)
+                ? (co.magnifying ? Self.currentCenter(sv) : (center?.wrappedValue ?? Self.currentCenter(sv)))
+                : nil
+            show(in: sv, doc: doc, co: context.coordinator)
+            co.lastImage = content
+            if sv.fitMode {
+                sv.applyFit()
+            } else if let keep {
+                Self.scroll(sv, to: keep, coordinator: co)
+            } else if sizeChanged {
+                DispatchQueue.main.async { Self.center(sv) }
+            }
         }
         let co = context.coordinator
+        // the channel in view and the clipping marks: drawn by the graphics chip (no new render)
+        if co.lastChannel != channel || co.lastClipping != clipping {
+            co.lastChannel = channel
+            co.lastClipping = clipping
+            if frame != nil, !DisplayGPU.available, let doc = sv.documentView as? PanImageView { show(in: sv, doc: doc, co: context.coordinator) }
+        }
+        sv.displayView.channel = channel
+        sv.displayView.clipping = clipping
+        // Fit chosen from outside (the Fit button), or left (the zoom buttons); not while this view's own
+        // change of it is still on its way to SwiftUI
+        if let want = fit?.wrappedValue {
+            if let asked = co.requestedFit {
+                if asked == want { co.requestedFit = nil }
+            } else if want != sv.fitMode {
+                sv.fitMode = want
+                if want {
+                    if co.ready { sv.applyFit() }
+                    return
+                }
+            }
+        }
+        if sv.fitMode { return }
+        // a new zoom level and position from the other view: both in one go, drawn once
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        var zoomed = false
         if co.ready, !co.magnifying, abs(sv.magnification - magnification) > 0.0005, !co.isEcho(magnification) {
+            zoomed = true
             let clip = sv.contentView
             let mid = NSPoint(x: clip.bounds.midX, y: clip.bounds.midY)
             context.coordinator.applying = center != nil
@@ -437,7 +733,7 @@ struct ZoomableImage: NSViewRepresentable {
         }
         // Follow the shared position when another view moved.
         if co.ready, !co.magnifying, let target = center?.wrappedValue, !co.isEcho(target), let now = Self.currentCenter(sv),
-           abs(now.x - target.x) > 0.001 || abs(now.y - target.y) > 0.001 {
+           zoomed || abs(now.x - target.x) > 0.001 || abs(now.y - target.y) > 0.001 {
             Self.scroll(sv, to: target, coordinator: context.coordinator)
         }
     }
@@ -454,7 +750,11 @@ struct ZoomableImage: NSViewRepresentable {
         let clip = sv.contentView
         let origin = NSPoint(x: c.x * doc.frame.width - clip.bounds.width / 2,
                              y: c.y * doc.frame.height - clip.bounds.height / 2)
+        // a place given from outside (the fitted preview's zoom, the other panel) is taken as it is
+        let centering = clip as? CenteringClipView
+        centering?.free = true
         let r = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size))
+        centering?.free = false
         coordinator.applying = true
         clip.scroll(to: r.origin)
         sv.reflectScrolledClipView(clip)

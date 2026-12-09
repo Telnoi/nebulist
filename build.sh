@@ -8,6 +8,10 @@
 #
 #   bash build.sh             universal app (Apple Silicon + Intel)
 #   bash build.sh --native    only for the processor of this Mac (faster, for testing)
+#   bash build.sh --quick     this Mac only, and only the changed files are compiled again (fastest
+#                             while developing; slightly slower processing, as files are optimised one
+#                             by one instead of together)
+#   bash build.sh --test      as --native, then runs the self-test (checks and timings) and stops on a failure
 #   bash build.sh --release   universal app + dist/Nebulist-<version>-macOS-universal.tar.xz / .zip (+ .sha256)
 #
 # Needs Xcode or the Command Line Tools (xcode-select --install).
@@ -24,25 +28,54 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$MODE" = "--native" ]; then
+if [ "$MODE" = "--native" ] || [ "$MODE" = "--quick" ] || [ "$MODE" = "--test" ]; then
   ARCHS="$(uname -m)"
 else
   ARCHS="arm64 x86_64"
 fi
 
+FRAMEWORKS=(-framework SwiftUI -framework AppKit -framework Accelerate -framework ImageIO -framework CoreGraphics
+            -framework Metal -framework MetalPerformanceShaders -lcompression)
+
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/obj
 
 SLICES=()
-for ARCH in $ARCHS; do
-  echo "Compiling for ${ARCH} (macOS ${MIN_MACOS} and later)..."
-  swiftc -O -swift-version 5 -parse-as-library \
-    -target "${ARCH}-apple-macos${MIN_MACOS}" \
-    -module-cache-path "build/obj/cache-${ARCH}" \
-    -framework SwiftUI -framework AppKit -framework Accelerate -framework ImageIO -framework CoreGraphics -lcompression \
-    Sources/*.swift -o "build/obj/Nebulist-${ARCH}"
+if [ "$MODE" = "--quick" ]; then
+  # Incremental: the compiler keeps what it made in .quickbuild (outside build/, which is cleared) and
+  # compiles only the files that changed, and the files that depend on them.
+  ARCH="$(uname -m)"
+  INC=".quickbuild/${ARCH}"
+  mkdir -p "$INC"
+  MAP="$INC/output-file-map.json"
+  {
+    echo "{"
+    echo "  \"\": { \"swift-dependencies\": \"$INC/module.swiftdeps\" },"
+    first=1
+    for f in Sources/*.swift; do
+      b="$(basename "$f" .swift)"
+      [ $first -eq 1 ] && first=0 || echo ","
+      printf '  "%s": { "object": "%s/%s.o", "swift-dependencies": "%s/%s.swiftdeps" }' "$f" "$INC" "$b" "$INC" "$b"
+    done
+    echo
+    echo "}"
+  } > "$MAP"
+  echo "Compiling changed files for ${ARCH} (incremental)..."
+  swiftc -O -incremental -enable-batch-mode -j "$(sysctl -n hw.ncpu)" -swift-version 5 -parse-as-library \
+    -module-name Nebulist -target "${ARCH}-apple-macos${MIN_MACOS}" \
+    -module-cache-path "$INC/cache" -output-file-map "$MAP" \
+    "${FRAMEWORKS[@]}" Sources/*.swift -o "build/obj/Nebulist-${ARCH}"
   SLICES+=("build/obj/Nebulist-${ARCH}")
-done
+else
+  for ARCH in $ARCHS; do
+    echo "Compiling for ${ARCH} (macOS ${MIN_MACOS} and later)..."
+    swiftc -O -wmo -swift-version 5 -parse-as-library \
+      -target "${ARCH}-apple-macos${MIN_MACOS}" \
+      -module-cache-path "build/obj/cache-${ARCH}" \
+      "${FRAMEWORKS[@]}" Sources/*.swift -o "build/obj/Nebulist-${ARCH}"
+    SLICES+=("build/obj/Nebulist-${ARCH}")
+  done
+fi
 
 if [ "${#SLICES[@]}" -gt 1 ]; then
   lipo -create "${SLICES[@]}" -output "$BIN"
@@ -77,6 +110,11 @@ fi
 echo
 echo "Built: $(pwd)/$APP"
 lipo -info "$BIN"
+
+if [ "$MODE" = "--test" ]; then
+  echo
+  "$BIN" --selftest
+fi
 
 if [ "$MODE" = "--release" ]; then
   VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"

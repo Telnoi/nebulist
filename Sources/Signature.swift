@@ -722,6 +722,15 @@ final class SignatureModel: ObservableObject {
     @Published private(set) var busy: String?
     @Published private(set) var status: String?
     @Published private(set) var saved = false
+    /// The frame of the finished picture (turned by any angle, cropped), applied before the signature.
+    @Published var frame = FrameSpec()
+    /// The frame is being adjusted on the image (the preview shows the whole turned image).
+    @Published var editingFrame = false
+    /// The whole turned image at preview size, for adjusting the frame.
+    @Published private(set) var frameCanvas: CGImage?
+    /// The image to sign as it is (preview size), and its full size.
+    private var rawPreview: AstroImage?
+    @Published private(set) var rawSize: CGSize?
     /// The signature and image choice the signed files were made with (to tell when they are outdated).
     private var signedWith: (spec: SignatureSpec, source: SignatureSource, base: String)?
 
@@ -748,7 +757,7 @@ final class SignatureModel: ObservableObject {
     }
 
     private func baseIdentity(proc: Processor, comp: StarComposerModel) -> String {
-        "\(comp.savedURL?.path ?? "")|\(proc.revision)"
+        "\(comp.savedURL?.path ?? "")|\(proc.revision)|\(frame)"
     }
 
     /// Next step: saves the signed image(s) as 16-bit TIFF next to the final image (never over another
@@ -778,17 +787,42 @@ final class SignatureModel: ObservableObject {
 
     /// The image to sign: the final image from Star composer (with stars) or the starless result of
     /// Processing.
-    func loadBase(proc: Processor, comp: StarComposerModel, _ which: SignatureSource? = nil) async -> AstroImage? {
+    func loadBase(proc: Processor, comp: StarComposerModel, _ which: SignatureSource? = nil, framed: Bool = true) async -> AstroImage? {
+        let img: AstroImage?
         switch which ?? (source == .both ? .final : source) {
         case .starless:
-            return proc.full
+            img = proc.full
         case .final, .both:
             guard let url = comp.savedURL else { return nil }
-            return await Task.detached { () -> AstroImage? in
+            img = await Task.detached { () -> AstroImage? in
                 let ext = url.pathExtension.lowercased()
                 return ext == "tif" || ext == "tiff" ? try? TIFF.read(url) : try? FITS.read(url)
             }.value
         }
+        guard framed, let img, !frame.isIdentity else { return img }
+        let f = frame
+        return await Task.detached { Frame.apply(img, f) }.value
+    }
+
+    /// The frame on the preview: the framed image to sign, and (while adjusting) the whole turned image.
+    func applyFrame() async {
+        guard let raw = rawPreview, let full = rawSize, full.width > 0 else { return }
+        let f = Double(raw.width) / Double(full.width)
+        let spec = frame, editing = editingFrame
+        let (small, canvas) = await Task.detached { () -> (AstroImage, AstroImage?) in
+            let small = Frame.apply(raw, spec.scaled(f))
+            guard editing else { return (small, nil) }
+            let c = Frame.canvas(Double(raw.width), Double(raw.height), angle: spec.angle)
+            return (small, Frame.render(raw, angle: spec.angle, rect: CGRect(origin: .zero, size: c)))
+        }.value
+        if frame != spec { return }
+        let r = spec.isIdentity ? CGRect(origin: .zero, size: full) : Frame.rect(spec, width: Int(full.width), height: Int(full.height))
+        baseSize = r.size
+        basePreview = small
+        preview = await renderPlain(small)
+        frameCanvas = await renderPlain(canvas)
+        await renderPreview()
+        await renderThumbnails()
     }
 
     func sourceAvailable(_ s: SignatureSource, proc: Processor, comp: StarComposerModel) -> Bool {
@@ -807,16 +841,14 @@ final class SignatureModel: ObservableObject {
         let key = "\(source.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.full?.width ?? 0)"
         guard key != baseKey else { return }
         baseKey = key
-        guard let img = await loadBase(proc: proc, comp: comp) else {
+        guard let img = await loadBase(proc: proc, comp: comp, framed: false) else {
             basePreview = nil; baseSize = nil; preview = nil; overlay = nil; thumbnails = [:]
+            rawPreview = nil; rawSize = nil; frameCanvas = nil
             return
         }
-        baseSize = CGSize(width: img.width, height: img.height)
-        let small = await Task.detached { Preview.downsample(img, maxSide: 1600) }.value
-        basePreview = small
-        preview = await renderPlain(small)
-        await renderPreview()
-        await renderThumbnails()
+        rawSize = CGSize(width: img.width, height: img.height)
+        rawPreview = await Task.detached { Preview.downsample(img, maxSide: 1600) }.value
+        await applyFrame()
     }
 
     /// Renders the signature layer for the preview (the image itself is rendered once).
@@ -839,6 +871,9 @@ final class SignatureModel: ObservableObject {
         preview = nil
         overlay = nil
         thumbnails = [:]
+        rawPreview = nil
+        rawSize = nil
+        frameCanvas = nil
     }
 
     // MARK: Default
@@ -989,10 +1024,14 @@ struct SignatureView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            SignaturePlacementView(sig: sig,
-                        placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
-                            ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 12) first, or choose the starless image."
-                                                               : LS("Run Processing (step 11) first.")))
+            if sig.editingFrame && sig.frameCanvas != nil {
+                FrameEditorView(sig: sig)
+            } else {
+                SignaturePlacementView(sig: sig,
+                            placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
+                                ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 12) first, or choose the starless image."
+                                                                   : LS("Run Processing (step 11) first.")))
+            }
             Divider()
             Form { controls }
                 .formStyle(.grouped)
@@ -1023,6 +1062,39 @@ struct SignatureView: View {
         .task(id: sig.spec) {
             try? await Task.sleep(nanoseconds: 120_000_000)
             if !Task.isCancelled { await sig.renderPreview() }
+        }
+        .task(id: "\(sig.frame)|\(sig.editingFrame)") {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if !Task.isCancelled { await sig.applyFrame() }
+        }
+    }
+
+    /// The frame of the finished picture: turned by any angle, then cropped.
+    @ViewBuilder private var frameSection: some View {
+        Section {
+            Toggle(LS("Adjust the frame on the image"), isOn: $sig.editingFrame)
+            SliderRow(label: LS("Turn (°)"), value: $sig.frame.angle, range: -45...45, format: "%.1f",
+                      info: LS("Turns the picture by any angle, clockwise for positive values. The corners that would be empty are cropped away."))
+            Stepper(LS("Fine: {0}°", String(format: "%.1f", sig.frame.angle)), value: $sig.frame.angle, in: -45...45, step: 0.1)
+            IPicker("Shape", selection: Binding(get: { sig.frame.aspect }, set: { a in
+                sig.frame.aspect = a
+                // the largest frame of the new shape
+                sig.frame.cx = 0; sig.frame.cy = 0; sig.frame.w = 0; sig.frame.h = 0
+            })) {
+                ForEach(CropAspect.allCases) { Text($0.title).tag($0) }
+            }
+            HStack {
+                if let r = sig.baseSize {
+                    Text(LS("{0} × {1} px", Int(r.width), Int(r.height))).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(LS("Reset frame")) { sig.frame = FrameSpec() }
+                    .disabled(sig.frame == FrameSpec())
+            }
+        } header: {
+            Text(LS("Frame"))
+        } footer: {
+            Text(LS("Turn and crop the finished picture before it is signed. Turn on “Adjust the frame on the image” to drag the frame: its inside moves it, an edge or a corner resizes it. Turning resamples the image once, at full resolution (bicubic, without dark rings around stars). The frame applies to the signed images saved here and to what Social Media posts."))
         }
     }
 
@@ -1056,6 +1128,7 @@ struct SignatureView: View {
             .disabled(sig.busy != nil)
             .info(LS("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 14) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats."))
         }
+        frameSection
         Section(LS("Image")) {
             IPicker("Sign", selection: $sig.source) {
                 ForEach(SignatureSource.allCases) { s in
@@ -1076,12 +1149,35 @@ struct SignatureView: View {
                         .fixedSize()
                     InfoButton(text: LS("Use your own signature instead of a designed one: a PNG with a transparent background works best, but a scan or photo of a signature on white paper (or on black) works too; the paper is removed. The AI design options are hidden while a file is used; remove the file to get them back."))
                     Spacer(minLength: 8)
-                    if sig.spec.imagePath != nil {
-                        Button(LS("Remove")) { sig.spec.imagePath = nil }
-                            .fixedSize()
+                    // the last signature files used (at most 5, by file name), then loading another
+                    Menu {
+                        let recent = RecentSignatures.list(including: sig.spec.imagePath)
+                        if !recent.isEmpty {
+                            Section(LS("Recently used")) {
+                                ForEach(recent, id: \.self) { (p: String) in
+                                    Button {
+                                        useSignatureFile(p)
+                                    } label: {
+                                        if sig.spec.imagePath == p {
+                                            Label(URL(fileURLWithPath: p).lastPathComponent, systemImage: "checkmark")
+                                        } else {
+                                            Text(URL(fileURLWithPath: p).lastPathComponent)
+                                        }
+                                    }
+                                    .help(p)
+                                }
+                            }
+                            Divider()
+                        }
+                        Button(LS("Load from file…")) { loadSignatureFile() }
+                        if sig.spec.imagePath != nil {
+                            Button(LS("Remove")) { sig.spec.imagePath = nil }
+                        }
+                    } label: {
+                        Text(sig.spec.imagePath == nil ? LS("Choose…") : LS("Change…"))
                     }
-                    Button(sig.spec.imagePath == nil ? LS("Load from file…") : LS("Replace…")) { loadSignatureFile() }
-                        .fixedSize()
+                    .fixedSize()
+                    .help(LS("Your last signature files (up to 5) for a quick choice, or load another one"))
                 }
                 if let p = sig.spec.imagePath {
                     Text(URL(fileURLWithPath: p).lastPathComponent)
@@ -1301,9 +1397,17 @@ struct SignatureView: View {
         panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic, .image]
         panel.message = LS("Choose your signature (PNG with transparency, or a scan / photo on paper)")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        sig.spec.imagePath = url.path
-        sig.spec.imageBackground = .auto
+        useSignatureFile(url.path)
+    }
+
+    /// Uses a signature file and puts it at the top of the recent list.
+    private func useSignatureFile(_ path: String) {
+        if sig.spec.imagePath != path {
+            sig.spec.imagePath = path
+            sig.spec.imageBackground = .auto
+        }
         if sig.spec.color.isEmpty { sig.spec.color = "#FFFFFF" }
+        RecentSignatures.add(path)
     }
 
     private func generateNow() {
@@ -1654,5 +1758,82 @@ private extension View {
         onHover { inside in
             if inside { cursor.push() } else { NSCursor.pop() }
         }
+    }
+}
+
+/// The signature files used last, kept with the app's workflow settings (newest first). The menu shows
+/// the five newest that still exist, by file name.
+enum RecentSignatures {
+    private static let key = "RecentSignatureFiles"
+    static let shown = 5
+
+    /// The newest files that still exist; the one in use is always among them.
+    static func list(including current: String? = nil) -> [String] {
+        var all = (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { FileManager.default.fileExists(atPath: $0) }
+        if let c = current, FileManager.default.fileExists(atPath: c), !all.prefix(shown).contains(c) {
+            all.insert(c, at: 0)
+        }
+        return Array(all.prefix(shown))
+    }
+
+    static func add(_ path: String) {
+        var all = UserDefaults.standard.stringArray(forKey: key) ?? []
+        all.removeAll { $0 == path }
+        all.insert(path, at: 0)
+        // a few more than shown are kept, so a file that is moved away and back is not lost at once
+        UserDefaults.standard.set(Array(all.prefix(shown * 2)), forKey: key)
+    }
+}
+
+/// Adjusting the frame of the finished picture: the whole turned image, with the frame's handles.
+struct FrameEditorView: View {
+    @ObservedObject var sig: SignatureModel
+
+    var body: some View {
+        GeometryReader { geo in
+            if let img = sig.frameCanvas, let full = sig.rawSize {
+                let W = Double(full.width), H = Double(full.height)
+                let canvas = Frame.canvas(W, H, angle: sig.frame.angle)
+                let k = min((geo.size.width - 32) / canvas.width, (geo.size.height - 32) / canvas.height)
+                let dw = canvas.width * k, dh = canvas.height * k
+                let display = CGRect(x: (geo.size.width - dw) / 2, y: (geo.size.height - dh) / 2, width: dw, height: dh)
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    Image(decorative: img, scale: 1)
+                        .resizable()
+                        .frame(width: dw, height: dh)
+                        .position(x: display.midX, y: display.midY)
+                    CropHandlesView(rect: rectBinding(W, H), display: display, canvas: canvas,
+                                    aspect: sig.frame.aspect.ratio(original: W / H),
+                                    fits: { Frame.fits($0, W, H, angle: sig.frame.angle) })
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+        }
+        .background(Color(nsColor: .underPageBackgroundColor))
+        .overlay(alignment: .bottomLeading) {
+            Text(LS("Drag the inside to move the frame · an edge or a corner to resize it"))
+                .font(.caption)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The frame in the turned image's full-size pixels.
+    private func rectBinding(_ W: Double, _ H: Double) -> Binding<CGRect> {
+        Binding(get: {
+            sig.frame.isIdentity ? CGRect(origin: .zero, size: CGSize(width: W, height: H))
+                : Frame.rect(sig.frame, width: Int(W), height: Int(H))
+        }, set: { r in
+            let c = Frame.canvas(W, H, angle: sig.frame.angle)
+            var f = sig.frame
+            f.cx = Double(r.midX - c.width / 2)
+            f.cy = Double(r.midY - c.height / 2)
+            f.w = Double(r.width)
+            f.h = Double(r.height)
+            if f != sig.frame { sig.frame = f }
+        })
     }
 }

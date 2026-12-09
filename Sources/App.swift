@@ -21,6 +21,8 @@ struct DracoSHOApp: App {
     @ObservedObject private var lang = Lang.shared
 
     init() {
+        // `Nebulist --selftest`: check the core operations, time the heavy ones, and quit
+        if CommandLine.arguments.contains("--selftest") { SelfTest.runAndExit() }
         // Always show scroll bars in this app, so long lists show that they scroll.
         UserDefaults.standard.set("Always", forKey: "AppleShowScrollBars")
     }
@@ -33,12 +35,16 @@ struct DracoSHOApp: App {
                 .environmentObject(comp)
                 .environmentObject(auto)
                 .jobStatus()
+                .background(SettingsOpener())
                 .frame(minWidth: 1180, minHeight: 720)
+                .task { await UpdateChecker.shared.checkAtLaunch() }
+                .task { await WorkCache.launchCleanup() }
         }
         .defaultSize(width: 1400, height: 860)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button(LS("About Nebulist")) { openSettings(.about) }
+                Button(LS("Check for Updates…")) { Task { await UpdateChecker.shared.check(manual: true) } }
             }
             CommandGroup(after: .help) { BugTrackerMenuItems() }
             CommandGroup(replacing: .newItem) {
@@ -85,6 +91,10 @@ struct DracoSHOApp: App {
                 }
                 .keyboardShortcut("s")
                 .disabled(pipe.running)
+                Button(LS("Compact Project…")) {
+                    Task { await ProjectManager.shared.compact(pipe: pipe, proc: proc, comp: comp) }
+                }
+                .disabled(pipe.running)
                 Divider()
                 Button(LS("Clear Cache…")) { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
             }
@@ -119,6 +129,11 @@ struct DracoSHOApp: App {
         }
         .defaultSize(width: 1300, height: 820)
 
+        Window(LS("Retouch"), id: ProcDialog.residue.rawValue) {
+            ResidueDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1300, height: 820)
+
         Window(LS("Social Media"), id: "social-browser") {
             SocialBrowser().shortcutFooter(Shortcuts.browser).languageRoot().jobStatus()
         }
@@ -131,6 +146,7 @@ struct DracoSHOApp: App {
 
         Window(LS("Match Reference"), id: "match") {
             MatchDialog().shortcutFooter(Shortcuts.match).languageRoot().environmentObject(proc).environmentObject(pipe).jobStatus()
+                .background(ToolWindowBehavior())
         }
         .defaultSize(width: 1300, height: 760)
 

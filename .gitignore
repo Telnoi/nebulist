@@ -1,23 +1,17 @@
 # build output (made by build.sh)
 build/
 dist/
+.quickbuild/
 
 # local copies, test data and scratch folders (not part of the source)
 releases/
 harness/
 _to_delete/
 DracoSHO work/
+notes/
+build-log.txt
+run-log.txt
 
 # macOS
 .DS_Store
 *.xcuserstate
-
-# test run output
-run-log.txt
-
-# private working notes
-notes/
-
-# build and run logs
-build-log.txt
-run-log.txt

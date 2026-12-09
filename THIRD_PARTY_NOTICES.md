@@ -148,6 +148,42 @@ image on your computer, to measure its colours. <https://www.astrobin.com>
 
 ---
 
+## 2a. OpenNGC (built-in object list)
+
+The names of deep-sky objects shown under the pointer come from OpenNGC by Mattia Verga and contributors,
+<https://github.com/mattiaverga/OpenNGC>, licensed under the Creative Commons Attribution-ShareAlike 4.0
+International licence (CC BY-SA 4.0, <https://creativecommons.org/licenses/by-sa/4.0/>). Nebulist
+includes a selection of 1640 objects (name, position, half the major axis, first common name) from
+the NGC, IC and addendum files, in Sources/SkyCatalog.swift; that selection is shared under the same
+licence.
+
+## 2b. Reference surveys fetched for the field
+
+The reference survey method of background extraction fetches, for the image's field, a cut-out of
+Douglas P. Finkbeiner's full-sky Hα map (Finkbeiner 2003, ApJS 146, 407; a composite of VTSS, SHASSA
+and WHAM), through the hips2fits service of CDS (HiPS distributed by CDS under ODbL-1.0). This
+research made use of hips2fits, a service provided by CDS. Nothing of the map is included in Nebulist.
+<https://faun.rc.fas.harvard.edu/dfink/skymaps/halpha/>, <https://alasky.cds.unistra.fr/hips-image-services/hips2fits>
+
+It can also fetch cut-outs of the Northern Sky Narrowband Survey (NSNS, DR0.2: Hα, [OIII] and [SII])
+through the same service. Northern Sky Narrowband Survey by Stefan Ziegenbalg, licensed CC BY-NC-SA 4.0
+(doi:10.3847/2515-5172/ad9478). Nothing of the survey is included in Nebulist.
+<https://www.simg.de/nebulae3/>
+
+It can also fetch cut-outs of the Digitized Sky Survey (DSS2, red and blue plates) through the same
+service. The Digitized Sky Surveys were produced at the Space Telescope Science Institute under U.S.
+Government grant NAG W-2166. The images of these surveys are based on photographic data obtained using
+the Oschin Schmidt Telescope on Palomar Mountain and the UK Schmidt Telescope. The plates were processed
+into the present compressed digital form with the permission of these institutions. DSS images are
+copyright of the survey institutions; they may be used freely for research, teaching and other
+non-profit activities with acknowledgment, and commercial use needs permission from the copyright
+holders. <https://gsss.stsci.edu/Acknowledgements/DSSCopyrights.htm>
+
+The method follows the published description of PixInsight's MultiscaleGradientCorrection; no
+PixInsight code or MARS data is used.
+
+---
+
 ## 3. Programs Nebulist starts (not included)
 
 These programs are installed separately by the user. Nebulist runs them as separate

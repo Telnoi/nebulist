@@ -313,7 +313,7 @@ struct ImageFacts {
         var seenFiles = Set<URL>()
         for u in pipe.activeSources.map(\.url) where !seenFiles.contains(u) {
             seenFiles.insert(u)
-            if let list = try? FITS.hdus(u) { hdus += list }
+            if let list = try? (StackFile.isXISF(u) ? XISF.hdus(u) : FITS.hdus(u)) { hdus += list }
         }
         func value(_ hdu: FITS.HDU, _ k: String) -> String? {
             guard var v = hdu.kv[k]?.trimmingCharacters(in: .whitespaces), !v.isEmpty else { return nil }

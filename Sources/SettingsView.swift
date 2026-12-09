@@ -17,7 +17,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: return LS("Language")
+        case .general: return LS("General")
         case .tools: return LS("External tools")
         case .storage: return LS("Work files")
         case .catalogue: return LS("Star catalogue")
@@ -47,7 +47,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var intro: String {
         switch self {
         case .general:
-            return LS("The language of Nebulist. It changes at once, in every window; your settings and results stay as they are. The log stays in English.")
+            return LS("The language of Nebulist, update checks and a few small touches in the window. The language changes at once, in every window; your settings and results stay as they are. The log stays in English.")
         case .tools:
             return LS("Some workflow steps use separate programs made by others: GraXpert, RC-Astro's tools, SyQon Studio and StarNet2. Each step lets you choose which one to use for background extraction, deconvolution, noise reduction and star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found.")
         case .storage:
@@ -82,11 +82,44 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 /// Opens the app's Settings window (⌘,), optionally on a given page.
 @MainActor func openSettings(_ category: SettingsCategory? = nil) {
     if let category { SettingsNavigation.shared.category = category }
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    if #available(macOS 14, *) {
+        // macOS 14 and later ignore the old menu action; SwiftUI's own action (in SettingsOpener) opens the
+        // window, or brings it to the front when it is already open
+        NotificationCenter.default.post(name: .nebulistOpenSettings, object: nil)
+    } else {
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
     NSApp.activate(ignoringOtherApps: true)
 }
 
+extension Notification.Name {
+    static let nebulistOpenSettings = Notification.Name("nebulistOpenSettings")
+}
+
+/// Sits invisibly in the main window and opens Settings when asked (macOS 14 and later).
+struct SettingsOpener: View {
+    var body: some View {
+        if #available(macOS 14, *) { SettingsOpener14() } else { EmptyView() }
+    }
+}
+
+@available(macOS 14, *)
+private struct SettingsOpener14: View {
+    @Environment(\.openSettings) private var open
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onReceive(NotificationCenter.default.publisher(for: .nebulistOpenSettings)) { _ in
+                open()
+                NSApp.activate(ignoringOtherApps: true)
+            }
+    }
+}
+
 struct SettingsView: View {
+    @AppStorage("dropQuickResults") private var dropQuickResults = false
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
@@ -132,7 +165,7 @@ struct SettingsView: View {
     @ViewBuilder private var page: some View {
         switch nav.category {
         case .general:
-            Form { LanguagePicker() }.formStyle(.grouped)
+            Form { LanguagePicker(); UpdateSettingsSection(); TouchesSettingsSection() }.formStyle(.grouped)
         case .tools:
             Form { toolsSection }.formStyle(.grouped)
         case .storage:
@@ -226,6 +259,8 @@ struct SettingsView: View {
             footnote(LS("About 140–290 MB per step, a few GB per image. With a chosen folder (for example on an external drive), each image gets its own subfolder named after the input file. A change applies to the next run; files from earlier runs stay where they are."))
         }
         Section {
+            IToggle("Leave out quick results when quitting", isOn: $dropQuickResults,
+                    info: LS("When Nebulist quits, the open project's results that are quick to make again exactly (Load stacks, Crop, Generate S, H, O, Stretch) are removed from its Work folder; they are made again when the project is opened. Saves a few hundred MB per project."))
             HStack {
                 Button(LS("Clear cache…")) { WorkCache.clear(pipe: pipe, proc: proc, comp: comp) }
                 InfoButton(text: HelpTexts.lookup("Clear cache") ?? "")
@@ -346,6 +381,23 @@ struct ToolPathRow: View {
             } else {
                 path = url.path
             }
+        }
+    }
+}
+
+/// Small touches in the window, each of which can be turned off.
+struct TouchesSettingsSection: View {
+    @AppStorage("showSkyPosition") private var showSkyPosition = true
+    @AppStorage("shootingStar") private var shootingStar = true
+
+    var body: some View {
+        Section {
+            Toggle(LS("Sky position under the pointer"), isOn: $showSkyPosition)
+            Toggle(LS("Shooting star when a process finishes"), isOn: $shootingStar)
+        } header: {
+            Text(LS("In the window"))
+        } footer: {
+            Text(LS("Sky position: once the image is plate-solved (step 4's reference method, the Star composer, or a quick solve of its own when the stack's header has RA and DEC), the preview's corner shows the right ascension and declination under the pointer, and the deep-sky object there (from the OpenNGC catalogue). Shooting star: when a process finishes or a tool is applied, a faint shooting star crosses the constellation in the title bar."))
         }
     }
 }
