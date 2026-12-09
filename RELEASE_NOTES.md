@@ -1,5 +1,8 @@
 ## Nebulist {VERSION}
 
+> ⚠️ **Beta / pre-release.** This build is for testing. New features (especially the Smart telescope
+> *Control* category) are still being refined and may change or have rough edges. Please report issues.
+
 ### ⬇️ [Download Nebulist for macOS](https://github.com/{REPO}/releases/download/v{VERSION}/Nebulist-{VERSION}-macOS-universal.tar.xz)
 
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
@@ -7,30 +10,22 @@ The `.zip` under *Assets* contains the same app.
 
 ### What's new in 1.3.0
 
-- **Graphics-chip preview**: the full image is kept on the graphics chip and only the visible
-  part is drawn, as PixInsight does, in the workflow, Processing, the tool windows and the Star
-  composer. Fit and zoom are one view (no reloading, no jumps), and the display stretch and Live
-  stretch are applied while drawing, so their sliders respond at once.
-- **Background extraction against a sky survey** (new *Reference survey* method): the image is
-  plate-solved and compared with a survey of the same field, so faint nebulosity the survey shows
-  is kept, however large. Each line gets its own reference automatically: the Northern Sky
-  Narrowband Survey's Hα, [OIII] and [SII] maps, Finkbeiner's Hα map or DSS2. The gradient scale is
-  set from the field's own nebulosity, faint arcs the survey misses are protected, and a local
-  light-pollution dome is followed where no survey shows emission.
-- **Retouch**, a new Processing tool for the starless image: spot healing, star halo removal,
-  content-aware fill, clone stamp, and brushes for noise and colour blotches.
-- **Stretch**: a *Matched (LinearFit)* mode that brings OIII and SII to Hα's level before one
-  shared curve, each line with its own black point; optional *Compress bright cores*; and a
-  **clipping preview** (red at white, blue at black, with the share in the corner), also in
-  Curves, Vector Color Grading and Local Contrast & Texture (key C).
-- **Linked or per-line** deconvolution and noise reduction, as for the stretch.
-- **Projects**: the work folder moves into the project on the first save (no copy, nothing kept
-  twice), saving and opening are instant, *Compact Project* stores it compressed for archiving,
-  and work files take about a third of the space they did.
-- **Crop and framing** with handles and aspect presets; the Signature builder can rotate and crop.
-- **XISF** stacks open directly; the sky position under the pointer; wide blurs on the graphics
-  chip; a check for updates; and many fixes (Large scale no longer clips dark nebulae to black,
-  tool windows stay on the main window's desktop, and more).
+- **Preview drawn by the graphics chip (Metal):** Fit and zoom in one view, with no reloading or
+  jumps, across the workflow preview, the Processing main view, the tool windows and the Star composer.
+- **Background extraction against sky surveys** (NSNS, Hα, DSS2), the best reference chosen per line,
+  with an automatic, reliable gradient scale that protects the nebulosity.
+- **Matched stretch** (best-order, per-line black points) with a **clipping preview**, plus a new
+  Processing tool **Retouch** for the starless image.
+- **Projects keep their work files in place** (no copy on save), read **XISF** stacks, and check for
+  new versions. **Sensor-tilt** inspection in Load stacks.
+- **New: Smart telescope control** (Settings → Smart telescope control, off by default) — a *Control*
+  category with a **night planner** (what clears your horizon tonight, and exactly when), a **Sky
+  cone** azimuth fence on an Apple-Maps satellite view, a **horizon you trace from a photo**
+  (plate-solved or from one ordinary photo matched to the panorama, with map-accurate bearings), a
+  **cloud/seeing/Moon forecast**, **saved observing locations**, an **interactive framing map** with
+  mosaic and **mega-mosaic** planning, and **unofficial, experimental** direct control of a Vaonis
+  Vespera (planning works for any telescope). Direct control is unsupported by Vaonis and may not work
+  on your firmware.
 
 The full list is in the app under **Settings → Version changelist**.
 

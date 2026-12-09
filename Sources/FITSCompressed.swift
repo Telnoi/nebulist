@@ -153,12 +153,16 @@ extension FITS {
         var out = [Float](repeating: 0, count: count)
         var bad = false
         let lock = NSLock()
+        // the tiles are decoded in parallel into disjoint ranges of `out`; the pointer is shared read/write
+        // but each tile writes only its own range, so wrap it to cross the concurrent closure safely.
+        struct OutPtr: @unchecked Sendable { let p: UnsafeMutablePointer<Float> }
         try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             guard let base = raw.baseAddress else { throw ImageFileError.io(LS("{0} is truncated", name)) }
             let table = hdu.dataOffset, heap = hdu.dataOffset + theap
             guard raw.count >= table + rows * rowBytes else { throw ImageFileError.io(LS("{0} is truncated", name)) }
             out.withUnsafeMutableBufferPointer { ob in
-                guard let o = ob.baseAddress else { return }
+                guard let obase = ob.baseAddress else { return }
+                let dst = OutPtr(p: obase)
                 DispatchQueue.concurrentPerform(iterations: rows) { t in
                     let d = table + t * rowBytes
                     let len: Int, off: Int
@@ -184,7 +188,7 @@ extension FITS {
                             } else {
                                 u = UInt32(b[4 * i]) << 24 | UInt32(b[4 * i + 1]) << 16 | UInt32(b[4 * i + 2]) << 8 | UInt32(b[4 * i + 3])
                             }
-                            o[start + i] = Float(bitPattern: u)
+                            dst.p[start + i] = Float(bitPattern: u)
                         }
                     }
                 }

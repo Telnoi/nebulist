@@ -159,6 +159,13 @@ struct DracoSHOApp: App {
             NXTDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 860)
+
+        Window(LS("Smart telescope"), id: "control") {
+            ControlView().languageRoot().environmentObject(pipe).environmentObject(proc).environmentObject(comp)
+                .background(ToolWindowBehavior())
+                .jobStatus()
+        }
+        .defaultSize(width: 1180, height: 820)
     }
 
     /// File name, plus the folder when two recent files share a name.

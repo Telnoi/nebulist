@@ -12,12 +12,13 @@ import AppKit
 
 /// The pages of the Settings window.
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general, tools, storage, catalogue, ai, social, glossary, changes, about
+    case general, control, tools, storage, catalogue, ai, social, glossary, changes, about
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general: return LS("General")
+        case .control: return LS("Smart telescope control")
         case .tools: return LS("External tools")
         case .storage: return LS("Work files")
         case .catalogue: return LS("Star catalogue")
@@ -32,6 +33,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: return "globe"
+        case .control: return "dot.scope"
         case .tools: return "wrench.and.screwdriver"
         case .storage: return "externaldrive"
         case .catalogue: return "star.circle"
@@ -48,6 +50,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general:
             return LS("The language of Nebulist, update checks and a few small touches in the window. The language changes at once, in every window; your settings and results stay as they are. The log stays in English.")
+        case .control:
+            return LS("Control a smart telescope and plan the night from Nebulist. Off by default; when on, a Control category appears above Workflow. Direct control of a Vespera is unofficial (Vaonis does not support it), so it may stop working after a Vespera update; the night planner, forecast and horizon work for any telescope.")
         case .tools:
             return LS("Some workflow steps use separate programs made by others: GraXpert, RC-Astro's tools, SyQon Studio and StarNet2. Each step lets you choose which one to use for background extraction, deconvolution, noise reduction and star removal. Nebulist starts them in the background, so it needs to know where they are installed. A green check means the program was found.")
         case .storage:
@@ -166,6 +170,8 @@ struct SettingsView: View {
         switch nav.category {
         case .general:
             Form { LanguagePicker(); UpdateSettingsSection(); TouchesSettingsSection() }.formStyle(.grouped)
+        case .control:
+            Form { SmartControlSettingsSection() }.formStyle(.grouped)
         case .tools:
             Form { toolsSection }.formStyle(.grouped)
         case .storage:

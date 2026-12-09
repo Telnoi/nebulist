@@ -140,6 +140,8 @@ struct ContentView: View {
 
 struct Sidebar: View {
     @Environment(\.footerInset) private var footerInset
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var scope = ScopeSettings.shared
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
@@ -176,6 +178,16 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
             List(selection: Binding(get: { pipe.selectedStage }, set: { pipe.selectedStage = $0 ?? .input })) {
+                if scope.enabled {
+                    Section(LS("Control")) {
+                        Button {
+                            openWindow(id: "control")
+                        } label: {
+                            Label(LS("Smart telescope"), systemImage: "dot.scope")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 AutomationSection()
                 Section {
                     SourcesList()
@@ -2896,6 +2908,7 @@ struct Inspector: View {
                     InfoButton(text: SourcesList.explanation)
                 }
             }
+            SensorTiltSection()
             Section {
                 IToggle("Align the stacks on their stars", isOn: $pipe.settings.alignInputs)
                 LabeledContent(LS("Linear data")) {

@@ -9,6 +9,7 @@
 
 import Foundation
 import Compression
+import CoreGraphics
 
 // MARK: - Self-test (`Nebulist --selftest`, or `bash build.sh --test`)
 //
@@ -31,6 +32,8 @@ enum SelfTest {
         run("Frame geometry and turning", frame)
         run("FITS round trip (plain and compressed)", fitsRoundTrip)
         run("XISF reading (plain, zlib + shuffle, interleaved)", xisf)
+        run("Panorama auto-calibration from one photo", panoRegister)
+        run("Azimuth cone (the shooting fence)", azCone)
         run("Wide blur: graphics chip = processor", gpuBlur)
         print("")
         benchmark()
@@ -271,6 +274,103 @@ enum SelfTest {
         out.append(dst.prefix(n))
         out.append(withUnsafeBytes(of: adler) { Data($0) })
         return out
+    }
+
+    // MARK: Panorama auto-calibration
+
+    /// A made-up sky of aperiodic blobs is rendered two ways: a 120°-wide cylindrical panorama (left edge at
+    /// azimuth 40°, horizon at the middle) and a rectilinear "anchor" photo facing 100° with a 60° lens. The
+    /// anchor is given its exact per-pixel direction, so the matcher should recover the panorama's 120° width,
+    /// the azimuth at its centre (100°) and the horizon row (0.5) with no clicking.
+    private static func panoRegister() -> String? {
+        var rnd = Random(s: 20261)
+        // aperiodic landmarks across the field, so the match has a single clear peak
+        struct Blob { var az, alt, amp, sa, sl: Double }
+        var blobs: [Blob] = []
+        for _ in 0..<70 {
+            blobs.append(Blob(az: 25 + rnd.next() * 150, alt: -30 + rnd.next() * 62,
+                              amp: (rnd.next() - 0.4) * 0.9, sa: 1.5 + rnd.next() * 5, sl: 1.5 + rnd.next() * 5))
+        }
+        func truth(_ az: Double, _ alt: Double) -> Float {
+            var v = 0.5
+            for b in blobs {
+                let da = az - b.az, dl = alt - b.alt
+                v += b.amp * exp(-(da * da / (2 * b.sa * b.sa) + dl * dl / (2 * b.sl * b.sl)))
+            }
+            return Float(min(1, max(0, v)))
+        }
+        // panorama: 120° wide, left edge 40°, vertical ±30° about the horizon at mid-height
+        let pw = 1200, ph = 600, panoLeft = 40.0, panoWidth = 120.0, panoVert = 60.0
+        var pano = [Float](repeating: 0, count: pw * ph)
+        for y in 0..<ph { for x in 0..<pw {
+            let az = panoLeft + Double(x) / Double(pw - 1) * panoWidth
+            let alt = panoVert / 2 - Double(y) / Double(ph - 1) * panoVert
+            pano[y * pw + x] = truth(az, alt)
+        } }
+        // anchor: 600×450, facing 100°, 60° horizontal lens (45° vertical)
+        let aw = 600, ah = 450, face = 100.0, hfov = 60.0, vfov = 60.0 * Double(ah) / Double(aw)
+        var anchor = [Float](repeating: 0, count: aw * ah)
+        for y in 0..<ah { for x in 0..<aw {
+            let az = face + (Double(x) / Double(aw - 1) - 0.5) * hfov
+            let alt = (0.5 - Double(y) / Double(ah - 1)) * vfov
+            anchor[y * aw + x] = truth(az, alt)
+        } }
+        let sky = PhotoSky(map: { p in
+            let az = face + (Double(p.x) - 0.5) * hfov
+            let alt = (0.5 - Double(p.y)) * vfov
+            guard alt > -20 else { return nil }
+            return (((az).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360), alt)
+        }, width: aw, height: ah, basis: "test")
+
+        guard let pc = cgGray(pano, pw, ph), let ac = cgGray(anchor, aw, ah) else { return "could not build test images" }
+        guard let r = HorizonRegister.register(anchor: ac, sky: sky, panorama: pc) else {
+            return "no match found on a clean synthetic pair"
+        }
+        // azimuth the recovered calibration gives at the panorama centre (normalized x = 0.5)
+        let a0 = r.calibration[0], a1 = r.calibration[1]
+        let slope = (a1.az - a0.az) / (a1.x - a0.x)
+        let azCentre = a0.az + (0.5 - a0.x) * slope
+        var problems: [String] = []
+        if abs(r.azWidth - panoWidth) > 12 { problems.append(String(format: "width %.0f° (expected 120°)", r.azWidth)) }
+        if abs(azCentre - face) > 6 { problems.append(String(format: "centre %.0f° (expected 100°)", azCentre)) }
+        if abs(r.horizonY - 0.5) > 0.1 { problems.append(String(format: "horizon row %.2f (expected 0.50)", r.horizonY)) }
+        if r.confidence < 0.6 { problems.append(String(format: "weak peak %.2f on clean data", r.confidence)) }
+        return problems.isEmpty ? nil : problems.joined(separator: ", ")
+    }
+
+    /// A grayscale CGImage (row 0 = top) from a 0…1 float buffer.
+    private static func cgGray(_ buf: [Float], _ w: Int, _ h: Int) -> CGImage? {
+        let bytes = buf.map { UInt8(max(0, min(1, $0)) * 255) }
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                       space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    // MARK: Azimuth cone
+
+    /// The allowed-azimuth fence: a full turn lets everything through, a plain sector keeps its own range, and
+    /// a sector that wraps past north behaves across 0°.
+    private static func azCone() -> String? {
+        var problems: [String] = []
+        func want(_ cond: Bool, _ msg: String) { if !cond { problems.append(msg) } }
+
+        let full = AzCone(start: 0, end: 360)
+        want(full.isFull && full.allows(0) && full.allows(123) && full.allows(359), "full turn blocks a direction")
+
+        let south = AzCone(start: 90, end: 180)            // E → S
+        want(!south.isFull, "90→180 reported as full")
+        want(abs(south.span - 90) < 1e-6, "90→180 span \(south.span)")
+        want(south.allows(90) && south.allows(135) && south.allows(180), "90→180 drops its own range")
+        want(!south.allows(89) && !south.allows(181) && !south.allows(0) && !south.allows(270), "90→180 lets outside through")
+
+        let wrap = AzCone(start: 350, end: 20)             // across north
+        want(abs(wrap.span - 30) < 1e-6, "350→20 span \(wrap.span)")
+        want(wrap.allows(355) && wrap.allows(0) && wrap.allows(10) && wrap.allows(20) && wrap.allows(365), "350→20 drops a wrapped direction")
+        want(!wrap.allows(30) && !wrap.allows(340) && !wrap.allows(200), "350→20 lets outside through")
+
+        return problems.isEmpty ? nil : problems.joined(separator: ", ")
     }
 
     // MARK: Graphics chip

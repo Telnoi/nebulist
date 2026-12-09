@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO_NAME="${REPO_NAME:-nebulist}"
-DESCRIPTION="Nebulist: guided astrophotography processing for macOS. Narrowband (SHO/HOO) and broadband (RGB, HaRGB) from DWARFLAB Draco, mono, colour or XISF stacks: survey-referenced background extraction, a graphics-chip preview and Retouch, from stack to signed, shareable image."
+DESCRIPTION="Nebulist: guided narrowband (SHO/HOO) processing for DWARFLAB Draco stacks on macOS, from stack to signed, shareable image."
 
 if ! command -v git >/dev/null 2>&1; then
   echo "git not found. Install the Command Line Tools with:  xcode-select --install"; exit 1
@@ -31,7 +31,10 @@ fi
 GH_USER="$(gh api user -q .login)"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
 TAG="v${VERSION}"
-echo "GitHub account: ${GH_USER} · repository: ${REPO_NAME} · version: ${VERSION}"
+# a version with a hyphen (e.g. 1.3.0-beta.1) is a pre-release
+PRERELEASE=""
+case "$VERSION" in *-*) PRERELEASE="--prerelease";; esac
+echo "GitHub account: ${GH_USER} · repository: ${REPO_NAME} · version: ${VERSION}${PRERELEASE:+  (pre-release)}"
 
 # the README's links point to this account
 sed -i '' "s#<your-github-name>#${GH_USER}#g; s#github.com/Telnoi/nebulist#github.com/${GH_USER}/${REPO_NAME}#g" README.md
@@ -62,8 +65,6 @@ if ! git remote get-url origin >/dev/null 2>&1; then
   fi
 fi
 git push -u origin main
-# the repository's description follows the one above
-gh repo edit "${GH_USER}/${REPO_NAME}" --description "${DESCRIPTION}" >/dev/null || true
 
 # 4. release
 if ! git rev-parse "${TAG}" >/dev/null 2>&1; then git tag -a "${TAG}" -m "Nebulist ${VERSION}"; fi
@@ -72,7 +73,7 @@ if gh release view "${TAG}" >/dev/null 2>&1; then
   gh release upload "${TAG}" "${ASSETS[@]}" --clobber
 else
   sed "s/{VERSION}/${VERSION}/g; s#{REPO}#${GH_USER}/${REPO_NAME}#g" RELEASE_NOTES.md > dist/notes.md
-  gh release create "${TAG}" "${ASSETS[@]}" --title "Nebulist ${VERSION}" --notes-file dist/notes.md
+  gh release create "${TAG}" "${ASSETS[@]}" --title "Nebulist ${VERSION}" --notes-file dist/notes.md ${PRERELEASE}
 fi
 
 echo
