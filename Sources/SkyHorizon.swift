@@ -209,9 +209,22 @@ struct HorizonProject: Codable, Equatable {
         /// Method 2: the capture time and the solved field; nil for method 1.
         var solvedDate: Date?
         var basis = ""
+        /// The azimuth→altitude samples this trace contributed to the horizon, computed when it was added.
+        /// Kept so the horizon can be rebuilt from scratch when a trace is removed (the running max in
+        /// `Horizon.set(from:)` cannot be undone otherwise). Empty for traces saved before this was stored.
+        var samples: [HorizonPoint] = []
     }
     var traces: [Trace] = []
     var horizon = Horizon()
+
+    /// Recomputes the whole horizon profile from the current traces' stored samples, from a blank slate, so a
+    /// removed (or re-added) trace no longer leaves its coverage behind. Traces saved before samples were
+    /// stored keep their coverage, since it cannot be reconstructed without the photo.
+    mutating func rebuildHorizon() {
+        var h = Horizon(altitudes: Array(repeating: -1, count: 360), name: horizon.name)
+        for t in traces { h.set(from: t.samples) }
+        horizon = h
+    }
 }
 
 /// A normalized photo point (0…1), Codable without leaning on CGPoint's own conformance.

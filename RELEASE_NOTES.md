@@ -8,6 +8,19 @@
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
+### Fixed in 1.3.1
+
+- **Sky cone / traced horizon:** “Clear trace” now removes the selected photo's treeline from
+  the saved horizon and redraws the Sky cone and tonight's windows, instead of only clearing the clicks
+  you have not added yet. The horizon is rebuilt from the photos that remain, so a removed or
+  re-calibrated trace no longer leaves its coverage behind — fixing a treeline that could reappear
+  across almost the whole sky after a bad calibration. (A horizon saved before this build keeps its old
+  traces; clear the whole horizon once and re-trace to start clean.)
+- **Background extraction (broadband):** fixed a disk-space-cleanup case where the step's input file could
+  be removed without being scheduled to be made again, so re-running background extraction failed with
+  “image can no longer be found” (from GraXpert) and the background model was not kept. Steps that
+  share a file are now remade together, so background extraction re-runs and stores its gradient reliably.
+
 ### What's new in 1.3.0
 
 - **Preview drawn by the graphics chip (Metal):** Fit and zoom in one view, with no reloading or

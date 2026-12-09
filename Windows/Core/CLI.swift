@@ -30,7 +30,7 @@ struct NebulistCLI {
     methods in the settings.
     """
 
-    static let version = "1.3.0"
+    static let version = "1.3.1"
 
     static func main() async {
         var args = Array(CommandLine.arguments.dropFirst())

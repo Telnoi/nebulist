@@ -552,6 +552,19 @@ private struct HorizonPanel: View {
                                 Button { bearingIndex = i } label: { Label(LS("From map"), systemImage: "map") }
                             }
                         }
+                        if cal.count == 2 {
+                            let width = panoramaWidthDeg()
+                            HStack {
+                                Text(LS("Panorama width"))
+                                Spacer()
+                                Text(width == nil ? "—" : String(format: "%.0f°", width!))
+                                    .monospacedDigit().foregroundStyle((width ?? 0) > 300 ? .orange : .secondary)
+                            }
+                            if abs(cal[0].x - cal[1].x) < 0.15 {
+                                Text(LS("The two points are very close together on the panorama. Place them far apart — near the left and right edges — or the width will be wildly off."))
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
+                        }
                         if cal.count < 2 {
                             Text(cal.isEmpty ? LS("Click a point whose compass direction you know (a landmark, or due north), then set its bearing.")
                                              : LS("Click a second point and set its bearing."))
@@ -573,7 +586,7 @@ private struct HorizonPanel: View {
                 }
                 Section {
                     Button(LS("Undo last point")) { if !points.isEmpty { points.removeLast() } }.disabled(points.isEmpty)
-                    Button(LS("Clear trace")) { points = [] }.disabled(points.isEmpty)
+                    Button(LS("Clear trace")) { clearTrace() }.disabled(points.isEmpty && !hasCommittedTrace)
                     Button(busy ? LS("Adding…") : LS("Add this trace to the horizon")) { Task { await addTrace() } }
                         .disabled(points.count < 2 || photoURL == nil || busy)
                 } header: { Text(LS("Treeline")) } footer: {
@@ -629,6 +642,17 @@ private struct HorizonPanel: View {
         if let t = model.project.traces.last(where: { $0.photoPath == url.path }) {
             points = t.points.map { $0.cg }
         } else { points = [] }
+    }
+
+    /// The panorama width the two calibration points imply (degrees across the full frame), or nil.
+    private func panoramaWidthDeg() -> Double? {
+        guard cal.count == 2 else { return nil }
+        let dx = cal[1].x - cal[0].x
+        guard abs(dx) > 1e-3 else { return nil }
+        var daz = cal[1].az - cal[0].az
+        while daz > 180 { daz -= 360 }
+        while daz < -180 { daz += 360 }
+        return abs(daz / dx)
     }
 
     private func tracedDegrees() -> Int { model.project.horizon.altitudes.filter { $0 >= 0 }.count }
@@ -711,6 +735,22 @@ private struct HorizonPanel: View {
                     String(format: "%.0f", r.azWidth), String(format: "%.0f", r.confidence * 100))
     }
 
+    /// Clears the current photo's treeline: the in-progress clicks and any trace already committed to the
+    /// horizon for this photo. The horizon is rebuilt from the remaining traces (so the removed coverage is
+    /// gone, not left behind by the running max), saved, and the Sky cone / tonight's windows re-planned.
+    private func clearTrace() {
+        points = []
+        guard let url = photoURL else { return }
+        let before = model.project.traces.count
+        model.project.traces.removeAll { $0.photoPath == url.path }
+        if model.project.traces.count != before {
+            model.project.rebuildHorizon()
+            model.saveHorizon()
+            status = LS("Removed this photo's treeline from the horizon.")
+            Task { await model.planTonight() }   // the Sky cone and the windows follow the horizon
+        }
+    }
+
     private func addTrace() async {
         guard let url = photoURL else { return }
         busy = true; defer { busy = false }
@@ -723,9 +763,10 @@ private struct HorizonPanel: View {
             guard let s = sky else { status = LS("The two calibration points are at the same place; move them apart."); return }
             var pts: [HorizonPoint] = []
             for p in points { if let aa = s.map(p) { pts.append(HorizonPoint(az: aa.az, alt: aa.alt)) } }
-            model.project.traces.append(.init(photoPath: url.path, points: points.map(Point2.init), solvedDate: nil, basis: s.basis))
+            model.project.traces.append(.init(photoPath: url.path, points: points.map(Point2.init), solvedDate: nil, basis: s.basis, samples: pts))
             model.project.horizon.set(from: pts)
             model.saveHorizon()
+            Task { await model.planTonight() }
             status = LS("Added {0} points. {1}", pts.count, s.basis)
             points = []
             return
@@ -748,11 +789,19 @@ private struct HorizonPanel: View {
         var pts: [HorizonPoint] = []
         for p in points { if let aa = sky.map(p) { pts.append(HorizonPoint(az: aa.az, alt: aa.alt)) } }
         model.project.traces.append(.init(photoPath: url.path, points: points.map(Point2.init),
-                                          solvedDate: method == .solve ? photoDate(url) : nil, basis: sky.basis))
+                                          solvedDate: method == .solve ? photoDate(url) : nil, basis: sky.basis, samples: pts))
         model.project.horizon.set(from: pts)
         model.saveHorizon()
+        Task { await model.planTonight() }
         status = LS("Added {0} points. {1}", pts.count, sky.basis)
         points = []
+    }
+
+    /// Whether a committed trace already lives in the horizon for the photo on screen — so "Clear trace" can
+    /// offer to remove it even when there are no fresh in-progress points.
+    private var hasCommittedTrace: Bool {
+        guard let url = photoURL else { return false }
+        return model.project.traces.contains { $0.photoPath == url.path }
     }
 
     private func photoDate(_ url: URL) -> Date? {

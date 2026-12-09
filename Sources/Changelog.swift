@@ -24,6 +24,17 @@ struct ChangeRelease: Identifiable {
 enum Changelog {
     static let releases: [ChangeRelease] = [
         ChangeRelease(
+            version: "1.3.1", date: "December 2026",
+            summary: "A fix for the Smart telescope Sky cone and traced horizon: clearing a photo's treeline now actually removes it from the saved horizon and redraws the cone, and the horizon is rebuilt from the remaining photos so a removed or re-calibrated trace leaves nothing behind.",
+            groups: [
+                ("Control", [
+                    "\u{201C}Clear trace\u{201D} now removes the current photo's treeline from the saved horizon \u{2014} not just the clicks you have not added yet \u{2014} and immediately redraws the Sky cone and re-plans tonight's windows. The traced horizon is rebuilt from scratch from the photos that remain, so a trace you remove or re-calibrate no longer leaves its old coverage fused in. (The horizon profile only ever raised the skyline at each azimuth before, so one early trace with a bad calibration could make the treeline reappear across almost the whole sky, and re-tracing could not pull it back.) Each trace now stores the exact azimuth/altitude samples it contributed, which is what makes a clean rebuild possible, and adding a trace re-plans at once. Note: a horizon saved before this build still has its old traces fused in \u{2014} clear the whole horizon once and re-trace to start clean.",
+                ]),
+                ("Processing", [
+                    "Background extraction on a broadband image: a case left by the disk-space cleanup is fixed. When one broadband colour stack passes straight through Load stacks, Crop and Generate S, H, O, those steps share one file; removing it marked only one of them to be made again, so re-running background extraction could hand GraXpert a path to a file that was gone (\u{201C}image can no longer be found\u{201D}) and the background model was not kept. Every step that shares a file is now scheduled to be made again together, so background extraction re-runs and stores its gradient reliably.",
+                ]),
+            ]),
+        ChangeRelease(
             version: "1.3.0", date: "December 2026",
             summary: "Changes compared with 1.2.0: a preview drawn by the graphics chip (Fit and zoom in one view, no reloading or jumps), background extraction against sky surveys (NSNS, Finkbeiner's Hα map, DSS2) chosen per line, a new Processing tool Retouch, a Matched stretch with a clipping preview, projects that keep their work files in place, XISF stacks, and a check for new versions.",
             groups: [

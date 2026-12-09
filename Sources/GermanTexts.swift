@@ -9,7 +9,7 @@ import Foundation
 enum GermanTexts {
     /// English text → German text.
     static let table: [String: String] = {
-        var d = [String: String](minimumCapacity: 2511)
+        var d = [String: String](minimumCapacity: 2513)
         part0(&d)
         part1(&d)
         part2(&d)
@@ -1431,6 +1431,7 @@ enum GermanTexts {
         d["Palette, channel balance and adjustments"] = "Palette, Kanalbalance und Anpassungen"
         d["Panorama detected — calibrate the azimuth with two points of known bearing."] = "Panorama erkannt – kalibriere den Azimut mit zwei Punkten bekannter Peilung."
         d["Panorama detected."] = "Panorama erkannt."
+        d["Panorama width"] = "Panoramabreite"
         d["Paper removal"] = "Papier entfernen"
         d["Parallax (licensed)"] = "Parallax (lizenziert)"
         d["Parallax Nano (free)"] = "Parallax Nano (kostenlos)"
@@ -1567,10 +1568,10 @@ enum GermanTexts {
         d["Recolour the ink"] = "Tinte umfärben"
         d["Recovery"] = "Wiederherstellung"
         d["Rectangle"] = "Rechteck"
-        d["Red"] = "Rot"
     }
 
     private static func part10(_ d: inout [String: String]) {
+        d["Red"] = "Rot"
         d["Red has its own structure, green and blue share another (alike at %.2f, red–green %.2f): a red line plus OIII."] = "Rot hat eine eigene Struktur, Grün und Blau teilen eine andere (Übereinstimmung %.2f, Rot–Grün %.2f): eine rote Linie plus OIII."
         d["Reddit app ID"] = "Reddit-App-ID"
         d["Reddit did not give access. Check that the app ID is right and the app's redirect URI is {0}."] = "Reddit hat den Zugriff nicht gewährt. Prüfe, ob die App-ID stimmt und die Redirect-URI der App {0} lautet."
@@ -1720,10 +1721,10 @@ enum GermanTexts {
         d["Sample tolerance"] = "Probentoleranz"
         d["Samples"] = "Proben"
         d["Samples per row"] = "Proben pro Zeile"
-        d["Saturation"] = "Sättigung"
     }
 
     private static func part11(_ d: inout [String: String]) {
+        d["Saturation"] = "Sättigung"
         d["Saturation is how strong or pure a colour is. Zero saturation is grey; high saturation is vivid. Too much makes colours look garish and shows colour noise.\n\nBefore → after (more saturation): pale golden gas → deep gold."] = "Die Sättigung ist, wie kräftig oder rein eine Farbe ist. Null Sättigung ist Grau; hohe Sättigung ist leuchtend. Zu viel lässt Farben grell wirken und zeigt Farbrauschen.\n\nVorher → nachher (mehr Sättigung): blasses goldenes Gas → tiefes Gold."
         d["Save"] = "Speichern"
         d["Save Project"] = "Projekt speichern"
@@ -1873,10 +1874,10 @@ enum GermanTexts {
         d["Shows {0} next to each other instead of one at a time, so you can compare them. Link views keeps them at the same zoom and position."] = "Zeigt {0} nebeneinander statt einzeln, damit du sie vergleichen kannst. „Ansichten verknüpfen“ hält sie auf gleichem Zoom und gleicher Position."
         d["Shrinking stars by trimming their edges."] = "Sterne verkleinern, indem ihre Ränder abgetragen werden."
         d["Side by side"] = "Nebeneinander"
-        d["Sigma (σ) and MAD are statistical measures of how much the background noise jumps around. Settings in noise units adapt to your image: ‘2σ below the background’ means two noise widths darker than the typical sky, whatever its absolute value. For a blur, σ is the blur radius in pixels."] = "Sigma (σ) und MAD sind statistische Maße dafür, wie stark das Hintergrundrauschen schwankt. Einstellungen in Rauscheinheiten passen sich deinem Bild an: „2σ unter dem Hintergrund“ bedeutet zwei Rauschbreiten dunkler als der typische Himmel, unabhängig vom absoluten Wert. Bei einer Unschärfe ist σ der Unschärferadius in Pixeln."
     }
 
     private static func part12(_ d: inout [String: String]) {
+        d["Sigma (σ) and MAD are statistical measures of how much the background noise jumps around. Settings in noise units adapt to your image: ‘2σ below the background’ means two noise widths darker than the typical sky, whatever its absolute value. For a blur, σ is the blur radius in pixels."] = "Sigma (σ) und MAD sind statistische Maße dafür, wie stark das Hintergrundrauschen schwankt. Einstellungen in Rauscheinheiten passen sich deinem Bild an: „2σ unter dem Hintergrund“ bedeutet zwei Rauschbreiten dunkler als der typische Himmel, unabhängig vom absoluten Wert. Bei einer Unschärfe ist σ der Unschärferadius in Pixeln."
         d["Sign"] = "Signieren"
         d["Sign in"] = "Anmelden"
         d["Sign in explains how to set up GitHub sign-in when it is not set up yet."] = "Anmelden erklärt, wie die GitHub-Anmeldung eingerichtet wird, solange sie noch nicht eingerichtet ist."
@@ -2026,10 +2027,10 @@ enum GermanTexts {
         d["Stretch engine (Scientific)"] = "Streckungs-Engine (Wissenschaftlich)"
         d["Stretch window: with Live stretch off (space bar) the unstretched input from Noise reduction is shown, also after the step has run, so the Display method applies and the stretch can be compared with the linear data."] = "Streckungsfenster: Bei ausgeschalteter Live-Streckung (Leertaste) wird die ungestreckte Eingabe aus der Rauschreduzierung gezeigt, auch nachdem der Schritt gelaufen ist, sodass die Anzeigemethode wirkt und die Streckung mit den linearen Daten verglichen werden kann."
         d["Stretch with linked lines: each line now keeps its own black point. Before, one black point was taken from all lines together, and a line whose sky lies lower than the others' (often OIII after background extraction) was cut off: in a test image 97 % of OIII became pure black. The curve's shape is still shared, so the lines keep their ratios. Re-run the Stretch step for images already past it."] = "Strecken mit verknüpften Linien: Jede Linie behält jetzt ihren eigenen Schwarzpunkt. Vorher wurde ein Schwarzpunkt aus allen Linien zusammen genommen, und eine Linie, deren Himmel tiefer liegt als der der anderen (nach der Hintergrundextraktion oft OIII), wurde abgeschnitten: In einem Testbild wurden 97 % von OIII reines Schwarz. Die Form der Kurve bleibt gemeinsam, sodass die Linien ihre Verhältnisse behalten. Führe den Schritt Strecken für Bilder, die schon darüber hinaus sind, erneut aus."
-        d["Stretch: Compress bright cores (off by default). After the stretch, large bright areas are brought down while their fine detail stays, with the same setting for every line; for targets with a burnt-out core."] = "Strecken: Helle Kerne komprimieren (standardmäßig aus). Nach dem Strecken werden große helle Flächen abgesenkt, während ihre feinen Details bleiben, mit derselben Einstellung für jede Linie; für Objekte mit ausgebranntem Kern."
     }
 
     private static func part13(_ d: inout [String: String]) {
+        d["Stretch: Compress bright cores (off by default). After the stretch, large bright areas are brought down while their fine detail stays, with the same setting for every line; for targets with a burnt-out core."] = "Strecken: Helle Kerne komprimieren (standardmäßig aus). Nach dem Strecken werden große helle Flächen abgesenkt, während ihre feinen Details bleiben, mit derselben Einstellung für jede Linie; für Objekte mit ausgebranntem Kern."
         d["Stretch: a third way to treat the lines, Matched (LinearFit). Each line is first fitted to the strongest one (Hα) as a·line + b, robustly and on the starless nebula and sky, the way PixInsight's LinearFit does; then one curve for all, each line with its own black point. OIII and SII arrive at a level comparable to Hα as measured, so the palette works the same from image to image. A weak line is lifted at most until it is twice as noisy as Hα; the log gives each line's factors and says when that limit applied. The live preview shows it too."] = "Strecken: eine dritte Art, die Linien zu behandeln, Angeglichen (LinearFit). Jede Linie wird zuerst an die stärkste (Hα) als a·Linie + b angepasst, robust und am sternlosen Nebel und Himmel, wie LinearFit in PixInsight; dann eine Kurve für alle, jede Linie mit eigenem Schwarzpunkt. OIII und SII kommen gemessen auf ein mit Hα vergleichbares Niveau, sodass die Palette von Bild zu Bild gleich funktioniert. Eine schwache Linie wird höchstens angehoben, bis sie doppelt so verrauscht ist wie Hα; das Protokoll nennt die Faktoren jeder Linie und sagt, wann diese Grenze griff. Die Live-Vorschau zeigt es ebenfalls."
         d["Stride"] = "Schrittweite"
         d["Stride: {0}"] = "Schrittweite: {0}"
@@ -2179,10 +2180,10 @@ enum GermanTexts {
         d["The reference does not match the image."] = "Die Referenz passt nicht zum Bild."
         d["The reference has no usable coordinates."] = "Die Referenz hat keine verwendbaren Koordinaten."
         d["The reference survey method compares each line with a sky survey of the same field (fetched after plate solving): what the image has at large scales and the survey does not is the gradient. Run the step, then compare Before, After and the removed Background."] = "Die Referenzdurchmusterung vergleicht jede Linie mit einer Himmelsdurchmusterung desselben Feldes (nach der astrometrischen Lösung geladen): Was das Bild im großen Maßstab hat und die Durchmusterung nicht, ist der Gradient. Führe den Schritt aus und vergleiche dann Vorher, Nachher und den entfernten Hintergrund."
-        d["The report is public on GitHub. Do not include passwords or personal data."] = "Die Meldung ist auf GitHub öffentlich. Gib keine Passwörter oder persönlichen Daten an."
     }
 
     private static func part14(_ d: inout [String: String]) {
+        d["The report is public on GitHub. Do not include passwords or personal data."] = "Die Meldung ist auf GitHub öffentlich. Gib keine Passwörter oder persönlichen Daten an."
         d["The result Match Reference suggests. Compare it with the reference, then apply it: it is added as normal tool steps you can still change or undo."] = "Das Ergebnis, das der Referenz-Abgleich vorschlägt. Vergleiche es mit der Referenz und wende es dann an: Es wird als normale Werkzeugschritte hinzugefügt, die du weiterhin ändern oder rückgängig machen kannst."
         d["The rule for which gas becomes which colour."] = "Die Regel, welches Gas welche Farbe wird."
         d["The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop."] = "Auf jeden Stack wird derselbe Zuschnitt angewendet, damit sie ausgerichtet bleiben. Sind alle Werte 0, werden die Ränder beim Ausführen des Schritts automatisch erkannt. Der gelbe Rahmen in der Vorschau zeigt den Zuschnitt."
@@ -2214,6 +2215,7 @@ enum GermanTexts {
         d["The total exposure time of all subs together (number of subs × length of one sub)."] = "Die gesamte Belichtungszeit aller Subs zusammen (Anzahl der Subs × Länge eines Subs)."
         d["The total exposure time of all subs together, for example 300 subs × 15 s = 1 h 15 min. More integration time means less noise and fainter detail. It is the number astrophotographers usually mention with their images."] = "Die gesamte Belichtungszeit aller Subs zusammen, zum Beispiel 300 Subs × 15 s = 1 h 15 min. Mehr Integrationszeit bedeutet weniger Rauschen und schwächere Details. Diese Zahl nennen Astrofotografen meist zu ihren Bildern."
         d["The two calibration points are at the same place; move them apart."] = "Die beiden Kalibrierungspunkte liegen am selben Ort; ziehe sie auseinander."
+        d["The two points are very close together on the panorama. Place them far apart — near the left and right edges — or the width will be wildly off."] = "Die beiden Punkte liegen auf dem Panorama sehr nah beieinander. Setze sie weit auseinander – nahe den linken und rechten Rand – sonst wird die Breite völlig falsch."
         d["The version with stars is saved under this name, the starless one next to it with “_starless” added."] = "Die Version mit Sternen wird unter diesem Namen gespeichert, die sternlose daneben mit angehängtem „_starless“."
         d["The way two layers are combined, for example stars on top of the nebula."] = "Die Art, wie zwei Ebenen kombiniert werden, zum Beispiel Sterne über dem Nebel."
         d["The {0} reference image(s) kept{1} are moved to the Trash (you can restore them from there). The reference shown now and its analysis are closed too; a match you already applied stays (Undo match still works). References of other objects are not touched."] = "Die {0} gespeicherten Referenzbilder{1} werden in den Papierkorb gelegt (du kannst sie dort wiederherstellen). Die jetzt gezeigte Referenz und ihre Analyse werden ebenfalls geschlossen; ein bereits angewendeter Abgleich bleibt (Abgleich rückgängig machen funktioniert weiterhin). Referenzen anderer Objekte bleiben unberührt."
@@ -2331,11 +2333,11 @@ enum GermanTexts {
         d["Vector Color Grading: the vector scope floats over the preview; drag it by its bar and resize it by its corners."] = "Vektor-Farbkorrektur: Das Vektorskop schwebt über der Vorschau; ziehe es an seiner Leiste und ändere seine Größe an den Ecken."
         d["Vector Scope"] = "Vektorskop"
         d["Vector color grading & chromatic surgery in LCH space"] = "Vektor-Farbkorrektur & chromatische Chirurgie im LCH-Raum"
-        d["Vector scope"] = "Vektorskop"
-        d["Vectors unlinked; switch Link neighbouring colours on to link them again."] = "Vektoren getrennt; schalte „Benachbarte Farben verknüpfen“ ein, um sie wieder zu verknüpfen."
     }
 
     private static func part15(_ d: inout [String: String]) {
+        d["Vector scope"] = "Vektorskop"
+        d["Vectors unlinked; switch Link neighbouring colours on to link them again."] = "Vektoren getrennt; schalte „Benachbarte Farben verknüpfen“ ein, um sie wieder zu verknüpfen."
         d["VeraLux HyperMetric Stretch by Riccardo Paterniti (GPL-3.0), reimplemented step by step after its engine v1.5, so the result matches Siril's script with the same settings. The log lists the anchor, Log D, background and scaling used. Turn on “Live stretch” above the preview to see it before running."] = "VeraLux HyperMetric Stretch von Riccardo Paterniti (GPL-3.0), Schritt für Schritt nach seinem Engine v1.5 nachgebaut, sodass das Ergebnis bei gleichen Einstellungen dem Siril-Skript entspricht. Das Protokoll nennt Anker, Log D, Hintergrund und Skalierung. Schalte „Live-Streckung“ über der Vorschau ein, um es vor dem Ausführen zu sehen."
         d["Version changelist"] = "Versionsverlauf"
         d["Version, licence, and the people and projects Nebulist is based on, with links to their original sources."] = "Version, Lizenz sowie die Menschen und Projekte, auf denen Nebulist aufbaut, mit Links zu ihren Originalquellen."
@@ -2484,11 +2486,11 @@ enum GermanTexts {
         d["no processing actions"] = "keine Bearbeitungsaktionen"
         d["no reference for this line"] = "keine Referenz für diese Linie"
         d["not found"] = "nicht gefunden"
-        d["not installed"] = "nicht installiert"
-        d["not used"] = "nicht verwendet"
     }
 
     private static func part16(_ d: inout [String: String]) {
+        d["not installed"] = "nicht installiert"
+        d["not used"] = "nicht verwendet"
         d["outside the cone"] = "außerhalb des Kegels"
         d["placed automatically"] = "automatisch platziert"
         d["placed by hand"] = "von Hand platziert"

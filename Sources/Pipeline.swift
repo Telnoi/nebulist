@@ -1411,21 +1411,35 @@ final class Pipeline: ObservableObject {
 
     /// Removes the files of Load stacks, Crop and Generate S, H, O (only when the stacks are there to make
     /// them again; never a stack itself, nor a file a later step uses as its own result).
+    ///
+    /// A pass-through step (Generate S, H, O for one broadband colour stack, Crop when off) stores its
+    /// input's URL as its own result, so several quick keys point at the same file. Every such key must be
+    /// marked dropped when that file is removed, not just the first one reached — the dictionary order is
+    /// not fixed, and if only the downstream key (extract) were marked while the producer (crop) were left,
+    /// the rebuild would re-run extract against a crop file that was deleted but never made again, leaving
+    /// the next step (background/GraXpert) with a path to a file that no longer exists.
     private func dropQuickFiles() {
         let fm = FileManager.default
         guard let work = workDir?.standardizedFileURL.path,
               activeSources.allSatisfy({ fm.fileExists(atPath: $0.url.path) }) else { return }
         let quick: Set<Stage> = [.input, .crop, .extract]
+        // Paths a later (non-quick) step uses as its own result are kept, whatever points at them.
+        let keepPaths = Set(outputs.compactMap { (k, u) -> String? in
+            guard let st = Self.stageOfKey(k), !quick.contains(st) else { return nil }
+            return u.standardizedFileURL.path
+        })
+        // Group the quick results by file, so each file is removed once and every key that pointed at it is
+        // marked dropped together.
+        var keysByPath: [String: [String]] = [:]
         for (k, url) in outputs {
             guard let st = Self.stageOfKey(k), quick.contains(st) else { continue }
             let p = url.standardizedFileURL.path
-            guard p.hasPrefix(work + "/"), fm.fileExists(atPath: url.path) else { continue }
-            let usedLater = outputs.contains { o in
-                (Self.stageOfKey(o.key).map { !quick.contains($0) } ?? false) && o.value.standardizedFileURL.path == p
-            }
-            if usedLater { continue }
-            try? fm.removeItem(at: url)
-            droppedKeys.insert(k)
+            guard p.hasPrefix(work + "/") else { continue }
+            keysByPath[p, default: []].append(k)
+        }
+        for (p, keys) in keysByPath where !keepPaths.contains(p) {
+            try? fm.removeItem(at: URL(fileURLWithPath: p))
+            for k in keys { droppedKeys.insert(k) }
         }
     }
 
