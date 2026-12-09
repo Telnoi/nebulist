@@ -175,8 +175,13 @@ struct SavedLocationsControl: View {
         settings.observer = loc.observer
         settings.coneStart = loc.coneStart
         settings.coneEnd = loc.coneEnd
-        model.project = loc.horizon
-        model.lastPhotoURL = loc.horizon.traces.last.map { URL(fileURLWithPath: $0.photoPath) }
+        var project = loc.horizon
+        // The horizon follows the traces' own samples, so any stale or fused coverage saved earlier (a bad
+        // calibration trace that once blanketed almost the whole sky) is dropped on load. Only rebuild when at
+        // least one trace carries samples, so a location saved before samples existed keeps what it was saved with.
+        if project.traces.contains(where: { !$0.samples.isEmpty }) { project.rebuildHorizon() }
+        model.project = project
+        model.lastPhotoURL = project.traces.last.map { URL(fileURLWithPath: $0.photoPath) }
         model.saveHorizon()
         Task { await model.planTonight() }
     }

@@ -14,12 +14,17 @@ The `.zip` under *Assets* contains the same app.
   the saved horizon and redraws the Sky cone and tonight's windows, instead of only clearing the clicks
   you have not added yet. The horizon is rebuilt from the photos that remain, so a removed or
   re-calibrated trace no longer leaves its coverage behind — fixing a treeline that could reappear
-  across almost the whole sky after a bad calibration. (A horizon saved before this build keeps its old
-  traces; clear the whole horizon once and re-trace to start clean.)
+  across almost the whole sky after a bad calibration. Saved observing locations are now rebuilt from their
+  traces on load, so a fused treeline no longer returns; a horizon saved before this build with no
+  per-trace samples still needs a one-time clear-and-re-trace.
 - **Background extraction (broadband):** fixed a disk-space-cleanup case where the step's input file could
   be removed without being scheduled to be made again, so re-running background extraction failed with
   “image can no longer be found” (from GraXpert) and the background model was not kept. Steps that
   share a file are now remade together, so background extraction re-runs and stores its gradient reliably.
+- **Tonight sky-path:** the capture window is now shown with accurate clock times (start, transit with
+  peak altitude, and end), hourly ticks and a live “now” marker; a to-scale inset shows the camera
+  frame against the target’s catalogue size (fits one frame vs needs a mosaic); and a dusk-to-dawn strip
+  marks tonight’s windows on a clock axis, ready for several targets in one evening.
 
 ### What's new in 1.3.0
 

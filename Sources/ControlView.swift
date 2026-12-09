@@ -356,6 +356,8 @@ private struct TargetDetail: View {
                 }
                 SkyPathView(plan: plan, horizon: model.project.horizon, observer: ScopeSettings.shared.observer)
                     .frame(height: 170)
+                NightTimeline(plan: plan)
+                    .frame(height: 30)
                 GroupBox(LS("Capture windows tonight")) {
                     if plan.windows.isEmpty {
                         Text(LS("Not clear of the horizon in the dark tonight.")).font(.callout).foregroundStyle(.secondary)
@@ -384,49 +386,239 @@ private struct TargetDetail: View {
     }
 }
 
-/// The target's path across tonight's sky, with the traced horizon under it.
+/// The target's path across tonight's sky, with the traced horizon under it, the usable capture window(s)
+/// highlighted with clock times, hourly ticks, a live "now" marker, and a to-scale frame/size inset.
 private struct SkyPathView: View {
     let plan: TargetPlan
     let horizon: Horizon
     let observer: Observer
 
+    private var dark: (start: Date, end: Date)? {
+        guard let a = plan.track.first?.time, let b = plan.track.last?.time, b > a else { return nil }
+        return (a, b)
+    }
+
+    /// The highest point of the track (transit): its time, altitude and azimuth.
+    private var transit: (time: Date, alt: Double, az: Double)? {
+        plan.track.max(by: { $0.alt < $1.alt })
+    }
+
+    /// Interpolated (azimuth, altitude) at a moment inside the track, wrap-aware across north.
+    private func samplePosition(at time: Date) -> (az: Double, alt: Double)? {
+        let tk = plan.track
+        guard let first = tk.first, let last = tk.last, time >= first.time, time <= last.time else { return nil }
+        for k in 1..<tk.count {
+            let a = tk[k - 1], b = tk[k]
+            if time >= a.time && time <= b.time {
+                let span = b.time.timeIntervalSince(a.time)
+                let f = span > 0 ? time.timeIntervalSince(a.time) / span : 0
+                var daz = b.az - a.az
+                if daz > 180 { daz -= 360 } else if daz < -180 { daz += 360 }
+                var az = a.az + daz * f
+                az = (az.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+                return (az, a.alt + (b.alt - a.alt) * f)
+            }
+        }
+        return nil
+    }
+
+    private func hourTicks() -> [Date] {
+        guard let d = dark else { return [] }
+        var out: [Date] = []
+        let cal = Calendar.current
+        var t = cal.nextDate(after: d.start, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? d.start
+        while t <= d.end { out.append(t); t = t.addingTimeInterval(3600) }
+        return out
+    }
+
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
+            let x: (Double) -> CGFloat = { CGFloat($0 / 360) * w }
+            let y: (Double) -> CGFloat = { h - CGFloat(max(0, $0) / 90) * h }
             ZStack {
-                // horizon silhouette (altitude vs azimuth, 0…90° up)
+                // horizon silhouette (altitude vs azimuth, 0...90 up)
                 Path { p in
                     for az in stride(from: 0.0, through: 360.0, by: 2) {
-                        let x = az / 360 * w
-                        let a = max(0, horizon.altitude(at: az))
-                        let y = h - a / 90 * h
-                        if az == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        let pt = CGPoint(x: x(az), y: y(max(0, horizon.altitude(at: az))))
+                        if az == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
                     }
                     p.addLine(to: CGPoint(x: w, y: h)); p.addLine(to: CGPoint(x: 0, y: h)); p.closeSubpath()
                 }
                 .fill(Color.green.opacity(0.2))
                 // the minimum-altitude line
                 Path { p in
-                    let y = h - observer.minAltitude / 90 * h
-                    p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: w, y: y))
+                    let yy = y(observer.minAltitude)
+                    p.move(to: CGPoint(x: 0, y: yy)); p.addLine(to: CGPoint(x: w, y: yy))
                 }.stroke(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                // the target's track
+                // the full track, dimmed
                 Path { p in
                     var started = false
                     for t in plan.track where t.alt > -2 {
-                        let x = t.az / 360 * w
-                        let y = h - max(0, t.alt) / 90 * h
-                        if !started { p.move(to: CGPoint(x: x, y: y)); started = true } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        let pt = CGPoint(x: x(t.az), y: y(t.alt))
+                        if !started { p.move(to: pt); started = true } else { p.addLine(to: pt) }
                     }
-                }.stroke(Color.accentColor, lineWidth: 2)
+                }.stroke(Color.accentColor.opacity(0.35), lineWidth: 1.5)
+                // the usable capture window segment(s), bright
+                ForEach(plan.windows) { win in
+                    Path { p in
+                        var started = false
+                        for t in plan.track where t.time >= win.start && t.time <= win.end {
+                            let pt = CGPoint(x: x(t.az), y: y(t.alt))
+                            if !started { p.move(to: pt); started = true } else { p.addLine(to: pt) }
+                        }
+                    }.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                }
+                // hourly tick dots along the track
+                ForEach(hourTicks(), id: \.self) { tick in
+                    if let pos = samplePosition(at: tick) {
+                        Circle().fill(Color.white.opacity(0.55)).frame(width: 3, height: 3)
+                            .position(x: x(pos.az), y: y(pos.alt))
+                    }
+                }
+                // window open/close dots + clock labels
+                ForEach(plan.windows) { win in
+                    label(win.start, hm(win.start), x: x, y: y)
+                    label(win.end, hm(win.end), x: x, y: y)
+                }
+                // transit
+                if let tr = transit, tr.alt > observer.minAltitude {
+                    marker(CGPoint(x: x(tr.az), y: y(tr.alt)), .yellow,
+                           String(format: "%@ \u{00B7} %.0f\u{00B0}", hm(tr.time), tr.alt))
+                }
+                // now
+                if let pos = samplePosition(at: Date()) {
+                    Path { p in let xx = x(pos.az); p.move(to: CGPoint(x: xx, y: 0)); p.addLine(to: CGPoint(x: xx, y: h)) }
+                        .stroke(Color.red.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    marker(CGPoint(x: x(pos.az), y: y(pos.alt)), .red, LS("now"))
+                }
             }
+            .overlay(alignment: .topTrailing) { FrameScaleInset(plan: plan).padding(4) }
             .overlay(alignment: .bottomLeading) { axisLabel("N").offset(x: 2) }
             .overlay(alignment: .bottom) { axisLabel("S") }
             .overlay(alignment: .bottomTrailing) { axisLabel("N").offset(x: -2) }
-            .overlay(alignment: .topLeading) { Text("90°").font(.caption2).foregroundStyle(.secondary).padding(2) }
+            .overlay(alignment: .topLeading) { Text("90\u{00B0}").font(.caption2).foregroundStyle(.secondary).padding(2) }
         }
     }
+
+    @ViewBuilder private func label(_ time: Date, _ text: String, x: (Double) -> CGFloat, y: (Double) -> CGFloat) -> some View {
+        if let pos = samplePosition(at: time) {
+            let pt = CGPoint(x: x(pos.az), y: y(pos.alt))
+            Circle().fill(Color.accentColor).frame(width: 6, height: 6).position(pt)
+            Text(text).font(.system(size: 9).monospacedDigit()).foregroundStyle(.primary)
+                .padding(.horizontal, 3).padding(.vertical, 1)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
+                .position(x: pt.x, y: max(8, pt.y - 10))
+        }
+    }
+
+    @ViewBuilder private func marker(_ pt: CGPoint, _ color: Color, _ text: String) -> some View {
+        Circle().strokeBorder(color, lineWidth: 2).background(Circle().fill(color.opacity(0.3)))
+            .frame(width: 10, height: 10).position(pt)
+        Text(text).font(.system(size: 9).monospacedDigit()).foregroundStyle(.primary)
+            .padding(.horizontal, 3).padding(.vertical, 1)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
+            .position(x: pt.x, y: max(8, pt.y - 12))
+    }
+
+    private func hm(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d) }
     private func axisLabel(_ s: String) -> some View { Text(s).font(.caption2).foregroundStyle(.secondary).padding(2) }
+}
+
+/// A small equal-scale sketch of the camera frame with the target drawn to its catalogue size, so you can
+/// see at a glance whether it fits one frame or needs a mosaic. Degrees map to pixels equally on both axes.
+private struct FrameScaleInset: View {
+    let plan: TargetPlan
+    private var fov: (w: Double, h: Double) { ScopeSettings.shared.fov }
+    private var radius: Double? { SkyCatalog.object(ra: plan.ra, dec: plan.dec)?.radius }
+
+    var body: some View {
+        let dsoDia = (radius ?? 0) * 2
+        let span = max(fov.w, fov.h, dsoDia) * 1.25
+        let box = 60.0
+        let scale = box / max(span, 0.001)
+        VStack(spacing: 2) {
+            ZStack {
+                Rectangle().stroke(Color.accentColor, lineWidth: 1.5)
+                    .frame(width: fov.w * scale, height: fov.h * scale)
+                if let r = radius, r > 0 {
+                    Circle().stroke(Color.orange, lineWidth: 1.5)
+                        .frame(width: dsoDia * scale, height: dsoDia * scale)
+                }
+            }
+            .frame(width: box, height: box)
+            Text(caption).font(.system(size: 8)).foregroundStyle(.secondary)
+                .lineLimit(2).multilineTextAlignment(.center)
+        }
+        .padding(5).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+        .frame(width: 84)
+    }
+
+    private var caption: String {
+        guard let r = radius, r > 0 else { return String(format: LS("Frame %@ \u{00D7} %@"), arcmin(fov.w), arcmin(fov.h)) }
+        let d = arcmin(r * 2)
+        if r * 2 <= fov.w && r * 2 <= fov.h { return String(format: LS("%@ \u{00B7} fits the frame"), d) }
+        let nx = max(1, Int(ceil(r * 2 / fov.w))), ny = max(1, Int(ceil(r * 2 / fov.h)))
+        return String(format: LS("%@ \u{00B7} ~%d\u{00D7}%d frames"), d, nx, ny)
+    }
+    private func arcmin(_ deg: Double) -> String {
+        let m = deg * 60
+        return m >= 60 ? String(format: "%.1f\u{00B0}", deg) : String(format: "%.0f\u{2032}", m)
+    }
+}
+
+/// A dusk-to-dawn strip of tonight's dark hours with this target's capture windows at clock-accurate
+/// positions. Built so several targets can stack on one time axis once an evening's plan has more than one.
+private struct NightTimeline: View {
+    let plan: TargetPlan
+
+    private var dark: (start: Date, end: Date)? {
+        guard let a = plan.track.first?.time, let b = plan.track.last?.time, b > a else { return nil }
+        return (a, b)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            if let d = dark {
+                let w = geo.size.width, h = geo.size.height
+                let total = d.end.timeIntervalSince(d.start)
+                let x: (Date) -> CGFloat = { CGFloat($0.timeIntervalSince(d.start) / max(1, total)) * w }
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 4).fill(Color.blue.opacity(0.18))
+                    ForEach(hours(d), id: \.self) { t in
+                        let xx = x(t)
+                        Path { p in p.move(to: CGPoint(x: xx, y: 11)); p.addLine(to: CGPoint(x: xx, y: h)) }
+                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                        Text(hh(t)).font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary)
+                            .position(x: xx, y: 5)
+                    }
+                    ForEach(plan.windows) { win in
+                        let x0 = x(win.start), x1 = x(win.end)
+                        RoundedRectangle(cornerRadius: 3).fill(Color.accentColor.opacity(0.85))
+                            .frame(width: max(2, x1 - x0), height: max(4, h - 16))
+                            .position(x: (x0 + x1) / 2, y: 11 + max(4, h - 16) / 2)
+                    }
+                    let now = Date()
+                    if now >= d.start && now <= d.end {
+                        let xx = x(now)
+                        Path { p in p.move(to: CGPoint(x: xx, y: 11)); p.addLine(to: CGPoint(x: xx, y: h)) }
+                            .stroke(Color.red, lineWidth: 1.5)
+                    }
+                }
+            } else {
+                Color.clear
+            }
+        }
+    }
+
+    private func hours(_ d: (start: Date, end: Date)) -> [Date] {
+        var out: [Date] = []
+        let cal = Calendar.current
+        var t = cal.nextDate(after: d.start, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? d.start
+        while t <= d.end { out.append(t); t = t.addingTimeInterval(3600) }
+        return out
+    }
+    private func hh(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = "HH"; return f.string(from: d) }
 }
 
 // MARK: Horizon tracing
@@ -633,12 +825,14 @@ private struct HorizonPanel: View {
     private func reloadFromLast() {
         guard let url = model.lastPhotoURL else { photo = nil; photoURL = nil; points = []; return }
         guard photoURL != url else { return }       // already showing this photo
-        guard let img = NSImage(contentsOf: url) else { return }
-        photo = img; photoURL = url
-        isPanorama = img.size.height > 0 && img.size.width / img.size.height > 2.5
+        photoURL = url                              // set first, so the trace stays selectable even if the image can't be opened
+        let img = NSImage(contentsOf: url)
+        photo = img
+        isPanorama = (img.map { $0.size.height > 0 && $0.size.width / $0.size.height > 2.5 }) ?? false
         photoLoc = PhotoSky.location(url)
         headingHint = PhotoSky.heading(url) ?? 0
-        cal = []; tracing = false; horizonY = 0.5; status = ""
+        cal = []; tracing = false; horizonY = 0.5
+        status = img == nil ? LS("The saved photo could not be opened, but its treeline is loaded. “Clear trace” still removes it, or use “Clear the whole horizon”.") : ""
         if let t = model.project.traces.last(where: { $0.photoPath == url.path }) {
             points = t.points.map { $0.cg }
         } else { points = [] }
