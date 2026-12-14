@@ -133,27 +133,33 @@ enum Gaia {
 
     /// Cone search in Gaia DR3, brightest first. Tries the ESA archive (with retries), then CDS VizieR.
     static func cone(ra: Double, dec: Double, radius: Double, maxMag: Double, top: Int,
-                     log: ((String) -> Void)? = nil) async throws -> [GaiaStar] {
+                     requireSourceIDs: Bool = false, log: ((String) -> Void)? = nil) async throws -> [GaiaStar] {
         // Local PixInsight Gaia databases first.
-        do {
-            if let local = try GaiaLocal.cone(ra: ra, dec: dec, radius: radius, maxMag: maxMag, top: top) {
-                if !local.isEmpty {
-                    log?("Gaia DR3: \(local.count) stars from the local database\(GaiaLocal.hasSpectra ? " (with BP/RP spectra)" : "").")
-                    return local
+        if !requireSourceIDs {
+            do {
+                if let local = try GaiaLocal.cone(ra: ra, dec: dec, radius: radius, maxMag: maxMag, top: top) {
+                    if !local.isEmpty {
+                        log?("Gaia DR3: \(local.count) stars from the local database\(GaiaLocal.hasSpectra ? " (with BP/RP spectra)" : "").")
+                        return local
+                    }
+                    log?("The local Gaia database has no stars here; asking the online services…")
                 }
-                log?("The local Gaia database has no stars here; asking the online services…")
+            } catch {
+                log?("Local Gaia database: \(error.localizedDescription); asking the online services…")
             }
-        } catch {
-            log?("Local Gaia database: \(error.localizedDescription); asking the online services…")
+        } else {
+            log?("Gaia DR3: looking up source designations; local XPSD files do not supply source IDs.")
         }
         let key = String(format: "cone %.5f %.5f %.4f %.2f %d", ra, dec, radius, maxMag, top)
         let cache = cacheURL(key)
-        if let text = try? String(contentsOf: cache, encoding: .utf8), let stars = decode(text) {
+        if let text = try? String(contentsOf: cache, encoding: .utf8), let stars = decode(text),
+           !requireSourceIDs || stars.contains(where: { $0.id > 0 }) {
             return stars
         }
         var lastError: Error?
         var failures: [String] = []
         for p in providers {
+            try Task.checkCancellation()
             lastError = nil
             let q = "SELECT TOP \(top) \(p.id) AS sid, \(p.ra) AS ra_deg, \(p.dec) AS dec_deg, \(p.g) AS gmag, \(p.bpRp) AS bprp " +
                 "FROM \(p.table) WHERE 1 = CONTAINS(POINT('ICRS', \(p.ra), \(p.dec)), CIRCLE('ICRS', \(ra), \(dec), \(radius))) " +
@@ -161,7 +167,8 @@ enum Gaia {
             for attempt in 0..<3 {
                 do {
                     let text = try await post(q, to: p.url, maxRows: top)
-                    guard let stars = decode(text) else {
+                    guard let stars = decode(text),
+                          !requireSourceIDs || stars.isEmpty || stars.contains(where: { $0.id > 0 }) else {
                         throw HTTPError(code: 200, retryAfter: nil, body: LS("Unexpected answer: ") + String(text.prefix(120)))
                     }
                     try? ("sid,ra_deg,dec_deg,gmag,bprp\n" + encode(stars)).write(to: cache, atomically: true, encoding: .utf8)
@@ -308,8 +315,6 @@ struct PlateSolution {
     var ra0: Double
     var dec0: Double
     var affine: Affine
-    var matched: Int
-    var rms: Double
     var centerRA: Double
     var centerDec: Double
     var scale: Double        // arcsec / pixel
@@ -326,8 +331,8 @@ struct PlateSolution {
         let sign = centerDec < 0 ? "-" : "+"
         let ad = abs(centerDec)
         let dd = Int(ad), dm = Int((ad - Double(dd)) * 60), ds = ((ad - Double(dd)) * 60 - Double(dm)) * 60
-        return String(format: LS("RA %02dh%02dm%04.1fs, Dec %@%02d°%02d′%02.0f″, %.3f″/px, rotation %.1f°%@, %d stars matched (rms %.2f px)"),
-                      h, m, s, sign, dd, dm, ds, scale, rotation, flipped ? " (mirrored)" : "", matched, rms)
+        return String(format: LS("RA %02dh%02dm%04.1fs, Dec %@%02d°%02d′%02.0f″, %.3f″/px, rotation %.1f°%@"),
+                      h, m, s, sign, dd, dm, ds, scale, rotation, flipped ? " (mirrored)" : "")
     }
 }
 
@@ -473,92 +478,8 @@ enum PlateSolver {
         return pairs
     }
 
-    /// Solves with the header position as a starting point; rotation, mirroring and offset are free,
-    /// the scale may be off by ±30 %.
-    static func solve(image: AstroImage, hints: SolveHints, log: @escaping (String) -> Void) async throws -> PlateSolution {
-        guard let ra0 = hints.ra, let dec0 = hints.dec else {
-            throw ImageFileError.unsupported(LS("The FITS header has no RA/DEC, so there is no starting point for the search."))
-        }
-        let w = image.width, h = image.height, n = image.planeSize
-        // Luminance of the star layer
-        var L = [Float](repeating: 0, count: n)
-        for c in 0..<min(3, image.channels) {
-            for i in 0..<n { L[i] += image.pixels[c * n + i] }
-        }
-        let detected = detect(L, width: w, height: h, maxStars: 150)
-        guard detected.count >= 8 else { throw ImageFileError.unsupported(LS("Only {0} stars found in the image.", detected.count)) }
-        let scaleHint = hints.scale
-        let fovDeg = Double(max(w, h)) * (scaleHint ?? 2.0) / 3600
-        let radius = min(5, max(1.0, fovDeg * 1.2))
-        // About as many catalog stars per square degree as detected in the image, times the search area.
-        let fovArea = Double(w * h) * pow((scaleHint ?? 2.0) / 3600, 2)
-        let searchArea = Double.pi * radius * radius
-        let top = Int(min(1200, max(120, 45 * searchArea / max(fovArea, 0.01))))
-        log(String(format: LS("Plate solve: %d stars detected, querying Gaia DR3 within %.1f° of RA %.3f Dec %.3f…"),
-                   detected.count, radius, ra0, dec0))
-        let gaia = try await Gaia.cone(ra: ra0, dec: dec0, radius: radius, maxMag: 15, top: top, log: log)
-        guard gaia.count >= 10 else { throw ImageFileError.unsupported(LS("Gaia returned only {0} stars.", gaia.count)) }
-        let cat: [Pt] = gaia.compactMap { Tangent.project(ra: $0.ra, dec: $0.dec, ra0: ra0, dec0: dec0) }
-        let imgTop = Array(detected.prefix(45))
-        let imgPts = imgTop.map { Pt(x: $0.x, y: $0.y) }
-        let imgTris = triangles(imgPts, neighbors: 6).filter { $0.size > 25 }
-        let catTris = triangles(cat, neighbors: 6).sorted { $0.r1 < $1.r1 }
-        let r1s = catTris.map(\.r1)
-        let tol = 0.008
-        var best: (Affine, Int)? = nil
-        func lower(_ v: Double) -> Int {
-            var lo = 0, hi = r1s.count
-            while lo < hi { let mid = (lo + hi) / 2; if r1s[mid] < v { lo = mid + 1 } else { hi = mid } }
-            return lo
-        }
-        search: for t in imgTris {
-            var j = lower(t.r1 - tol)
-            while j < catTris.count && catTris[j].r1 <= t.r1 + tol {
-                let c = catTris[j]
-                j += 1
-                if abs(c.r2 - t.r2) > tol { continue }
-                let src = [cat[c.v.0], cat[c.v.1], cat[c.v.2]]
-                let dst = [imgPts[t.v.0], imgPts[t.v.1], imgPts[t.v.2]]
-                for flip in [false, true] {
-                    let (aff, rms) = similarity(src, dst, flip: flip)
-                    if rms > max(1.5, 0.02 * t.size) { continue }
-                    let pxPerArcsec = abs(aff.det).squareRoot()
-                    guard pxPerArcsec > 0 else { continue }
-                    if let s0 = scaleHint {
-                        let s = 1 / pxPerArcsec
-                        if s < 0.7 * s0 || s > 1.4 * s0 { continue }
-                    }
-                    let m = matches(aff, catalog: cat, image: imgTop, tolerance: 4, width: w, height: h).count
-                    if m > (best?.1 ?? 0) { best = (aff, m) }
-                    if m >= 20 { break search }
-                }
-            }
-        }
-        guard let start = best, start.1 >= 6 else {
-            throw ImageFileError.unsupported(LS("No consistent star pattern found near the header position."))
-        }
-        // Refine with an affine fit over all detected stars.
-        var aff = start.0
-        var pairs: [(Int, Int)] = []
-        for tolerance in [4.0, 2.5, 2.0] {
-            pairs = matches(aff, catalog: cat, image: detected, tolerance: tolerance, width: w, height: h)
-            let fitPairs = pairs.map { (cat[$0.0], Pt(x: detected[$0.1].x, y: detected[$0.1].y)) }
-            if let a = Affine.fit(fitPairs) { aff = a }
-        }
-        var err: Double = 0
-        for (ci, ii) in pairs {
-            let p = aff.apply(cat[ci])
-            err += pow(p.x - detected[ii].x, 2) + pow(p.y - detected[ii].y, 2)
-        }
-        let rms = pairs.isEmpty ? 0 : (err / Double(pairs.count)).squareRoot()
-        let center = Tangent.deproject(aff.inverse(Pt(x: Double(w) / 2, y: Double(h) / 2)), ra0: ra0, dec0: dec0)
-        let scale = 1 / abs(aff.det).squareRoot()
-        // Direction of north (η increasing) in the image; image y grows downward.
-        let north = Pt(x: aff.c.2, y: aff.d.2)
-        let rotation = atan2(north.x, -north.y) * 180 / .pi
-        return PlateSolution(ra0: ra0, dec0: dec0, affine: aff, matched: pairs.count, rms: rms,
-                             centerRA: center.ra, centerDec: center.dec, scale: scale, rotation: rotation,
-                             flipped: aff.det > 0)
+    static func solve(image: AstroImage, hints: SolveHints, log: @escaping @Sendable (String) -> Void) async throws -> PlateSolution {
+        try BlindPlateSolver.solve(image: image, hints: hints, log: log)
     }
 }
 
@@ -593,6 +514,7 @@ struct StarCalibration {
     var kS: Double
     var kO: Double
     var stars: Int
+    var broadbandGains: [Float]? = nil
 }
 
 enum SPCC {
@@ -661,23 +583,77 @@ enum SPCC {
         return (Float(cal.kS * e1 / e0), Float(cal.kO * e1 / e2))
     }
 
+    /// One asymmetric sigma clip keeps bright stars and nebulosity out of the sky reference.
+    /// Preserve the mean sky level of the three original channels and equalise them after white balance.
+    static func backgroundOffsets(_ img: AstroImage, gains: [Float]) -> [Float] {
+        let n = img.planeSize, stride = max(1, n / 400_000)
+        let levels: [Float] = (0..<3).map { channel in
+            let sample = Swift.stride(from: 0, to: n, by: stride).map { img.pixels[channel * n + $0] }
+                .filter(\.isFinite).sorted()
+            guard !sample.isEmpty else { return 0 }
+            let median = Filters.quantile(sample, 0.5)
+            let deviations = sample.map { abs($0 - median) }.sorted()
+            let sigma = 1.4826 * Filters.quantile(deviations, 0.5)
+            guard sigma > 0 else { return median }
+            let low = median - 2.8 * sigma, high = median + 2.0 * sigma
+            let clipped = sample.filter { $0 >= low && $0 <= high }
+            return clipped.isEmpty ? median : Filters.quantile(clipped, 0.5)
+        }
+        let target = levels.reduce(0, +) / 3
+        return zip(levels, gains).map { target - $0 * $1 }
+    }
+
+    /// Fit measured flux ratios to catalogue ratios, then evaluate the fit at the reference spectrum.
+    static func whiteGain(_ measurements: [(expected: Double, observed: Double)], whiteRatio: Double) -> Double? {
+        var kept = measurements.filter { $0.expected.isFinite && $0.observed.isFinite }
+        var result: (offset: Double, slope: Double)?
+        for _ in 0..<4 {
+            guard kept.count >= 5 else { break }
+            let count = Double(kept.count)
+            let x = kept.reduce(0.0) { $0 + $1.expected } / count
+            let y = kept.reduce(0.0) { $0 + $1.observed } / count
+            let variance = kept.reduce(0.0) { $0 + pow($1.expected - x, 2) }
+            guard variance > 1e-12 else { break }
+            let covariance = kept.reduce(0.0) { $0 + ($1.expected - x) * ($1.observed - y) }
+            let slope = covariance / variance
+            let offset = y - slope * x
+            result = (offset, slope)
+            let residual = kept.map { $0.observed - (offset + slope * $0.expected) }
+            let median = residual.sorted()[residual.count / 2]
+            let sigma = 1.4826 * residual.map { abs($0 - median) }.sorted()[residual.count / 2]
+            guard sigma > 1e-9 else { break }
+            let filtered = zip(kept, residual).filter { abs($0.1 - median) <= 3 * sigma }.map { $0.0 }
+            if filtered.count == kept.count { break }
+            kept = filtered
+        }
+        guard let result else { return nil }
+        let predicted = result.offset + result.slope * whiteRatio
+        return predicted.isFinite && predicted > 0 ? 1 / predicted : nil
+    }
+
     /// Aperture photometry of Gaia stars in the linear S, H, O star images.
     static func calibrate(lines: AstroImage, solution: PlateSolution, bands: [Band] = dracoBands,
-                          log: @escaping (String) -> Void) async throws -> StarCalibration {
+                          response: SPCCProfiles.Response? = nil, log: @escaping (String) -> Void) async throws -> StarCalibration {
         let w = lines.width, h = lines.height, n = lines.planeSize
         let halfDiag = Double(max(w, h)) * solution.scale / 3600 * 0.75
+        // The cone is brightness ordered and extends outside the image. A larger pool
+        // keeps the spectral fit from being dominated by the brightest stars in dense fields.
+        let catalogueLimit = response == nil ? 3000 : 10_000
         let stars = try await Gaia.cone(ra: solution.centerRA, dec: solution.centerDec, radius: halfDiag,
-                                        maxMag: 14.5, top: 3000, log: log)
+                                        maxMag: 14.5, top: catalogueLimit, log: log)
+        let (r, r0, r1) = response == nil ? (6, 10, 15) : (10, 20, 30)
+        let margin = Double(r1 + 2)
         var pos: [(Pt, GaiaStar)] = []
         for s in stars {
             guard s.bpRp != nil || s.spectrum != nil, let p = solution.pixel(ra: s.ra, dec: s.dec),
-                  p.x > 20, p.y > 20, p.x < Double(w - 20), p.y < Double(h - 20) else { continue }
+                  p.x > margin, p.y > margin, p.x < Double(w) - margin, p.y < Double(h) - margin else { continue }
             pos.append((p, s))
         }
         var ratiosS: [Double] = [], ratiosO: [Double] = []
         var usedSpectra = 0
         let px = lines.pixels
-        let r = 6, r0 = 10, r1 = 15
+        var measuredRed: [(expected: Double, observed: Double)] = []
+        var measuredBlue: [(expected: Double, observed: Double)] = []
         for (k, (p, star)) in pos.enumerated() {
             // Skip crowded stars (another catalog star within 10 px).
             var crowded = false
@@ -709,6 +685,14 @@ enum SPCC {
                 if peak > 0.8 || flux[c] <= 0 { ok = false }
             }
             guard ok else { continue }
+            if let response {
+                guard let spectrum = star.spectrum else { continue }
+                let e = response.flux(spectrum)
+                guard e.allSatisfy({ $0.isFinite && $0 > 0 }) else { continue }
+                measuredRed.append((e[0] / e[1], flux[0] / flux[1]))
+                measuredBlue.append((e[2] / e[1], flux[2] / flux[1]))
+                continue
+            }
             let eS: Double, eH: Double, eO: Double
             if let spec = star.spectrum {
                 // Real Gaia BP/RP spectrum through the bands.
@@ -727,6 +711,17 @@ enum SPCC {
             guard eS > 0, eH > 0, eO > 0 else { continue }
             ratiosS.append((eS / eH) / (flux[0] / flux[1]))
             ratiosO.append((eO / eH) / (flux[2] / flux[1]))
+        }
+        if let response {
+            let white = response.whiteFlux
+            guard let r = whiteGain(measuredRed, whiteRatio: white[0] / white[1]),
+                  let b = whiteGain(measuredBlue, whiteRatio: white[2] / white[1]) else {
+                throw ImageFileError.unsupported(LS("No reliable fit from {0} Gaia spectra for the selected camera and filters.", measuredRed.count))
+            }
+            let scale = max(r, 1, b)
+            log("SPCC: \(measuredRed.count) Gaia spectra fitted using \(response.label).")
+            return StarCalibration(kS: r, kO: b, stars: measuredRed.count,
+                                   broadbandGains: [Float(r / scale), Float(1 / scale), Float(b / scale)])
         }
         guard ratiosS.count >= 5 else {
             throw ImageFileError.unsupported(LS("Only {0} usable Gaia stars for color calibration.", ratiosS.count))

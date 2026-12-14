@@ -68,6 +68,12 @@ struct FrameSpec: Codable, Equatable {
     var cx = 0.0, cy = 0.0, w = 0.0, h = 0.0
     var aspect: CropAspect = .original
 
+    func ratio(width: Double, height: Double) -> Double? {
+        let turns = Int((angle / 90).rounded())
+        let quarterTurn = abs(angle - Double(turns) * 90) < 1e-6 && turns % 2 != 0
+        return aspect.ratio(original: quarterTurn ? height / width : width / height)
+    }
+
     var isIdentity: Bool { abs(angle) < 1e-6 && w <= 0 && (aspect == .original || aspect == .free) }
 
     func scaled(_ f: Double) -> FrameSpec {
@@ -137,7 +143,7 @@ enum Frame {
         let centre = CGPoint(x: Double(c.width) / 2 + s.cx, y: Double(c.height) / 2 + s.cy)
         var r: CGRect
         if s.w <= 0 || s.h <= 0 {
-            r = largest(s.aspect.ratio(original: W / H) ?? W / H, center: CGPoint(x: c.width / 2, y: c.height / 2),
+            r = largest(s.ratio(width: W, height: H) ?? Double(c.width / c.height), center: CGPoint(x: c.width / 2, y: c.height / 2),
                         W, H, angle: s.angle)
         } else {
             r = shrunk(CGRect(x: Double(centre.x) - s.w / 2, y: Double(centre.y) - s.h / 2, width: s.w, height: s.h),
@@ -150,23 +156,26 @@ enum Frame {
     }
 
     /// The finished picture: turned (resampled once) and cropped. Without a turn only cropped.
-    static func apply(_ img: AstroImage, _ s: FrameSpec) -> AstroImage {
-        if s.isIdentity { return img }
+    static func apply(_ img: AstroImage, _ s: FrameSpec, imageScale: Double = 1,
+                      imageOffset: CGSize = .zero) -> AstroImage {
+        let scale = min(1, max(0.01, imageScale))
+        if s.isIdentity && scale == 1 && imageOffset == .zero { return img }
         let r = rect(s, width: img.width, height: img.height)
-        if abs(s.angle) < 1e-6 {
+        if abs(s.angle) < 1e-6 && scale == 1 && imageOffset == .zero {
             let left = Int(r.minX), top = Int(r.minY)
             return Crop.apply(img, CropRect(left: max(0, left), top: max(0, top),
                                             right: max(0, img.width - Int(r.maxX)),
                                             bottom: max(0, img.height - Int(r.maxY))))
         }
-        var out = render(img, angle: s.angle, rect: r)
+        var out = render(img, angle: s.angle, rect: r, imageScale: scale, imageOffset: imageOffset)
         out.header = withoutWCS(img.header)
         return out
     }
 
     /// The image turned by `angle`, the part `rect` of it (black where there is no image). Bicubic
     /// (Catmull-Rom), held within the four nearest pixels so stars get no dark rings.
-    static func render(_ img: AstroImage, angle: Double, rect: CGRect) -> AstroImage {
+    static func render(_ img: AstroImage, angle: Double, rect: CGRect,
+                       imageScale: Double = 1, scaleCenter: CGPoint? = nil, imageOffset: CGSize = .zero) -> AstroImage {
         let W = img.width, H = img.height, n = img.planeSize, ch = img.channels
         let ow = max(1, Int(rect.width.rounded())), oh = max(1, Int(rect.height.rounded()))
         var out = AstroImage(width: ow, height: oh, channels: ch)
@@ -174,7 +183,10 @@ enum Frame {
         let c = canvas(Double(W), Double(H), angle: angle)
         let a = angle * .pi / 180, co = cos(a), si = sin(a)
         let cxc = Double(c.width) / 2, cyc = Double(c.height) / 2
-        let x0 = Double(rect.minX), y0 = Double(rect.minY)
+        let x0 = Double(rect.minX - imageOffset.width), y0 = Double(rect.minY - imageOffset.height)
+        let anchorX = Double(scaleCenter?.x ?? rect.midX)
+        let anchorY = Double(scaleCenter?.y ?? rect.midY)
+        let inverseScale = 1 / min(1, max(0.01, imageScale))
         @inline(__always) func cr(_ t: Double) -> (Double, Double, Double, Double) {
             let t2 = t * t, t3 = t2 * t
             return (-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2)
@@ -184,7 +196,8 @@ enum Frame {
                 Par.ranges(oh) { rows in
                     for j in rows {
                         for i in 0..<ow {
-                            let dx = x0 + Double(i) + 0.5 - cxc, dy = y0 + Double(j) + 0.5 - cyc
+                            let dx = anchorX + (x0 + Double(i) + 0.5 - anchorX) * inverseScale - cxc
+                            let dy = anchorY + (y0 + Double(j) + 0.5 - anchorY) * inverseScale - cyc
                             let sx = co * dx + si * dy + Double(W) / 2 - 0.5
                             let sy = -si * dx + co * dy + Double(H) / 2 - 0.5
                             let d = j * ow + i
@@ -248,9 +261,14 @@ struct CropHandlesView: View {
     /// Width / height to keep, or nil (free).
     let aspect: Double?
     let fits: (CGRect) -> Bool
+    var freeInCanvas = false
+    var onBegin: () -> Void = {}
     var onEnd: () -> Void = {}
+    /// Receives screen-space movement while Shift is held at the start of a drag.
+    var onImageDrag: ((CGSize, Bool) -> Void)? = nil
 
-    @State private var start: CGRect?
+    @Namespace private var dragSpace
+    @State private var start: (rect: CGRect, scale: CGFloat, movesImage: Bool)?
     /// The frame while a handle is dragged (written to `rect` when it is let go).
     @State private var live: CGRect?
 
@@ -298,6 +316,7 @@ struct CropHandlesView: View {
                 handle(h, r)
             }
         }
+        .coordinateSpace(name: dragSpace)
     }
 
     private func point(_ h: Handle, _ r: CGRect) -> CGPoint {
@@ -328,14 +347,30 @@ struct CropHandlesView: View {
     }
 
     private func drag(_ h: Handle) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(dragSpace))
             .onChanged { v in
-                if start == nil { start = rect }
-                guard let s0 = start else { return }
-                let dx = v.translation.width / k, dy = v.translation.height / k
-                live = limited(from: s0, to: resized(s0, h, dx, dy), move: h == .move)
+                if start == nil {
+                    guard k > 0 else { return }
+                    let movesImage = onImageDrag != nil && NSEvent.modifierFlags.contains(.shift)
+                    start = (rect, k, movesImage)
+                    if !movesImage { onBegin() }
+                }
+                guard let start else { return }
+                if start.movesImage {
+                    onImageDrag?(v.translation, false)
+                    return
+                }
+                let dx = v.translation.width / start.scale, dy = v.translation.height / start.scale
+                let target = resized(start.rect, h, dx, dy)
+                live = freeInCanvas && h != .move ? clamped(target)
+                    : limited(from: start.rect, to: target, move: h == .move)
             }
-            .onEnded { _ in
+            .onEnded { v in
+                if start?.movesImage == true {
+                    start = nil
+                    onImageDrag?(v.translation, true)
+                    return
+                }
                 if let l = live { rect = l }
                 live = nil
                 start = nil
@@ -343,19 +378,26 @@ struct CropHandlesView: View {
             }
     }
 
+    /// On the rectangular crop canvas, reaching an edge on one axis leaves the other axis free.
+    private func clamped(_ rect: CGRect) -> CGRect {
+        let x = max(0, rect.minX), y = max(0, rect.minY)
+        return CGRect(x: x, y: y, width: min(canvas.width, rect.maxX) - x,
+                      height: min(canvas.height, rect.maxY) - y)
+    }
+
     private func resized(_ r: CGRect, _ h: Handle, _ dx: CGFloat, _ dy: CGFloat) -> CGRect {
-        let minSide: CGFloat = 16
+        let minWidth = min(16, canvas.width), minHeight = min(16, canvas.height)
         var x0 = r.minX, y0 = r.minY, x1 = r.maxX, y1 = r.maxY
         switch h {
         case .move: return r.offsetBy(dx: dx, dy: dy)
-        case .n: y0 = min(y1 - minSide, y0 + dy)
-        case .s: y1 = max(y0 + minSide, y1 + dy)
-        case .w: x0 = min(x1 - minSide, x0 + dx)
-        case .e: x1 = max(x0 + minSide, x1 + dx)
-        case .nw: x0 = min(x1 - minSide, x0 + dx); y0 = min(y1 - minSide, y0 + dy)
-        case .ne: x1 = max(x0 + minSide, x1 + dx); y0 = min(y1 - minSide, y0 + dy)
-        case .sw: x0 = min(x1 - minSide, x0 + dx); y1 = max(y0 + minSide, y1 + dy)
-        case .se: x1 = max(x0 + minSide, x1 + dx); y1 = max(y0 + minSide, y1 + dy)
+        case .n: y0 = min(y1 - minHeight, y0 + dy)
+        case .s: y1 = max(y0 + minHeight, y1 + dy)
+        case .w: x0 = min(x1 - minWidth, x0 + dx)
+        case .e: x1 = max(x0 + minWidth, x1 + dx)
+        case .nw: x0 = min(x1 - minWidth, x0 + dx); y0 = min(y1 - minHeight, y0 + dy)
+        case .ne: x1 = max(x0 + minWidth, x1 + dx); y0 = min(y1 - minHeight, y0 + dy)
+        case .sw: x0 = min(x1 - minWidth, x0 + dx); y1 = max(y0 + minHeight, y1 + dy)
+        case .se: x1 = max(x0 + minWidth, x1 + dx); y1 = max(y0 + minHeight, y1 + dy)
         }
         guard let a = aspect.map({ CGFloat($0) }), a > 0 else {
             return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
@@ -398,5 +440,42 @@ struct CropHandlesView: View {
             CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t,
                    width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
         }
+    }
+}
+
+/// Exact quarter turns for a signed image and its signature.
+enum SignedImageRotation {
+    private static func quarterTurns(_ degrees: Int) -> Int {
+        ((degrees / 90) % 4 + 4) % 4
+    }
+
+    /// Converts movement in the signed preview to movement inside the unrotated frame.
+    static func frameOffset(_ movement: CGSize, degrees: Int) -> CGSize {
+        switch quarterTurns(degrees) {
+        case 1: return CGSize(width: movement.height, height: -movement.width)
+        case 2: return CGSize(width: -movement.width, height: -movement.height)
+        case 3: return CGSize(width: -movement.height, height: movement.width)
+        default: return movement
+        }
+    }
+
+    static func turn(_ image: AstroImage, degrees: Int) -> AstroImage {
+        let turns = quarterTurns(degrees)
+        guard turns != 0 else { return image }
+        let w = image.width, h = image.height
+        var result = AstroImage(width: turns == 2 ? w : h, height: turns == 2 ? h : w, channels: image.channels)
+        result.header = Frame.withoutWCS(image.header)
+        let width = result.width, plane = image.planeSize
+        result.pixels = Par.fill(image.pixels.count) { i in
+            let x = i % width, y = (i % plane) / width, channel = i / plane
+            let source: Int
+            switch turns {
+            case 1: source = (h - 1 - x) * w + y
+            case 2: source = (h - 1 - y) * w + w - 1 - x
+            default: source = x * w + w - 1 - y
+            }
+            return image.pixels[channel * plane + source]
+        }
+        return result
     }
 }

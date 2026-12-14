@@ -131,6 +131,8 @@ enum Shortcuts {
         switch stage {
         case .stretch: s.append(ShortcutItem(keys: "Space", action: "Live stretch on / off"))
         case .combine: s.append(ShortcutItem(keys: "Space", action: "Live combination on / off"))
+        case .signature:
+            s.append(ShortcutItem(keys: "⇧ + left drag", action: "Move image inside frame"))
         case .processing:
             s.append(ShortcutItem(keys: "Hold Space", action: "Show the image before processing"))
             s.append(ShortcutItem(keys: "⌘Z", action: "Undo the last step (any tool)"))

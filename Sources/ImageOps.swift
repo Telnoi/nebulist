@@ -89,8 +89,6 @@ enum Stretch {
         /// HyperMetric (broadband colour): 1 = the colour ratios of every pixel are kept exactly;
         /// lower values blend towards a stretch per channel (softer, paler stars).
         var colorGrip: Double = 1.0
-        /// HyperMetric: the background of the three channels is brought to the same level (neutral grey).
-        var neutralBackground = true
         /// HyperMetric: how R, G and B are weighed into the brightness that is stretched.
         var lumWeights: LumWeights = .natural
         /// Custom brightness weights (R, G, B) for `LumWeights.custom`.
@@ -131,7 +129,7 @@ enum Stretch {
         init() {}
         private enum CodingKeys: String, CodingKey {
             case matchLines, compressCores, coreStrength
-            case targetBackground, shadowsClipping, linked, highlights, autoBlack, autoBackground, protectHighlights, linkLines, ceiling, colorGrip, neutralBackground, lumWeights
+            case targetBackground, shadowsClipping, linked, highlights, autoBlack, autoBackground, protectHighlights, linkLines, ceiling, colorGrip, lumWeights
             case customWeights, scientific, logD, protectB, starCore, colorStrategy, linearExpansion, bgContrast
             case hmsTargetBackground, autoLogD, colorConvergence, shadowConvergence, hmsExpansion
         }
@@ -152,7 +150,6 @@ enum Stretch {
             linkLines = v(.linkLines, d.linkLines)
             ceiling = v(.ceiling, d.ceiling)
             colorGrip = v(.colorGrip, d.colorGrip)
-            neutralBackground = v(.neutralBackground, d.neutralBackground)
             lumWeights = v(.lumWeights, d.lumWeights)
             customWeights = v(.customWeights, d.customWeights)
             scientific = v(.scientific, d.scientific)
@@ -1390,8 +1387,7 @@ enum LumWeights: String, CaseIterable, Identifiable, Codable {
 enum HyperMetric {
     struct Plan {
         var channels: Int
-        /// Background neutralisation: subtracted from R, G, B before anything else.
-        var off: (Float, Float, Float) = (0, 0, 0)
+        var legacyRGB = false
         /// The common black point (anchor).
         var anchor: Float
         var weights: (Float, Float, Float)
@@ -1430,24 +1426,28 @@ enum HyperMetric {
         }
     }
 
+    static let veraLuxSolverHistory = "Nebulist HyperMetric automatic Log D: VeraLux solver"
+    static let weightedRGBHistory = "Nebulist HyperMetric RGB reconstruction: weighted luminance"
     static let pedestal: Float = 0.001          // Ready-to-use output pedestal
     static let ceilingRTU: Float = 0.98         // soft-clip threshold and the 99th percentile's level
 
     // MARK: Plan
 
-    static func plan(_ img: AstroImage, params p: Stretch.Params) -> Plan {
+    static func plan(_ img: AstroImage, params p: Stretch.Params, legacyRGB: Bool = false, legacySolver: Bool = false) -> Plan {
         let ch = img.channels
         let n = img.planeSize
         let w: (Float, Float, Float) = ch >= 3 ? p.weights : (1, 0, 0)
         // what only depends on the image (not on the sliders) comes from the cache when it was measured before
         let basis = self.basis(img, p, w)
-        let off = basis.off, anchor = basis.anchor, sky = basis.sky
+        let anchor = basis.anchor, sky = basis.sky
         let b = max(0.1, p.protectB)
         let stride = max(1, n / 1_000_000)
         let target = max(0.05, min(0.5, p.hmsTargetBackground))
         let logD: Double
         if !p.scientific && p.autoLogD {
-            logD = solveLogD(median: Double(sky), target: target, b: b)
+            logD = legacySolver
+                ? solveLogD(median: Double(sky), target: target, b: b)
+                : autoLogD(img, params: p, weights: w, target: target, b: b)
         } else {
             logD = max(0, min(7, p.logD))
         }
@@ -1463,7 +1463,7 @@ enum HyperMetric {
         var pl = Plan(channels: ch, anchor: anchor, weights: w, D: max(0.1, pow(10, logD)),
                       b: b, logD: logD, convergence: Float(max(1, min(10, p.colorConvergence))),
                       grip: grip, shadow: shadow, readyToUse: !p.scientific)
-        pl.off = off
+        pl.legacyRGB = legacyRGB
         pl.t2 = asinh(b)
         pl.norm = max(1e-6, asinh(pl.D + b) - pl.t2)
         let snapCurve = pl
@@ -1484,10 +1484,10 @@ enum HyperMetric {
                 var ls: [Float] = []
                 ls.reserveCapacity(n / stride + 1)
                 var j = 0
-                while j < n { ls.append(lumStretch(pl, anchoredLum(img, j, n, anchor, w, off))); j += stride }
+                while j < n { ls.append(lumStretch(pl, anchoredLum(img, j, n, anchor, w))); j += stride }
                 ls.sort()
                 let snap = pl
-                let (mx, real) = smartMax(img.width, img.height) { lumStretch(snap, anchoredLum(img, $0, n, anchor, w, off)) }
+                let (mx, real) = smartMax(img.width, img.height) { lumStretch(snap, anchoredLum(img, $0, n, anchor, w)) }
                 let lo = quantileSorted(ls, 0.00001)
                 let hi = real ? mx : quantileSorted(ls, 0.99999)
                 if hi > lo { pl.expansion = e; pl.expLow = lo; pl.expHigh = hi }
@@ -1567,18 +1567,74 @@ enum HyperMetric {
     /// Auto-calculated Log D for the current settings (the Scientific button).
     static func autoLogD(_ img: AstroImage, params: Stretch.Params) -> Double {
         let w: (Float, Float, Float) = img.channels >= 3 ? params.weights : (1, 0, 0)
-        let sky = basis(img, params, w).sky
-        return solveLogD(median: Double(sky), target: max(0.05, min(0.5, params.hmsTargetBackground)),
-                         b: max(0.1, params.protectB))
+        return autoLogD(img, params: params, weights: w,
+                        target: max(0.05, min(0.5, params.hmsTargetBackground)), b: max(0.1, params.protectB))
+    }
+
+    private static func autoLogD(_ img: AstroImage, params: Stretch.Params, weights: (Float, Float, Float),
+                                 target: Double, b: Double) -> Double {
+        let n = img.planeSize, channels = min(img.channels, 3)
+        let step = max(1, n / 100_000)
+        let sampleCount = (n + step - 1) / step
+        var sample = AstroImage(width: sampleCount, height: 1, channels: channels)
+        for channel in 0..<channels {
+            for j in 0..<sampleCount {
+                sample.pixels[channel * sampleCount + j] = clamp01(img.pixels[channel * n + j * step])
+            }
+        }
+        let anchor = params.autoBlack ? adaptiveAnchor(sample, weights) : statisticalAnchor(sample)
+        var valid: [Float] = []
+        valid.reserveCapacity(sampleCount)
+        for j in 0..<sampleCount {
+            let value = anchoredLum(sample, j, sampleCount, anchor, weights)
+            if value > 1e-7 { valid.append(value) }
+        }
+        guard !valid.isEmpty else { return 2 }
+        valid.sort()
+        let sky = Double(quantileSorted(valid, 0.5))
+        var starPressure = 0.0
+        if valid.count >= 100 {
+            let p999 = quantileSorted(valid, 0.999)
+            let p9999 = quantileSorted(valid, 0.9999)
+            let tailFraction = Double(valid.count - (valid.lastIndex { $0 <= p999 } ?? -1) - 1) / Double(valid.count)
+            starPressure = 0.7 * (max(1, min(5, Double(p9999) / (Double(p999) + 1e-9))) - 1) / 4
+                + 0.3 * min(1, tailFraction * 200)
+        }
+        var solverTarget = target
+        var logD = 2.0
+        let t2 = asinh(b)
+        for _ in 0..<15 {
+            logD = solveLogD(median: sky, target: solverTarget, b: b)
+            if params.scientific { break }
+            let d = pow(10, logD)
+            let norm = max(1e-6, asinh(d + b) - t2)
+            var sum = 0.0, sumSquared = 0.0
+            for value in valid {
+                let stretched = (asinh(d * Double(value) + b) - t2) / norm
+                sum += stretched
+                sumSquared += stretched * stretched
+            }
+            let count = Double(valid.count)
+            let mean = sum / count
+            let std = max(0, sumSquared / count - mean * mean).squareRoot()
+            let middle = valid.count / 2
+            let upper = (asinh(d * Double(valid[middle]) + b) - t2) / norm
+            let lower = (asinh(d * Double(valid[(valid.count - 1) / 2]) + b) - t2) / norm
+            let floor = max((asinh(d * Double(valid[0]) + b) - t2) / norm, (upper + lower) / 2 - 2.7 * std)
+            if floor <= 0.001 { break }
+            if starPressure > 0.6 { solverTarget *= 1 - 0.15 * starPressure }
+            solverTarget -= 0.015
+            if solverTarget < 0.05 { break }
+        }
+        return logD
     }
 
     // MARK: Anchor
 
     /// The luminance histogram (65 536 bins, smoothed over 50): the anchor is the last bin left of the
     /// peak that holds less than 6 % of the peak's count.
-    /// What depends only on the image and a few settings: the background offsets, the anchor and the sky.
+    /// What depends only on the image and a few settings: the anchor and the sky.
     struct Basis {
-        var off: (Float, Float, Float)
         var anchor: Float
         var sky: Float
     }
@@ -1602,21 +1658,19 @@ enum HyperMetric {
     /// The basis for this image and settings: measured once, then kept (a few images), so moving a
     /// slider in the live preview only recomputes the curve.
     static func basis(_ img: AstroImage, _ p: Stretch.Params, _ w: (Float, Float, Float)) -> Basis {
-        let ch = img.channels, n = img.planeSize
-        let neutral = ch >= 3 && p.neutralBackground
-        let key = "\(fingerprint(img))|\(neutral)|\(p.autoBlack)|\(w.0),\(w.1),\(w.2)"
+        let n = img.planeSize
+        let key = "\(fingerprint(img))|\(p.autoBlack)|\(w.0),\(w.1),\(w.2)"
         basisLock.lock()
         if let hit = basisCache.first(where: { $0.key == key }) { basisLock.unlock(); return hit.basis }
         basisLock.unlock()
-        let off: (Float, Float, Float) = neutral ? neutralOffsets(img) : (0, 0, 0)
-        let anchor = p.autoBlack ? adaptiveAnchor(img, w, off) : statisticalAnchor(img, off)
+        let anchor = p.autoBlack ? adaptiveAnchor(img, w) : statisticalAnchor(img)
         // the anchored luminance's median (the sky)
         let stride = max(1, n / 1_000_000)
         var lumSample: [Float] = []
         lumSample.reserveCapacity(n / stride + 1)
         var i = 0
-        while i < n { lumSample.append(anchoredLum(img, i, n, anchor, w, off)); i += stride }
-        let b = Basis(off: off, anchor: anchor, sky: median(lumSample))
+        while i < n { lumSample.append(anchoredLum(img, i, n, anchor, w)); i += stride }
+        let b = Basis(anchor: anchor, sky: median(lumSample))
         basisLock.lock()
         basisCache.removeAll { $0.key == key }
         basisCache.append((key, b))
@@ -1625,31 +1679,7 @@ enum HyperMetric {
         return b
     }
 
-    /// Background neutralisation (Nebulist, as Siril's colour calibration does before VeraLux): each
-    /// channel's background (its median) is brought down to the lowest one, so the sky has no colour cast
-    /// that the ratio-based colour would magnify.
-    static func neutralOffsets(_ img: AstroImage) -> (Float, Float, Float) {
-        let n = img.planeSize
-        let stride = max(1, n / 500_000)
-        var m: [Float] = []
-        for c in 0..<3 {
-            var s: [Float] = []
-            var i = 0
-            while i < n { s.append(clamp01(img.pixels[c * n + i])); i += stride }
-            m.append(median(s))
-        }
-        let lo = m.min() ?? 0
-        return (m[0] - lo, m[1] - lo, m[2] - lo)
-    }
-
-    /// A pixel's value after background neutralisation.
-    @inline(__always)
-    static func px(_ img: AstroImage, _ c: Int, _ i: Int, _ n: Int, _ off: (Float, Float, Float)) -> Float {
-        let o: Float = c == 0 ? off.0 : (c == 1 ? off.1 : off.2)
-        return max(0, clamp01(img.pixels[c * n + i]) - o)
-    }
-
-    static func adaptiveAnchor(_ img: AstroImage, _ w: (Float, Float, Float), _ off: (Float, Float, Float)) -> Float {
+    static func adaptiveAnchor(_ img: AstroImage, _ w: (Float, Float, Float)) -> Float {
         let n = img.planeSize, ch = img.channels
         let bins = 65536
         var hist = [Int](repeating: 0, count: bins)
@@ -1660,7 +1690,7 @@ enum HyperMetric {
         while i < n {
             var v: Float
             if ch >= 3 {
-                v = w.0 * px(img, 0, i, n, off) + w.1 * px(img, 1, i, n, off) + w.2 * px(img, 2, i, n, off)
+                v = w.0 * clamp01(img.pixels[i]) + w.1 * clamp01(img.pixels[n + i]) + w.2 * clamp01(img.pixels[2 * n + i])
             } else {
                 v = clamp01(img.pixels[i])
             }
@@ -1692,14 +1722,14 @@ enum HyperMetric {
     }
 
     /// The 0.5 % point of the darkest channel, minus a hair.
-    static func statisticalAnchor(_ img: AstroImage, _ off: (Float, Float, Float)) -> Float {
+    static func statisticalAnchor(_ img: AstroImage) -> Float {
         let n = img.planeSize, ch = img.channels
         let stride = max(1, n * ch / (ch >= 3 ? 500_000 : 200_000))
         var floor: Float = 1
         for c in 0..<(ch >= 3 ? 3 : 1) {
             var s: [Float] = []
             var i = 0
-            while i < n { s.append(px(img, c, i, n, off)); i += stride }
+            while i < n { s.append(clamp01(img.pixels[c * n + i])); i += stride }
             s.sort()
             floor = min(floor, quantileSorted(s, 0.005))
         }
@@ -1711,11 +1741,10 @@ enum HyperMetric {
     @inline(__always) static func clamp01(_ v: Float) -> Float { v.isFinite ? max(0, min(1, v)) : 0 }
 
     @inline(__always)
-    static func anchoredLum(_ img: AstroImage, _ i: Int, _ n: Int, _ a: Float, _ w: (Float, Float, Float),
-                            _ off: (Float, Float, Float)) -> Float {
+    static func anchoredLum(_ img: AstroImage, _ i: Int, _ n: Int, _ a: Float, _ w: (Float, Float, Float)) -> Float {
         if img.channels < 3 { return max(0, clamp01(img.pixels[i]) - a) }
-        return w.0 * max(0, px(img, 0, i, n, off) - a) + w.1 * max(0, px(img, 1, i, n, off) - a)
-            + w.2 * max(0, px(img, 2, i, n, off) - a)
+        return w.0 * max(0, clamp01(img.pixels[i]) - a) + w.1 * max(0, clamp01(img.pixels[n + i]) - a)
+            + w.2 * max(0, clamp01(img.pixels[2 * n + i]) - a)
     }
 
     static let tableSize = 65536
@@ -1782,9 +1811,9 @@ enum HyperMetric {
             let v = clamp01(l * 0.995 + 0.005)
             return (v, v, v)
         }
-        let r = max(0, px(img, 0, i, n, pl.off) - a)
-        let g = max(0, px(img, 1, i, n, pl.off) - a)
-        let bl = max(0, px(img, 2, i, n, pl.off) - a)
+        let r = max(0, clamp01(img.pixels[i]) - a)
+        let g = max(0, clamp01(img.pixels[n + i]) - a)
+        let bl = max(0, clamp01(img.pixels[2 * n + i]) - a)
         return colour(pl, r, g, bl)
     }
 
@@ -1792,12 +1821,13 @@ enum HyperMetric {
     @inline(__always)
     static func colour(_ pl: Plan, _ r: Float, _ g: Float, _ bl: Float) -> (Float, Float, Float) {
         let w = pl.weights
-        let L = lumStretch(pl, w.0 * r + w.1 * g + w.2 * bl)
-        let S = r + g + bl + 1e-9
+        let linearLuminance = w.0 * r + w.1 * g + w.2 * bl
+        let L = lumStretch(pl, linearLuminance)
+        let denominator = (pl.legacyRGB ? r + g + bl : linearLuminance) + 1e-9
         let k = converge(pl, L)
-        var o0 = L * (r / S * (1 - k) + k)
-        var o1 = L * (g / S * (1 - k) + k)
-        var o2 = L * (bl / S * (1 - k) + k)
+        var o0 = L * (r / denominator * (1 - k) + k)
+        var o1 = L * (g / denominator * (1 - k) + k)
+        var o2 = L * (bl / denominator * (1 - k) + k)
         if pl.grip < 1 || pl.shadow > 0.01 {
             var gm = pl.grip
             if pl.shadow > 0.01 { gm *= pow(L, pl.shadow) }
@@ -1944,26 +1974,36 @@ enum HyperMetric {
     @inline(__always)
     private static func uncolour(_ pl: Plan, _ y0: Float, _ y1: Float, _ y2: Float) -> (Float, Float, Float) {
         let o0 = max(0, (y0 - 0.005) / 0.995), o1 = max(0, (y1 - 0.005) / 0.995), o2 = max(0, (y2 - 0.005) / 0.995)
-        let sum = o0 + o1 + o2
-        // Σ outputs = L·(1 + 2·L^c): solve for L
-        var lo: Float = 0, hi: Float = 1
-        if sum >= 3 { lo = 1 } else {
-            for _ in 0..<40 {
-                let m = (lo + hi) / 2
-                if m * (1 + 2 * converge(pl, m)) < sum { lo = m } else { hi = m }
-            }
-        }
-        let L = (lo + hi) / 2
-        guard L > 1e-7 else { return (0, 0, 0) }
-        let k = converge(pl, L)
-        var q0: Float = 1.0 / 3, q1: Float = 1.0 / 3, q2: Float = 1.0 / 3
-        if 1 - k > 1e-4 {
-            q0 = max(0, (o0 / L - k) / (1 - k)); q1 = max(0, (o1 / L - k) / (1 - k)); q2 = max(0, (o2 / L - k) / (1 - k))
-            let qs = q0 + q1 + q2
-            if qs > 1e-7 { q0 /= qs; q1 /= qs; q2 /= qs }
-        }
-        let lumLin = lumStretchInverse(pl, L)
         let w = pl.weights
+        let luminance: Float
+        if pl.legacyRGB {
+            let sum = o0 + o1 + o2
+            // Legacy RGB ratios sum to one before blending toward white.
+            var lo: Float = 0, hi: Float = 1
+            for _ in 0..<40 {
+                let mid = (lo + hi) / 2
+                if mid * (1 + 2 * converge(pl, mid)) < sum { lo = mid } else { hi = mid }
+            }
+            luminance = (lo + hi) / 2
+        } else {
+            // Weighted RGB ratios have unit luminance apart from the denominator epsilon.
+            let weightedOutput = w.0 * o0 + w.1 * o1 + w.2 * o2
+            let whiteLuminance = w.0 + w.1 + w.2
+            var estimate = clamp01(weightedOutput)
+            for _ in 0..<3 {
+                let k = converge(pl, estimate)
+                let linear = lumStretchInverse(pl, estimate)
+                let gain = linear / (linear + 1e-9) * (1 - k) + whiteLuminance * k
+                estimate = clamp01(weightedOutput / max(1e-7, gain))
+            }
+            luminance = estimate
+        }
+        guard luminance > 1e-7 else { return (0, 0, 0) }
+        let k = converge(pl, luminance)
+        let q0 = 1 - k > 1e-4 ? max(0, (o0 / luminance - k) / (1 - k)) : 1
+        let q1 = 1 - k > 1e-4 ? max(0, (o1 / luminance - k) / (1 - k)) : 1
+        let q2 = 1 - k > 1e-4 ? max(0, (o2 / luminance - k) / (1 - k)) : 1
+        let lumLin = lumStretchInverse(pl, luminance)
         let wq = max(1e-7, w.0 * q0 + w.1 * q1 + w.2 * q2)
         let S = lumLin / wq
         return (q0 * S, q1 * S, q2 * S)
@@ -2000,7 +2040,7 @@ enum HyperMetric {
                             c = (max(0, c.0 + t.0 - e.0), max(0, c.1 + t.1 - e.1), max(0, c.2 + t.2 - e.2))
                         }
                     }
-                    d[i] = c.0 + a + pl.off.0; d[n + i] = c.1 + a + pl.off.1; d[2 * n + i] = c.2 + a + pl.off.2
+                    d[i] = c.0 + a; d[n + i] = c.1 + a; d[2 * n + i] = c.2 + a
                 }
             }
         }
@@ -2016,6 +2056,13 @@ enum DisplayStretch: String, CaseIterable, Identifiable, Codable {
     case autoLinked = "Autostretch (linked)"
     case autoUnlinked = "Autostretch (unlinked)"
     var id: String { rawValue }
+
+    /// The display mode Auto resolves to for this image.
+    func resolved(for img: AstroImage) -> DisplayStretch {
+        guard self == .auto else { return self }
+        if Registration.looksStretched(img) { return .none }
+        return Self.shouldLink(img) ? .autoLinked : .autoUnlinked
+    }
 
     /// Auto: linked when the colour channels' backgrounds agree (true colours are kept), unlinked when they
     /// differ clearly — a colour cast or a dual-band stack, whose red and green/blue see different light —
@@ -2106,7 +2153,8 @@ enum Preview {
             if p.compressCores { shown = Stretch.compressCores(shown, strength: p.coreStrength) }
             return DisplayFrame(image: shown, curves: nil, judgeStretched: true)
         }
-        if display != .none && !(display == .auto && Registration.looksStretched(img)) {
+        let resolved = display.resolved(for: img)
+        if resolved != .none {
             // Siril's autostretch (shadows 2.8 σ below the median, background at 0.25); "Auto" applies it
             // only to linear data and leaves images that are already stretched as they are
             var p = Stretch.Params()
@@ -2114,11 +2162,7 @@ enum Preview {
             p.autoBlack = false
             p.autoBackground = false
             p.protectHighlights = false
-            switch display {
-            case .autoLinked: p.linked = true
-            case .autoUnlinked: p.linked = false
-            default: p.linked = DisplayStretch.shouldLink(img)
-            }
+            p.linked = resolved == .autoLinked
             // a display stretch only changes how it looks: clipping is judged on the image's own values
             return DisplayFrame(image: img, curves: Stretch.curves(for: img, stats: Stats.channels(img), params: p),
                                 judgeStretched: false)

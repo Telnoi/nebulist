@@ -21,6 +21,25 @@ struct DracoSHOApp: App {
     @ObservedObject private var lang = Lang.shared
 
     init() {
+        if CommandLine.arguments.contains("--affine-probe") {
+            let args = CommandLine.arguments
+            let lights = URL(fileURLWithPath:args[2],isDirectory:true)
+            let base = lights.deletingLastPathComponent()
+            let output = URL(fileURLWithPath:args[3],isDirectory:true)
+            var options = StackOptions()
+            options.drizzle = true
+            options.drop = 0.95
+            do {
+                _ = try StackEngine.run(folders:[.lights:lights,.darks:base.appendingPathComponent("Darks_180s"),
+                    .flats:base.appendingPathComponent("Flats_HOO_3s")],output:output,options:options) { event in
+                    if event.phase != nil { print(event.message); fflush(stdout) }
+                }
+                exit(0)
+            } catch {
+                print(error)
+                exit(1)
+            }
+        }
         // `Nebulist --selftest`: check the core operations, time the heavy ones, and quit
         if CommandLine.arguments.contains("--selftest") { SelfTest.runAndExit() }
         // Always show scroll bars in this app, so long lists show that they scroll.
@@ -28,7 +47,7 @@ struct DracoSHOApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(LS("Nebulist")) {
+        WindowGroup(LS("Nebulist"), id:"workflow") {
             MainWindowContent().languageRoot()
                 .environmentObject(pipe)
                 .environmentObject(proc)
@@ -124,6 +143,10 @@ struct DracoSHOApp: App {
         }
         .defaultSize(width: 1300, height: 820)
 
+        Window(LS("Color LUT"), id: ProcDialog.lut.rawValue) {
+            ColorLUTDialog().languageRoot().environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1200, height: 800)
         Window(LS("Green Cast Removal"), id: ProcDialog.scnr.rawValue) {
             SCNRDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
@@ -133,6 +156,11 @@ struct DracoSHOApp: App {
             ResidueDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
         }
         .defaultSize(width: 1300, height: 820)
+
+        Window("Finaltouch", id: ProcDialog.finalTouch.rawValue) {
+            FinalTouchDialog().languageRoot().environmentObject(pipe).environmentObject(proc).jobStatus()
+        }
+        .defaultSize(width: 1320, height: 900)
 
         Window(LS("Social Media"), id: "social-browser") {
             SocialBrowser().shortcutFooter(Shortcuts.browser).languageRoot().jobStatus()

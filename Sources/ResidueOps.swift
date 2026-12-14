@@ -313,7 +313,7 @@ enum ResidueOp {
     }
 
     /// Everything but the brush strokes (the preview keeps this, so painting only reruns the strokes).
-    static func applyCore(_ img: AstroImage, _ p: ResidueParams) -> AstroImage {
+    static func applyCore(_ img: AstroImage, _ p: ResidueParams, changed: (CGRect) -> Void = { _ in }) -> AstroImage {
         let s = scale(img, p)
         // the glows of bright stars are subtracted first; then the clone stamps; then everything to be filled
         // (healed spots, the halos' damaged centres, the content-aware fills) in one go
@@ -322,7 +322,7 @@ enum ResidueOp {
         base = CloneOp.apply(base, p.clones, scale: s, seamless: p.cloneSeamless, feather: p.feather * s)
         let disks = detect(base, p) + handDisks(base, p) + halos.map { haloCore($0, feather: p.feather * s, soft: p.haloEdge) }
         return heal(base, disks, extra: fillWeights(base, p), feather: max(0, p.feather * s), noise: Float(max(0, p.noise)),
-                    texture: p.fill == .texture, thorough: p.thorough)
+                    texture: p.fill == .texture, thorough: p.thorough, changed: changed)
     }
 
     /// How strongly each pixel belongs to an area filled content-aware (the selections' own soft edges).
@@ -392,7 +392,7 @@ enum ResidueOp {
     }
 
     private static func heal(_ img: AstroImage, _ disks: [Disk], extra: [Float]? = nil, feather: Double, noise: Float,
-                             texture: Bool, thorough: Bool = false) -> AstroImage {
+                             texture: Bool, thorough: Bool = false, changed: (CGRect) -> Void) -> AstroImage {
         guard !disks.isEmpty || extra != nil else { return img }
         let w = img.width, h = img.height, n = w * h, ch = img.channels
         var wmap = weightMap(w, h, disks, feather: feather)
@@ -445,13 +445,18 @@ enum ResidueOp {
             for (k, members) in regions.enumerated() {
                 let f = fills[k]
                 guard f.count == members.count * ch else { continue }
+                var minX = w, minY = h, maxX = 0, maxY = 0
                 for (m, i) in members.enumerated() {
+                    let x = i % w, y = i / w
+                    minX = min(minX, x); minY = min(minY, y)
+                    maxX = max(maxX, x); maxY = max(maxY, y)
                     let a = wmap[i]
                     for c in 0..<ch {
                         let j = c * n + i
                         o[j] = o[j] + a * (f[c * members.count + m] - o[j])
                     }
                 }
+                changed(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
             }
         }
         return out
@@ -469,6 +474,34 @@ enum ResidueOp {
         let bw = bx1 - bx0 + 1, bh = by1 - by0 + 1
         var inside = [Bool](repeating: false, count: bw * bh)
         for i in members { inside[(i / w - by0) * bw + (i % w - bx0)] = true }
+        // Each contiguous run shares the same outside neighbours. Find them once
+        // for the region so the three colour planes can reuse the same boundaries.
+        var left = [Int32](repeating: -1, count: bw * bh)
+        var right = left, top = left, bottom = left
+        for y in 0..<bh {
+            var x = 0
+            while x < bw {
+                guard inside[y * bw + x] else { x += 1; continue }
+                let first = x
+                repeat { x += 1 } while x < bw && inside[y * bw + x]
+                for column in first..<x {
+                    left[y * bw + column] = Int32(first - 1)
+                    right[y * bw + column] = Int32(x)
+                }
+            }
+        }
+        for x in 0..<bw {
+            var y = 0
+            while y < bh {
+                guard inside[y * bw + x] else { y += 1; continue }
+                let first = y
+                repeat { y += 1 } while y < bh && inside[y * bw + x]
+                for row in first..<y {
+                    top[row * bw + x] = Int32(first - 1)
+                    bottom[row * bw + x] = Int32(y)
+                }
+            }
+        }
         let iterations = min(400, max(24, 2 * max(bw, bh)))
         var result = [Float](repeating: 0, count: members.count * ch)
         // a fixed random sequence per area: the same image gives the same result
@@ -504,11 +537,8 @@ enum ResidueOp {
             // start from interpolation along the rows and columns (fewer iterations needed)
             for yy in 0..<bh {
                 for xx in 0..<bw where inside[yy * bw + xx] {
-                    var l = xx, r = xx, u = yy, d = yy
-                    while l >= 0 && inside[yy * bw + l] { l -= 1 }
-                    while r < bw && inside[yy * bw + r] { r += 1 }
-                    while u >= 0 && inside[u * bw + xx] { u -= 1 }
-                    while d < bh && inside[d * bw + xx] { d += 1 }
+                    let k = yy * bw + xx
+                    let l = Int(left[k]), r = Int(right[k]), u = Int(top[k]), d = Int(bottom[k])
                     var sum: Float = 0, cnt: Float = 0
                     if l >= 0 && r < bw {
                         let t = Float(xx - l) / Float(r - l)

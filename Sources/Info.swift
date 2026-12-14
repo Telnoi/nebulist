@@ -490,7 +490,7 @@ enum HelpTexts {
         ("SyQon Starless", "An alternative tool for star removal (step 9). Only needed if you choose SyQon Starless as the method there."),
         ("Work folder", "Where the intermediate results of every step are kept. These let you go back to an earlier step, compare before and after, and continue later without recomputing. Default: a “DracoSHO work” folder next to your image."),
         ("Clear cache", "Deletes all work files, temporary files and the online Gaia cache to free disk space (it shows how much and asks first). Your input stacks, final images and saved files are kept; steps will have to be run again."),
-        ("Gaia catalog folder", "Optional: the folder with PixInsight's offline Gaia database files (.xpsd). With it, plate solving and star colour calibration work without internet and faster. Without it, the online Gaia services are used."),
+        ("Gaia catalog folder", "Optional: the folder with PixInsight's offline Gaia database files (.xpsd). With it, colour calibration can work offline. Plate solving uses a separate local catalogue."),
         ("llama-server path", "Leave empty to use the downloaded llama.cpp engine, or Homebrew's (brew install llama.cpp) if you have it. Only enter a path if you want to use another llama-server, for example your own build."),
     ]
 }

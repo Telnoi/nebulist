@@ -10,6 +10,7 @@
 import SwiftUI
 import AppKit
 import MapKit
+import Foundation
 
 // MARK: - Bearing from the map
 //
@@ -33,6 +34,7 @@ private final class PickPin: MKPointAnnotation {}
 
 private struct BearingMapView: NSViewRepresentable {
     let center: CLLocationCoordinate2D
+    var landmarks: [CLLocationCoordinate2D] = []
     @Binding var picked: CLLocationCoordinate2D?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -57,6 +59,10 @@ private struct BearingMapView: NSViewRepresentable {
         context.coordinator.parent = self
         map.removeOverlays(map.overlays)
         for a in map.annotations where a is PickPin { map.removeAnnotation(a) }
+        for point in landmarks {
+            let pin = PickPin(); pin.coordinate = point; pin.title = LS("Landmark")
+            map.addAnnotation(pin)
+        }
         if let p = picked {
             let pin = PickPin(); pin.coordinate = p; pin.title = LS("Landmark")
             map.addAnnotation(pin)
@@ -96,7 +102,9 @@ private struct BearingMapView: NSViewRepresentable {
 /// A sheet with a satellite map of the spot: click the landmark, read off the exact bearing, use it.
 struct BearingSheet: View {
     let observer: Observer
-    let onPick: (Double) -> Void
+    var landmarks: [CLLocationCoordinate2D] = []
+    var placingTelescope = false
+    let onPick: (CLLocationCoordinate2D) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var picked: CLLocationCoordinate2D?
 
@@ -104,9 +112,9 @@ struct BearingSheet: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Text(LS("Click the same landmark on the map that you marked on the panorama. The true bearing from your telescope is filled in."))
+            Text(placingTelescope ? LS("Click the telescope position on the map.") : LS("Click the same landmark on the map that you marked on the panorama."))
                 .font(.callout).multilineTextAlignment(.center).padding(.top)
-            BearingMapView(center: center, picked: $picked)
+            BearingMapView(center: center, landmarks: landmarks, picked: $picked)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             HStack {
                 if let p = picked {
@@ -117,8 +125,8 @@ struct BearingSheet: View {
                 }
                 Spacer()
                 Button(LS("Cancel")) { dismiss() }
-                Button(LS("Use this bearing")) {
-                    if let p = picked { onPick(geoBearing(from: center, to: p)) }
+                Button(placingTelescope ? LS("Use telescope position") : LS("Use this landmark")) {
+                    if let p = picked { onPick(p) }
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -127,5 +135,41 @@ struct BearingSheet: View {
         }
         .padding()
         .frame(width: 580, height: 540)
+    }
+}
+
+/// Public elevation lookup. Open Topo Data tries each source in order and returns the first covered result.
+enum HorizonElevation {
+    struct Result: Decodable {
+        let elevation: Double?
+        let dataset: String?
+    }
+    private struct Reply: Decodable { let results: [Result] }
+
+    static func lookup(_ coordinate: CLLocationCoordinate2D) async -> Result? {
+        var url = URLComponents()
+        url.scheme = "https"
+        url.host = "api.opentopodata.org"
+        url.path = "/v1/eudem25m,mapzen"
+        url.queryItems = [URLQueryItem(name: "locations", value: "\(coordinate.latitude),\(coordinate.longitude)")]
+        guard let address = url.url else { return nil }
+        var request = URLRequest(url: address)
+        request.timeoutInterval = 10
+        guard let (data, reply) = try? await URLSession.shared.data(for: request),
+              (reply as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Reply.self, from: data).results.first
+    }
+
+    /// Accept absolute metres, arithmetic such as 350+10-2, or a signed adjustment to the looked-up value.
+    static func value(_ entry: String, base: Double?) -> Double? {
+        let text = entry.replacingOccurrences(of: ",", with: ".").filter { !$0.isWhitespace }
+        guard !text.isEmpty else { return base }
+        guard text.range(of: #"^[+-]?[0-9]+(?:\.[0-9]+)?(?:[+-][0-9]+(?:\.[0-9]+)?)*$"#,
+                         options: .regularExpression) != nil else { return nil }
+        let terms = text.replacingOccurrences(of: "-", with: "+-").split(separator: "+").compactMap { Double($0) }
+        let relative = text.hasPrefix("+") || (text.hasPrefix("-") && base != nil)
+        guard !terms.isEmpty, !relative || base != nil else { return nil }
+        let result = terms.reduce(relative ? base ?? 0 : 0, +)
+        return result.isFinite ? result : nil
     }
 }

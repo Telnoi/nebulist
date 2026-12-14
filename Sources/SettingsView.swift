@@ -57,7 +57,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .storage:
             return LS("Every workflow step saves its result as a work file. That is what lets you go back a step, compare before and after, and continue later without waiting again. They take a few GB per image; delete them when you are done.")
         case .catalogue:
-            return LS("To give stars their true colours, Star composer recognises which part of the sky your image shows (plate solving) and looks up each star in the Gaia catalogue. By default this uses the online Gaia service. If you have PixInsight's offline Gaia files, add their folder here to work without internet.")
+            return LS("Nebulist plate solves images from a local star catalogue, including images without coordinates. Gaia supplies star colours and spectra for colour calibration.")
         case .ai:
             return LS("An optional small AI model that runs on this Mac and turns a description such as “elegant gold handwriting” into signature designs in step 13. Without it, the Signature builder still works with its built-in designs.")
         case .social:
@@ -124,6 +124,7 @@ private struct SettingsOpener14: View {
 
 struct SettingsView: View {
     @AppStorage("dropQuickResults") private var dropQuickResults = false
+    @AppStorage(BlindCatalogue.folderKey) private var blindCatalogue = ""
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
@@ -177,7 +178,9 @@ struct SettingsView: View {
         case .storage:
             Form { storageSection }.formStyle(.grouped)
         case .catalogue:
-            Form { catalogueSection }.formStyle(.grouped)
+            Form { blindCatalogueSection; catalogueSection }
+                .formStyle(.grouped)
+                .onAppear { if blindCatalogue.isEmpty { detectBlindCatalogue() } }
         case .ai:
             Form { LocalAISettingsSection() }.formStyle(.grouped)
         case .social:
@@ -235,6 +238,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var storageSection: some View {
+        LibraryHomeSettingsSection()
         Section {
             HStack {
                 Image(systemName: "folder")
@@ -279,10 +283,58 @@ struct SettingsView: View {
         }
     }
 
+    private var blindCatalogueSection: some View {
+        let tiles = BlindCatalogue.tiles(in: blindCatalogue)
+        let complete = tiles.count == 1476
+        let name = tiles.first?.lastPathComponent.split(separator: "_").first.map(String.init)?.uppercased() ?? ""
+        return Section {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: complete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(complete ? .green : .orange)
+                    .accessibilityLabel(complete ? LS("Found") : LS("Incomplete or missing"))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tiles.isEmpty ? LS("No local plate-solving catalogue found")
+                         : LS("{0}: {1} of 1476 sky tiles", name, tiles.count))
+                    if !blindCatalogue.isEmpty {
+                        Text((blindCatalogue as NSString).abbreviatingWithTildeInPath)
+                            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                Spacer()
+            }
+            HStack {
+                Button(LS("Choose folder…")) { chooseBlindCatalogue() }
+                Button(LS("Detect automatically")) { detectBlindCatalogue() }
+                Spacer()
+                Link(LS("Star catalogue downloads"),
+                     destination: URL(string: "https://sourceforge.net/projects/astap-program/files/star_databases/")!)
+            }
+        } header: {
+            Text(LS("Offline blind plate solving"))
+        } footer: {
+            footnote(LS("Choose a folder containing a D-series or V50 .1476 star catalogue. Nebulist reads the catalogue directly and solves without an internet connection."))
+        }
+    }
+
+    private func detectBlindCatalogue() {
+        if BlindCatalogue.tiles(in: blindCatalogue).count != 1476, let detected = BlindCatalogue.detect() {
+            blindCatalogue = detected
+        }
+    }
+
+    private func chooseBlindCatalogue() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = LS("Use folder")
+        panel.message = LS("Choose the folder with the .1476 star catalogue")
+        if panel.runModal() == .OK, let url = panel.url { blindCatalogue = url.path }
+    }
+
     @ViewBuilder private var catalogueSection: some View {
         Section {
             if GaiaLocal.folders.isEmpty {
-                Text(LS("No offline database added. Plate solving and star colours use the online Gaia service (needs internet)."))
+                Text(LS("No offline Gaia database added. Colour calibration uses the online Gaia service."))
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(zip(GaiaLocal.folders, comp.gaiaSummary)), id: \.0) { folder, line in
@@ -302,7 +354,7 @@ struct SettingsView: View {
         } header: {
             Text(LS("Offline Gaia catalogue (PixInsight .xpsd files)"))
         } footer: {
-            footnote(LS("Choose the folder with PixInsight's Gaia DR3 or DR3/SP database files. They are used before the online service, so plate solving and colour calibration also work offline and faster. With DR3/SP, the stars' measured spectra are used for the most accurate colours."))
+            footnote(LS("Choose the folder with PixInsight's Gaia DR3 or DR3/SP database files for offline colour calibration. DR3/SP includes the stars' measured spectra."))
         }
     }
 
@@ -403,7 +455,72 @@ struct TouchesSettingsSection: View {
         } header: {
             Text(LS("In the window"))
         } footer: {
-            Text(LS("Sky position: once the image is plate-solved (step 4's reference method, the Star composer, or a quick solve of its own when the stack's header has RA and DEC), the preview's corner shows the right ascension and declination under the pointer, and the deep-sky object there (from the OpenNGC catalogue). Shooting star: when a process finishes or a tool is applied, a faint shooting star crosses the constellation in the title bar."))
+            Text(LS("Sky position: once the image is plate-solved, the preview's corner shows the right ascension and declination under the pointer, and the deep-sky object there (from the OpenNGC catalogue). Shooting star: when a process finishes or a tool is applied, a faint shooting star crosses the constellation in the title bar."))
+        }
+    }
+}
+
+
+/// Destinations for user-managed files kept independently of the workflow cache.
+enum LibraryHomes {
+    static let schedulesKey = "captureSchedulesHome"
+    static let referencesKey = "referenceImagesHome"
+    static let lutsKey = "colorLUTsHome"
+
+    static func customFolder(_ key: String) -> URL? {
+        guard let path = UserDefaults.standard.string(forKey: key), !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static var schedules: URL {
+        customFolder(schedulesKey) ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Nebulist/Schedules", isDirectory: true)
+    }
+}
+
+private struct LibraryHomeSettingsSection: View {
+    @AppStorage(LibraryHomes.schedulesKey) private var schedules = ""
+    @AppStorage(LibraryHomes.referencesKey) private var references = ""
+    @AppStorage(LibraryHomes.lutsKey) private var lutFolder = ""
+
+    var body: some View {
+        Section {
+            folderRow(LS("Schedules"), path: $schedules, fallback: LibraryHomes.schedules.path)
+            folderRow(LS("References"), path: $references, fallback: LS("Default reference folders by target"))
+        } header: {
+            Text(LS("Schedule and reference folders"))
+        } footer: {
+            Text(LS("Changes apply to new saves. Existing files stay in their current folders."))
+        }
+        Section {
+            folderRow(LS("LUT library"), path: $lutFolder, fallback: LS("No folder selected"))
+        } header: {
+            Text(LS("LUT files"))
+        } footer: {
+            Text(LS("Color LUT lists 3D .cube presets from this folder and its subfolders."))
+        }
+    }
+
+    private func folderRow(_ name: String, path: Binding<String>, fallback: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(name, systemImage: "folder").font(.callout.weight(.medium))
+            Text(path.wrappedValue.isEmpty ? fallback : path.wrappedValue)
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            HStack {
+                Button(LS("Choose folder…")) {
+                    let panel = NSOpenPanel()
+                    panel.title = name
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    panel.allowsMultipleSelection = false
+                    if !path.wrappedValue.isEmpty {
+                        panel.directoryURL = URL(fileURLWithPath: path.wrappedValue, isDirectory: true)
+                    }
+                    if panel.runModal() == .OK, let url = panel.url { path.wrappedValue = url.path }
+                }
+                Button(LS("Use default")) { path.wrappedValue = "" }.disabled(path.wrappedValue.isEmpty)
+            }
         }
     }
 }

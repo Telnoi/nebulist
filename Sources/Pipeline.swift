@@ -199,6 +199,10 @@ enum DeconvolutionMethod: String, Codable, CaseIterable, Identifiable {
     case bxt = "BlurXTerminator"
     case graxpert = "GraXpert (AI)"
     case parallax = "SyQon Parallax"
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: value) ?? .bxt
+    }
     var id: String { rawValue }
 }
 
@@ -277,6 +281,7 @@ extension PipelineSettings {
 
 struct PipelineSettings: Codable, Equatable {
     var cropEnabled = true
+    var cropAutomatic = true
     var crop = CropRect()
     var cropMargin = 8
     /// SHO: which stacks the edge detection uses (both = union of the two).
@@ -290,7 +295,7 @@ struct PipelineSettings: Codable, Equatable {
     var cropMinCoverage = 70.0
     /// HO only: how far in from each border the noise profile searches (px).
     var cropSearchDepth = 400
-    /// The shape the crop frame keeps when its handles are dragged.
+    /// The shape preset applied to the current crop frame.
     var cropAspect: CropAspect = .free
 
     var backgroundEnabled = true
@@ -344,11 +349,14 @@ struct PipelineSettings: Codable, Equatable {
     var lineDenoise: [String: DenoiseSet] = [:]
 
     var stretch = Stretch.Params()
+    /// For inverting existing stretch files in Star Composer only.
+    var legacyStretchSkyBalance = false
     /// Stretch settings of each narrowband line (S, H, O) when the lines are not linked.
     var lineStretch: [String: Stretch.Params] = [:]
     /// Broadband colour: photometric colour calibration against Gaia (after background extraction).
     var colourCalibration = true
     var colourWhite: WhiteReference = .averageGalaxy
+    var colourOptics = SPCCOptics()
     /// Broadband colour: green cast removal before the stretch.
     var greenRemoval: GreenRemoval = .automatic
     /// RGB with an Hα line: the Hα is added to the red of the RGB image (HaRGB).
@@ -386,14 +394,14 @@ struct PipelineSettings: Codable, Equatable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case cropEnabled, crop, cropMargin, cropSource, cropCheckChannels, cropNoiseProfile, cropMinCoverage, cropSearchDepth
+        case cropEnabled, cropAutomatic, crop, cropMargin, cropSource, cropCheckChannels, cropNoiseProfile, cropMinCoverage, cropSearchDepth
         case cropAspect
         case backgroundEnabled, graxpertSmoothing, graxpertCorrection, graxpertAIVersion, graxpertSampleFree, nativeBG, referenceBG
-        case bxtEnabled, bxtArgs, bxt, nxtEnabled, nxtArgs, nxt, stretch, starMethod, sxtArgs, syqonDevice
+        case bxtEnabled, bxtArgs, bxt, nxtEnabled, nxtArgs, nxt, stretch, legacyStretchSkyBalance, starMethod, sxtArgs, syqonDevice
         case blueWeight, greenWeight, o1Weight, lrgb, outputName, tools, workFolder
         case autoGreenBlue, oCombine, alignInputs, forceLinear, lineStretch
         case linkDeconv, linkDenoise, deconvLine, denoiseLine, lineDeconv, lineDenoise
-        case colourCalibration, colourWhite, greenRemoval, haIntoRGB, haStrength
+        case colourCalibration, colourWhite, colourOptics, greenRemoval, haIntoRGB, haStrength
         case backgroundMethod, graxpertGPU, graxpertBatch
         case deconvMethod, graxpertDeconvMode, graxpertDeconvStrength, graxpertDeconvPSF
         case parallaxModel, parallaxFamily, parallaxCorrection, parallaxReduction, parallaxReductionLevel
@@ -409,6 +417,7 @@ struct PipelineSettings: Codable, Equatable {
         let d = PipelineSettings()
         cropEnabled = v(.cropEnabled, d.cropEnabled)
         crop = v(.crop, d.crop)
+        cropAutomatic = v(.cropAutomatic, crop.isEmpty)
         cropMargin = v(.cropMargin, d.cropMargin)
         cropSource = v(.cropSource, d.cropSource)
         cropCheckChannels = v(.cropCheckChannels, d.cropCheckChannels)
@@ -430,6 +439,9 @@ struct PipelineSettings: Codable, Equatable {
         nxtArgs = v(.nxtArgs, d.nxtArgs)
         nxt = v(.nxt, d.nxt)
         stretch = v(.stretch, d.stretch)
+        struct OldStretch: Decodable { let neutralBackground: Bool? }
+        let oldStretch = try? c.decode(OldStretch.self, forKey: .stretch)
+        legacyStretchSkyBalance = v(.legacyStretchSkyBalance, oldStretch?.neutralBackground ?? false)
         starMethod = v(.starMethod, d.starMethod)
         sxtArgs = v(.sxtArgs, d.sxtArgs)
         syqonDevice = v(.syqonDevice, d.syqonDevice)
@@ -449,6 +461,7 @@ struct PipelineSettings: Codable, Equatable {
         lineDenoise = v(.lineDenoise, d.lineDenoise)
         colourCalibration = v(.colourCalibration, d.colourCalibration)
         colourWhite = v(.colourWhite, d.colourWhite)
+        colourOptics = v(.colourOptics, d.colourOptics)
         greenRemoval = v(.greenRemoval, d.greenRemoval)
         haIntoRGB = v(.haIntoRGB, d.haIntoRGB)
         haStrength = v(.haStrength, d.haStrength)
@@ -526,31 +539,46 @@ final class Pipeline: ObservableObject {
     /// solved on (the same field as every result from Crop on, at that size).
     @Published var skySolution: (solution: PlateSolution, size: CGSize)?
     private var skySolveKey: String?
+    private var skySolveTask: Task<Void, Never>?
+    private var solvedSky: (key: String, solution: PlateSolution)?
+
+    private func skySolveKey(for url: URL) -> String {
+        let version = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let modified = version?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+        return "\(url.path)|\(modified)|\(version?.fileSize ?? -1)|\(BlindCatalogue.folder)"
+    }
 
     /// Solves the first line once, quietly, when the pointer readout needs a solution and none exists.
     func ensureSkySolution() {
         // the first line's earliest result still on disk (Generate S, H, O's files may have been left out)
         guard skySolution == nil, !running, let item = items(.extract).first,
-              let url = [Stage.extract, .background, .colour, .deconvolution, .denoise].lazy
+              let url = [Stage.background, .extract, .colour, .deconvolution, .denoise].lazy
                 .compactMap({ self.output($0, item) })
                 .first(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return }
-        let key = url.path
+        let key = skySolveKey(for: url)
         guard skySolveKey != key else { return }
+        skySolveTask?.cancel()
         skySolveKey = key
-        Task { [self] in
+        skySolveTask = Task { [self] in
+            defer { if skySolveKey == key { skySolveTask = nil } }
             do {
                 let img = try await Task.detached { try FITS.read(url) }.value
                 let sol = try await PlateSolver.solve(image: img, hints: SolveHints.from(header: img.header), log: { _ in })
-                guard skySolveKey == key else { return }
+                guard skySolveKey == key, !Task.isCancelled else { return }
+                solvedSky = (key, sol)
                 skySolution = (sol, CGSize(width: img.width, height: img.height))
                 addLog("Plate solved for the sky position under the pointer: \(sol.summary)")
             } catch {
-                addLog("Sky position under the pointer: plate solving failed (\(error.localizedDescription)); it needs RA and DEC in the stack's header.")
+                guard skySolveKey == key, !Task.isCancelled else { return }
+                addLog("Sky position under the pointer: plate solving failed (\(error.localizedDescription)).")
             }
         }
     }
 
     func clearSkySolution() {
+        skySolveTask?.cancel()
+        skySolveTask = nil
+        solvedSky = nil
         skySolution = nil
         skySolveKey = nil
     }
@@ -564,6 +592,8 @@ final class Pipeline: ObservableObject {
             if !restoringProject {
                 workDirOverride = nil             // new stacks: no longer the open project's folder
                 settings.crop = CropRect()        // another set of stacks: detect the edges again
+                settings.cropAutomatic = true
+                cropDetectionRevision += 1
                 clearLaterResults(.input)         // Processing and the Star composer held the previous image
             }
             resetAll()
@@ -1600,7 +1630,7 @@ final class Pipeline: ObservableObject {
         case .crop:
             var rect = s.cropEnabled ? s.crop : CropRect()
             let inputs = try activeSources.map { ($0.name, try require(.input, $0.name)) }
-            if s.cropEnabled && rect.isEmpty {
+            if s.cropEnabled && s.cropAutomatic && rect.isEmpty {
                 addLog("No crop set: detecting stacking edges…")
                 rect = try await detectCrop()
             }
@@ -1665,6 +1695,7 @@ final class Pipeline: ObservableObject {
                         skySolution = (sol, CGSize(width: hImg.width, height: hImg.height))
                     }
                 } catch {
+                    if Task.isCancelled || error is AbortError { throw AbortError() }
                     addLog("⚠︎ Plate solving failed (\(error.localizedDescription)): the lines get \(s.referenceBG.fallback.title) instead of the reference.")
                 }
             } else if refMode {
@@ -2015,7 +2046,9 @@ final class Pipeline: ObservableObject {
                         how += String(format: LS(", colour strategy %+.0f, contrast scaling ×%.2f from %.4f"),
                                       p.colorStrategy * 100, Double(plan.scale), Double(plan.floor))
                     }
-                    try FITS.write(res, to: out, history: ["Nebulist HyperMetric stretch: " + how])
+                    try FITS.write(res, to: out, history: ["Nebulist HyperMetric stretch: " + how,
+                                                          HyperMetric.weightedRGBHistory, HyperMetric.veraLuxSolverHistory,
+                                                          StarExtraction.skyCalibratedBeforeStretchHistory])
                     return how
                 }.value
                 addLog("HyperMetric stretch (colour ratios kept): \(info)")
@@ -2208,7 +2241,9 @@ final class Pipeline: ObservableObject {
             let out = folder.appendingPathComponent("\(base)_final.fits")
             let kind = haRGB ? "HaRGB" : "broadband"
             try await Task.detached {
-                let img = try FITS.read(input)
+                var img = try FITS.read(input)
+                img.header.removeAll { $0.hasPrefix("NEBNBMAP") }
+                img.header.append(FITS.card("NEBNBMAP","'RGB'"))
                 try FITS.write(img, to: out, history: ["Nebulist \(kind) colour image (no line combination needed)"])
             }.value
             store(.combine, "SHO", out)
@@ -2234,7 +2269,9 @@ final class Pipeline: ObservableObject {
                 guard let firstImg = img.values.first else { throw ImageFileError.io(LS("No lines to combine.")) }
                 let (out1, mapping, mono) = Pipeline.combineLines(img, have: have, params: params)
                 var result = out1
-                result.header = firstImg.header
+                result.header = firstImg.header.filter { !$0.hasPrefix("NEBNBMAP") }
+                let code = NBNInputLayout.combination(Set(have))?.code ?? "RGB"
+                result.header.append(FITS.card("NEBNBMAP","'\(code)'","emission line order"))
                 try FITS.write(result, to: out, history: [
                     "Nebulist LRGB combination " + mapping,
                     params.chrominanceNoiseReduction && !mono
@@ -2330,8 +2367,8 @@ final class Pipeline: ObservableObject {
     /// green and blue (matched to each other and weighted by noise, or by the fixed weights), the planes
     /// of a three-plane file, mono stacks as they are. A line measured in several stacks (OIII in SO and
     /// HO) is combined after matching scale and offset.
-    /// Broadband colour: photometric colour calibration. The image is plate solved from its header
-    /// position, Gaia DR3 stars are measured in R, G and B and compared with their catalogue colours
+    /// Broadband colour: the native solver locates the field, then Gaia DR3 stars are measured
+    /// in R, G and B and compared with their catalogue colours
     /// through the colour camera's bands, and the channels are scaled so the chosen white reference
     /// comes out neutral. Without a solution or catalogue, the average star in the field becomes white.
     private func calibrateColour(work: URL, settings s: PipelineSettings, log: @escaping @Sendable (String) -> Void) async throws {
@@ -2340,30 +2377,74 @@ final class Pipeline: ObservableObject {
         let white = s.colourWhite
         addLog("Colour calibration: plate solving the colour image…")
         let img = try await Task.detached { try FITS.read(input) }.value
+        let response = try white.temperature == nil || s.colourOptics.mode == .generic ? nil
+            : SPCCProfiles.load(directory: SPCCProfiles.directory).response(for: s.colourOptics, white: white)
         var factors: [Float]
         var how: String
         do {
             guard let T = white.temperature else { throw ImageFileError.unsupported(LS("field average chosen")) }
-            let hints = SolveHints.from(header: img.header)
-            let sol = try await PlateSolver.solve(image: img, hints: hints, log: log)
+            let size = CGSize(width: img.width, height: img.height)
+            let key = skySolveKey(for: input)
+            if skySolveKey == key, let task = skySolveTask {
+                log("Colour calibration: using the plate solve already running for this image…")
+                await withTaskCancellationHandler {
+                    await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+                try Task.checkCancellation()
+            }
+            let sol: PlateSolution
+            if let saved = solvedSky, saved.key == key {
+                sol = saved.solution
+            } else {
+                var hints = SolveHints.from(header: img.header)
+                if let saved = skySolution, saved.size == size {
+                    // A solution from another stage gives a search hint only; verify on this image.
+                    hints = SolveHints(ra: saved.solution.centerRA, dec: saved.solution.centerDec, scale: saved.solution.scale)
+                }
+                sol = try await PlateSolver.solve(image: img, hints: hints, log: log)
+            }
             log("Plate solved: " + sol.summary)
-            let cal = try await SPCC.calibrate(lines: img, solution: sol, bands: SPCC.colourCameraBands, log: log)
+            skySolveTask?.cancel()
+            skySolveTask = nil
+            skySolveKey = key
+            solvedSky = (key, sol)
+            skySolution = (sol, size)
+            let cal = try await SPCC.calibrate(lines: img, solution: sol, bands: SPCC.colourCameraBands, response: response, log: log)
             let f = SPCC.factors(cal, white: T, bands: SPCC.colourCameraBands)
-            factors = [f.0, 1, f.1]
-            how = "from \(cal.stars) Gaia DR3 stars, white reference \(white.rawValue)"
+            factors = cal.broadbandGains ?? [f.0, 1, f.1]
+            how = "from \(cal.stars) Gaia DR3 stars, white reference \(white.rawValue), "
+                + (response?.label ?? "generic colour camera")
+
         } catch {
+            if Task.isCancelled || error is AbortError { throw AbortError() }
             factors = await Task.detached { ColourTools.fieldWhiteBalance(img) }.value
             how = white.temperature == nil
                 ? "the average star in the field made white"
                 : "Gaia calibration not possible (\(error.localizedDescription)); the average star in the field made white instead"
         }
-        // keep the overall level: green stays, red and blue move around it
         let f = factors
-        try await Task.detached {
+        let offsets = try await Task.detached {
+            let offsets = SPCC.backgroundOffsets(img, gains: f)
             var res = ColourTools.scale(img, f)
-            res.header = img.header
-            try FITS.write(res, to: out, history: [String(format: "Nebulist colour calibration R × %.3f, G × 1, B × %.3f", f[0], f[2])])
+            let n = res.planeSize
+            res.pixels.withUnsafeMutableBufferPointer { pixels in
+                guard let p = pixels.baseAddress else { return }
+                for c in 0..<3 {
+                    let offset = offsets[c]
+                    Par.ranges(n) { block in
+                        for i in block { p[c * n + i] = max(0, p[c * n + i] + offset) }
+                    }
+                }
+            }
+            try FITS.write(res, to: out, history: [
+                String(format: "Nebulist colour calibration R x %.3f, G x %.3f, B x %.3f", f[0], f[1], f[2]),
+                String(format: "Nebulist neutral sky offsets R %+.3g, G %+.3g, B %+.3g", offsets[0], offsets[1], offsets[2])
+            ])
+            return offsets
         }.value
+        addLog(String(format: "SPCC sky offsets: R %+.5f, G %+.5f, B %+.5f.", offsets[0], offsets[1], offsets[2]))
         store(.colour, "RGB", out)
         addLog(String(format: "Colour calibration: R × %.3f, B × %.3f (", factors[0], factors[2]) + how + ").")
     }
@@ -2513,8 +2594,25 @@ final class Pipeline: ObservableObject {
 
     // MARK: Crop detection
 
+    @Published private(set) var detectingCrop = false
+    private var cropDetectionRevision = 0
+
+    func beginManualCrop(freeShape: Bool = false) {
+        cropDetectionRevision += 1
+        var edited = settings
+        edited.cropAutomatic = false
+        if freeShape { edited.cropAspect = .free }
+        if edited != settings { settings = edited }
+    }
+
+    func setManualCrop(_ rect: CropRect) {
+        beginManualCrop()
+        if settings.crop != rect { settings.crop = rect }
+    }
+
     func detectCrop() async throws -> CropRect {
         guard inputsReady else { throw ImageFileError.io(LS("Load the stacks first.")) }
+        let revision = cropDetectionRevision
         let margin = settings.cropMargin
         let source = settings.cropSource
         // the aligned copies from "Load stacks" when there are any, else the stacks themselves
@@ -2543,13 +2641,22 @@ final class Pipeline: ObservableObject {
             }
             return r ?? CropRect()
         }.value
+        guard revision == cropDetectionRevision, settings.cropAutomatic else { return settings.crop }
         settings.crop = rect
         addLog("Detected crop: left \(rect.left), top \(rect.top), right \(rect.right), bottom \(rect.bottom) px")
         return rect
     }
 
     func runDetectCrop() {
+        guard inputsReady, !running, !detectingCrop else { return }
+        var edited = settings
+        edited.cropEnabled = true
+        edited.cropAutomatic = true
+        edited.cropAspect = .free
+        settings = edited
+        detectingCrop = true
         Task {
+            defer { detectingCrop = false }
             do { _ = try await detectCrop() } catch { addLog("Crop detection failed: \(error.localizedDescription)") }
         }
     }

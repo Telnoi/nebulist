@@ -832,7 +832,7 @@ struct ReferenceBGSettingsSection: View {
         } header: {
             Text(LS("Reference survey"))
         } footer: {
-            Text(LS("The image's header needs RA and DEC for plate solving, and the survey is fetched through CDS's hips2fits service, so an internet connection is needed. DSS2 may be used freely for non-profit purposes, with credit; commercial use needs permission from its copyright holders.") + " " + LS("NSNS is licensed CC BY-NC-SA 4.0 (non-commercial use, with credit)."))
+            Text(LS("Nebulist solves the image locally. The survey is fetched through CDS's hips2fits service and requires an internet connection. DSS2 may be used freely for non-profit purposes, with credit; commercial use needs permission from its copyright holders.") + " " + LS("NSNS is licensed CC BY-NC-SA 4.0 (non-commercial use, with credit)."))
         }
     }
 }

@@ -107,10 +107,10 @@ struct BrushStroke: Codable, Equatable, Hashable {
 
 enum BrushOp {
     /// The image with every stroke applied, in order.
-    static func apply(_ img: AstroImage, _ strokes: [BrushStroke], scale s: Double) -> AstroImage {
+    static func apply(_ img: AstroImage, _ strokes: [BrushStroke], scale s: Double, changed: (CGRect) -> Void = { _ in }) -> AstroImage {
         guard !strokes.isEmpty, img.width > 2, img.height > 2 else { return img }
         var out = img
-        for st in strokes { applyOne(&out, st, scale: s) }
+        for st in strokes { applyOne(&out, st, scale: s, changed: changed) }
         return out
     }
 
@@ -163,7 +163,7 @@ enum BrushOp {
         return Coverage(x: bx0, y: by0, w: bw, h: bh, weight: wt)
     }
 
-    private static func applyOne(_ img: inout AstroImage, _ st: BrushStroke, scale s: Double) {
+    private static func applyOne(_ img: inout AstroImage, _ st: BrushStroke, scale s: Double, changed: (CGRect) -> Void) {
         let w = img.width, h = img.height, n = w * h, ch = img.channels
         guard let cov = coverage(w, h, st, scale: s) else { return }
         let rad = max(0.3, st.radius * s)
@@ -205,6 +205,7 @@ enum BrushOp {
                 return out
             }
         }
+        changed(CGRect(x: cov.x, y: cov.y, width: cov.w, height: cov.h))
         let amount = Float(max(0, min(1, st.strength)))
         img.pixels.withUnsafeMutableBufferPointer { ob in
             for c in 0..<ch {

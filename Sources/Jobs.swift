@@ -69,6 +69,7 @@ final class Jobs: ObservableObject {
     /// Set by Esc, so a stopped run gets no shooting star.
     private var stoppedDuringRun = false
     var currentName: String? { active.last?.name }
+    var hasCancellableWork: Bool { active.contains { !$0.onCancel.isEmpty } }
 
     /// Registers a job; `onCancel` runs on Esc.
     func begin(_ name: String, onCancel: (() -> Void)? = nil) -> Token {
@@ -157,19 +158,13 @@ enum EscapeMonitor {
     }
 }
 
-/// "Running … — press Esc to stop" while a job runs, "Stopped: …" just after Esc.
+/// Cancellation feedback after the processing overlay has gone away.
 struct JobStatusBar: View {
     @ObservedObject private var jobs = Jobs.shared
 
     var body: some View {
         ZStack {
-            if let name = jobs.currentName {
-                pill {
-                    ProgressView().controlSize(.small)
-                    Text(name).lineLimit(1)
-                    Text(LS("— press Esc to stop")).foregroundStyle(.secondary)
-                }
-            } else if let m = jobs.stoppedMessage {
+            if let m = jobs.stoppedMessage {
                 pill {
                     Image(systemName: "stop.circle.fill").foregroundStyle(.orange)
                     Text(m).lineLimit(1)
@@ -177,7 +172,6 @@ struct JobStatusBar: View {
             }
         }
         .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 0.2), value: jobs.currentName)
         .animation(.easeInOut(duration: 0.2), value: jobs.stoppedMessage)
     }
 
@@ -191,7 +185,7 @@ struct JobStatusBar: View {
 }
 
 extension View {
-    /// Adds the job status bar (and installs the Esc key handling).
+    /// Installs Esc handling and shows a short status message after cancellation.
     func jobStatus() -> some View {
         overlay(alignment: .bottom) { JobStatusBar() }
             .onAppear { EscapeMonitor.install() }

@@ -71,10 +71,20 @@ struct SavedLocation: Codable, Identifiable {
         persist()
     }
 
-    func delete(_ loc: SavedLocation) {
-        try? FileManager.default.removeItem(at: baseDir.appendingPathComponent(loc.id.uuidString, isDirectory: true))
-        locations.removeAll { $0.id == loc.id }
-        persist()
+    func delete(_ loc: SavedLocation) throws {
+        let directory = baseDir.appendingPathComponent(loc.id.uuidString, isDirectory: true)
+        let remaining = locations.filter { $0.id != loc.id }
+        let index = try JSONEncoder().encode(remaining)
+        try index.write(to: indexURL, options: .atomic)
+        do {
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.trashItem(at: directory, resultingItemURL: nil)
+            }
+        } catch {
+            if let original = try? JSONEncoder().encode(locations) { try? original.write(to: indexURL, options: .atomic) }
+            throw error
+        }
+        locations = remaining
     }
 
     func rename(_ loc: SavedLocation, to name: String) {
@@ -95,6 +105,8 @@ struct SavedLocationsControl: View {
     @State private var picking = false
     @State private var saving = false
     @State private var newName = ""
+    @State private var pendingDelete: SavedLocation?
+    @State private var deleteError = ""
 
     var body: some View {
         VStack(spacing: 6) {
@@ -107,6 +119,28 @@ struct SavedLocationsControl: View {
                 Label(LS("Save this location…"), systemImage: "square.and.arrow.down").frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .confirmationDialog(LS("Delete saved location?"), isPresented: Binding(
+            get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+        ), presenting: pendingDelete) { location in
+            Button(LS("Delete {0}", location.name), role: .destructive) {
+                do {
+                    try store.delete(location)
+                    if model.loadedLocationID == location.id {
+                        model.loadedLocationID = nil
+                        model.project = HorizonProject()
+                        model.lastPhotoURL = nil
+                        model.saveHorizon()
+                    }
+                } catch { deleteError = error.localizedDescription }
+            }
+        } message: { _ in
+            Text(LS("Removes the saved landmarks and treeline and moves the location’s copied photos to Trash."))
+        }
+        .alert(LS("Could not delete location"), isPresented: Binding(
+            get: { !deleteError.isEmpty }, set: { if !$0 { deleteError = "" } }
+        )) {
+            Button(LS("OK"), role: .cancel) { deleteError = "" }
+        } message: { Text(deleteError) }
         .alert(LS("Save location"), isPresented: $saving) {
             TextField(LS("Name"), text: $newName)
             Button(LS("Save")) {
@@ -130,9 +164,20 @@ struct SavedLocationsControl: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(store.locations) { loc in
-                            Button { load(loc); picking = false } label: { row(loc) }
-                                .buttonStyle(.plain)
-                                .contextMenu { Button(LS("Delete"), role: .destructive) { store.delete(loc) } }
+                            HStack {
+                                Button { load(loc); picking = false } label: { row(loc) }
+                                    .buttonStyle(.plain)
+                                Button {
+                                    picking = false
+                                    Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: 250_000_000)
+                                        pendingDelete = loc
+                                    }
+                                } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless)
+                                .help(LS("Delete saved location"))
+                                .padding(.trailing, 10)
+                            }
                             Divider()
                         }
                     }
@@ -180,9 +225,9 @@ struct SavedLocationsControl: View {
         // calibration trace that once blanketed almost the whole sky) is dropped on load. Only rebuild when at
         // least one trace carries samples, so a location saved before samples existed keeps what it was saved with.
         if project.traces.contains(where: { !$0.samples.isEmpty }) { project.rebuildHorizon() }
+        model.loadedLocationID = loc.id
         model.project = project
         model.lastPhotoURL = project.traces.last.map { URL(fileURLWithPath: $0.photoPath) }
         model.saveHorizon()
-        Task { await model.planTonight() }
     }
 }

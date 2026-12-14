@@ -96,7 +96,7 @@ final class AutomationModel: ObservableObject {
             for op in recipe?.processing ?? [] {
                 if stopped() { return }
                 var step = op
-                if case .nxt(let args, _) = op { step = .nxt(args, pipe.settings.tools.rcAstro) }
+                if case .nxt(let args, _, let region) = op { step = .nxt(args, pipe.settings.tools.rcAstro, region) }
                 status = LS("Processing: {0}…", step.tool.title)
                 pipe.addLog("Processing: \(step.tool.title) — \(step.summary)")
                 let applied = await proc.apply(step)
@@ -115,7 +115,7 @@ final class AutomationModel: ObservableObject {
             status = LS("Star composer…")
             await comp.prepare(pipe: pipe, force: true)
             if stopped() { return }
-            guard comp.ready, let starless = proc.full else {
+            guard comp.ready, let starless = comp.starlessImage(proc.full) else {
                 status = LS("Stopped in Star composer: {0}.", comp.requirements(pipe) ?? comp.status ?? LS("the stars could not be prepared"))
                 return
             }
@@ -130,6 +130,7 @@ final class AutomationModel: ObservableObject {
             let folder = pipe.outputFolder ?? pipe.inputFolder ?? FileManager.default.temporaryDirectory
             let base = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
             let url = folder.appendingPathComponent("\(base)_final_stars.fits")
+            comp.starlessRevision = proc.revision
             await comp.save(starless: starless, to: url, tiff: false, layerOnly: false, pipe: pipe)
             if stopped() { return }
             status = LS("Done. Final image: {0}.", url.lastPathComponent)

@@ -155,13 +155,18 @@ private struct KeyMonitor: NSViewRepresentable {
 // MARK: - ⌘ / ⌥ + scroll over a view (for fitted images that are not yet in a zoomable view)
 
 extension View {
-    /// Calls `action` with the zoom factor of a ⌘- or ⌥-scroll over this view.
-    func onZoomScroll(_ action: @escaping (CGFloat) -> Void) -> some View {
-        background(ZoomScrollMonitor(action: action).frame(maxWidth: .infinity, maxHeight: .infinity))
+    /// Calls `action` for scroll over this view, with ⌘ or ⌥ by default.
+    func onZoomScroll(requireModifier: Bool = true, allowPinch: Bool = false, where acceptsPoint: @escaping (CGPoint) -> Bool = { _ in true },
+                      _ action: @escaping (CGFloat) -> Void) -> some View {
+        background(ZoomScrollMonitor(requireModifier: requireModifier, allowPinch: allowPinch, acceptsPoint: acceptsPoint, action: action)
+            .frame(maxWidth: .infinity, maxHeight: .infinity))
     }
 }
 
 private struct ZoomScrollMonitor: NSViewRepresentable {
+    let requireModifier: Bool
+    let allowPinch: Bool
+    let acceptsPoint: (CGPoint) -> Bool
     let action: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -169,12 +174,21 @@ private struct ZoomScrollMonitor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
         context.coordinator.view = v
+        context.coordinator.acceptsPoint = acceptsPoint
         context.coordinator.action = action
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak coord = context.coordinator] e in
+        context.coordinator.requireModifier = requireModifier
+        context.coordinator.allowPinch = allowPinch
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak coord = context.coordinator] e in
             guard let coord, let v = coord.view, let w = v.window, e.window === w,
-                  e.modifierFlags.contains(.command) || e.modifierFlags.contains(.option) else { return e }
+                  !coord.requireModifier || e.modifierFlags.contains(.command) || e.modifierFlags.contains(.option) else { return e }
+            guard e.type != .magnify || coord.allowPinch else { return e }
             let p = v.convert(e.locationInWindow, from: nil)
-            guard v.bounds.contains(p) else { return e }
+            let point = CGPoint(x: p.x - v.bounds.minX, y: v.isFlipped ? p.y - v.bounds.minY : v.bounds.maxY - p.y)
+            guard v.bounds.contains(p), coord.acceptsPoint(point) else { return e }
+            if e.type == .magnify {
+                coord.action(max(0.1, 1 + e.magnification))
+                return nil
+            }
             let delta = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 0.01 : e.scrollingDeltaY * 0.1
             guard delta != 0 else { return nil }
             coord.action(exp(delta))
@@ -183,7 +197,12 @@ private struct ZoomScrollMonitor: NSViewRepresentable {
         return v
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) { context.coordinator.action = action }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.acceptsPoint = acceptsPoint
+        context.coordinator.action = action
+        context.coordinator.requireModifier = requireModifier
+        context.coordinator.allowPinch = allowPinch
+    }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         if let m = coordinator.monitor { NSEvent.removeMonitor(m) }
@@ -192,6 +211,9 @@ private struct ZoomScrollMonitor: NSViewRepresentable {
     final class Coordinator {
         weak var view: NSView?
         var action: (CGFloat) -> Void = { _ in }
+        var acceptsPoint: (CGPoint) -> Bool = { _ in true }
         var monitor: Any?
+        var requireModifier = true
+        var allowPinch = false
     }
 }

@@ -15,6 +15,7 @@ struct SelectionToolbar: View {
     @Binding var tool: SelectionTool
     /// The selection is in force but not drawn (the colour picker is armed).
     var hidden = false
+    var rectangleOnly = false
     /// A tool's own controls at the right end of the bar (Retouch: its fill settings).
     var accessory: AnyView? = nil
     /// Brushes next to the selection tools (Retouch). While one is chosen, its own settings replace the
@@ -31,14 +32,24 @@ struct SelectionToolbar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Picker("", selection: selectionToolBinding) {
-                ForEach(SelectionTool.allCases) { t in
-                    Image(systemName: t.icon).help(LS(t.rawValue) + ": " + t.help).tag(Optional(t))
+            if rectangleOnly {
+                Toggle(isOn: Binding(get: { tool == .rectangle },
+                                     set: { tool = $0 ? .rectangle : .none })) {
+                    Label(LS("Rectangle"), systemImage: SelectionTool.rectangle.icon)
+                        .labelStyle(.iconOnly)
                 }
+                .toggleStyle(.button)
+                .help(LS("Drag to select a rectangle. Turn off to pan by dragging."))
+            } else {
+                Picker("", selection: selectionToolBinding) {
+                    ForEach(SelectionTool.allCases) { t in
+                        Image(systemName: t.icon).help(LS(t.rawValue) + ": " + t.help).tag(Optional(t))
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
             if !brushTools.isEmpty {
                 Picker("", selection: brushBinding) {
                     ForEach(brushTools) { b in
@@ -49,7 +60,7 @@ struct SelectionToolbar: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            InfoButton(text: brushing ? (brushInfo ?? "") : (HelpTexts.lookup("Selection") ?? ""))
+            InfoButton(text: brushing ? (brushInfo ?? "") : (rectangleOnly ? LS("Drag a rectangle to preview noise reduction at native resolution. Deselect to preview the whole image.") : (HelpTexts.lookup("Selection") ?? "")))
             Divider().frame(height: 18)
             if brushing, let brushControls {
                 brushControls
@@ -88,6 +99,7 @@ struct SelectionToolbar: View {
     }
 
     @ViewBuilder private var selectionControls: some View {
+        if !rectangleOnly {
             Text(LS("Feather")).font(.caption)
             Slider(value: $selection.feather, in: 0...10).frame(width: 110).controlSize(.small)
             Text(String(format: "%.1f %%", selection.feather)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .leading)
@@ -98,6 +110,7 @@ struct SelectionToolbar: View {
             }
             Toggle(LS("Invert"), isOn: $selection.invert).controlSize(.small).disabled(selection.isEmpty)
             Divider().frame(height: 18)
+        }
             Text(LS("Outside")).font(.caption)
                 .help(LS("How visible the image stays outside the selection: 0 % = hidden, 100 % = not dimmed. Remembered for all tools."))
             Slider(value: $outsideVisibility, in: 0...1).frame(width: 80).controlSize(.small)

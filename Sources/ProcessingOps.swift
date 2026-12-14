@@ -363,9 +363,64 @@ enum Filters {
 
 // MARK: - NarrowbandNormalization
 
+/// The physical line in each input plane, independent of the output palette.
+struct NBNInputLayout: Hashable {
+    let code: String
+    var planes: [Line] { code.compactMap { Line(rawValue:String($0)) } }
+    static let choices = ["SHO", "HOO", "SOO", "SHH", "HSO", "HOS", "OSH", "OHS",
+                          "SOH", "OHH", "HSS", "OSS", "HOH", "OHO", "HHO", "OOH",
+                          "SHS", "HSH", "SSH", "HHS", "SOS", "OSO", "SSO", "OOS", "H", "S", "O"]
+
+    init?(_ code: String) {
+        let code = code.uppercased()
+        guard [1,3].contains(code.count), code.allSatisfy({ "SHO".contains($0) }) else { return nil }
+        self.code = code
+    }
+
+    static func combination(_ lines: Set<Line>) -> NBNInputLayout? {
+        let code: String
+        switch lines {
+        case [.S,.H,.O]: code = "SHO"
+        case [.H,.O]: code = "HOO"
+        case [.S,.O]: code = "SOO"
+        case [.S,.H]: code = "SHH"
+        case [.H]: code = "H"
+        case [.S]: code = "S"
+        case [.O]: code = "O"
+        default: return nil
+        }
+        return NBNInputLayout(code)
+    }
+
+    static func detect(header: [String], url: URL) -> NBNInputLayout? {
+        for card in header.reversed() where card.hasPrefix("NEBNBMAP") {
+            if let value = card.split(separator:"'").dropFirst().first {
+                return NBNInputLayout(String(value))
+            }
+        }
+        for card in header.reversed() where card.hasPrefix("HISTORY Nebulist LRGB combination ") {
+            let code = card.split(separator:" ").filter { $0.hasPrefix("R=") || $0.hasPrefix("G=") || $0.hasPrefix("B=") }
+                .map { String($0.dropFirst(2)) }.joined()
+            if let layout = NBNInputLayout(code) { return layout }
+        }
+        let tokens = url.deletingPathExtension().lastPathComponent.uppercased()
+            .split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
+        let candidates = Set(tokens.filter { $0.count == 3 && NBNInputLayout($0) != nil })
+        guard candidates.count == 1, let code = candidates.first else { return nil }
+        return NBNInputLayout(code)
+    }
+
+    static func lineFile(_ url: URL) -> Line? {
+        guard let last = url.deletingPathExtension().lastPathComponent.uppercased()
+            .split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).last else { return nil }
+        return NBNInputLayout(String(last)).flatMap { $0.code.count == 1 ? $0.planes.first : nil }
+    }
+}
+
 enum NBNPalette: String, CaseIterable, Identifiable, Codable {
     case sho = "SHO", hoo = "HOO", hso = "HSO", hos = "HOS", oss = "OSS", ohh = "OHH"
     case osh = "OSH", ohs = "OHS", hss = "HSS"
+    case soo = "SOO", shh = "SHH", monoH = "H only", monoS = "S only", monoO = "O only"
     case realistic1 = "Realistic 1", realistic2 = "Realistic 2", foraxx = "Foraxx"
     case custom = "Custom mix"
     /// Colour looked up from the local line ratios (SII/Hα, OIII/Hα) and brightness, learned from a
@@ -376,13 +431,40 @@ enum NBNPalette: String, CaseIterable, Identifiable, Codable {
     /// Two-line palettes repeat a line in green and blue, so a synthetic green can be blended in.
     var usesSyntheticGreen: Bool {
         switch self {
-        case .hoo, .ohh, .oss, .hss: return true
+        case .hoo, .ohh, .oss, .hss, .soo, .shh: return true
         default: return false
+        }
+    }
+
+    func supports(_ lines: Set<Line>) -> Bool {
+        switch self {
+        case .monoH: return lines.contains(.H)
+        case .monoS: return lines.contains(.S)
+        case .monoO: return lines.contains(.O)
+        case .custom: return !lines.isEmpty
+        case .foraxx: return lines.isSuperset(of:[.H,.O])
+        case .ratio, .realistic1, .realistic2: return lines.isSuperset(of:[.S,.H,.O])
+        default: return lines.isSuperset(of:NBNInputLayout(rawValue)?.planes ?? [])
+        }
+    }
+
+    static func standard(for lines: Set<Line>) -> Self {
+        switch NBNInputLayout.combination(lines)?.code {
+        case "H": return .monoH
+        case "S": return .monoS
+        case "O": return .monoO
+        case let code?: return Self(rawValue:code) ?? .sho
+        default: return .sho
         }
     }
 
     var help: String {
         switch self {
+        case .soo: return LS("R = SII, G = OIII, B = OIII")
+        case .shh: return LS("R = SII, G = Hα, B = Hα")
+        case .monoH: return LS("Hα in all three output channels")
+        case .monoS: return LS("SII in all three output channels")
+        case .monoO: return LS("OIII in all three output channels")
         case .sho: return LS("R = SII, G = Hα, B = OIII (Hubble palette)")
         case .hoo: return LS("R = Hα, G = OIII, B = OIII")
         case .hso: return LS("R = Hα, G = SII, B = OIII")
@@ -424,10 +506,12 @@ enum NBNBlendMode: String, CaseIterable, Identifiable, Codable {
 
 struct NBNParams: Equatable, Codable {
     var palette: NBNPalette = .sho
+    var inputLayout: String? = nil
     var lightness: NBNLightness = .off
     var blendMode: NBNBlendMode = .mode1
-    var blendAmount = 0.6
+    var blendAmount = 0.0
     var scnr = 0.0
+    var haMidtoneBoost = 0.0
     var oiiiBoost = 1.0
     var siiBoost = 1.0
     var shadowPoint = 0.0
@@ -461,9 +545,9 @@ struct NBNParams: Equatable, Codable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case palette, lightness, blendMode, blendAmount, scnr, oiiiBoost, siiBoost, shadowPoint
+        case palette, lightness, blendMode, blendAmount, scnr, haMidtoneBoost, oiiiBoost, siiBoost, shadowPoint
         case highlightReduction, brightness, protection, knee, mix, mixOffset, mixQuad, lightMix, lineBlack
-        case ratioLUT, ratioRange, lineTone
+        case ratioLUT, ratioRange, lineTone, inputLayout
     }
 
     /// Tolerant decoding, so recipes saved before new options existed still load.
@@ -471,8 +555,10 @@ struct NBNParams: Equatable, Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? d }
         let d = NBNParams()
+        inputLayout = v(.inputLayout, d.inputLayout)
         palette = v(.palette, d.palette); lightness = v(.lightness, d.lightness)
         blendMode = v(.blendMode, d.blendMode); blendAmount = v(.blendAmount, d.blendAmount)
+        haMidtoneBoost = v(.haMidtoneBoost, d.haMidtoneBoost)
         scnr = v(.scnr, d.scnr); oiiiBoost = v(.oiiiBoost, d.oiiiBoost); siiBoost = v(.siiBoost, d.siiBoost)
         shadowPoint = v(.shadowPoint, d.shadowPoint); highlightReduction = v(.highlightReduction, d.highlightReduction)
         brightness = v(.brightness, d.brightness)
@@ -504,6 +590,7 @@ struct NBNLines {
     /// The lines' statistics (H, S, O), computed once: they depend only on the lines, and NarrowbandNormalization
     /// otherwise sorts every line again for each render (thousands of times during Match Reference).
     var stats: [NBNOp.LineStats]? = nil
+    var available: Set<Line> = [.S,.H,.O]
     /// The tone baseline already applied to these lines (`NBNParams.lineTone`); empty: none.
     var tone: [Double] = []
 
@@ -529,7 +616,8 @@ struct NBNLines {
                 return lut[k] + (lut[k + 1] - lut[k]) * f
             }
         }
-        var r = NBNLines(h: map(h), s: map(s), o: map(o), width: width, height: height)
+        var r = NBNLines(h: available.contains(.H) ? map(h) : h, s: available.contains(.S) ? map(s) : s,
+                         o: available.contains(.O) ? map(o) : o, width: width, height: height, available:available)
         r.tone = t
         return r
     }
@@ -543,24 +631,53 @@ struct NBNLines {
     func downsampled(maxSide: Int) -> NBNLines {
         let img = AstroImage.fromPlanes([h, s, o], width: width, height: height)
         let d = Preview.downsample(img, maxSide: maxSide)
-        return NBNLines(h: d.plane(0), s: d.plane(1), o: d.plane(2), width: d.width, height: d.height)
+        return NBNLines(h: d.plane(0), s: d.plane(1), o: d.plane(2), width: d.width, height: d.height, stats:stats, available:available)
     }
 }
 
 enum NBNOp {
-    /// S, H and O from the "Generate S, H, O" files, or (fallback) from the channels of the combined image (R = S, G = H, B = O).
-    static func loadLines(_ urls: [URL]?, baseURL: URL) throws -> NBNLines {
-        if let urls, urls.count == 3 {
-            let s = try FITS.read(urls[0]), h = try FITS.read(urls[1]), o = try FITS.read(urls[2])
-            if s.width == h.width, s.width == o.width, s.height == h.height, s.height == o.height {
-                return NBNLines(h: h.plane(0), s: s.plane(0), o: o.plane(0), width: h.width, height: h.height)
+    static func mappedLines(_ base: AstroImage, layout: NBNInputLayout) throws -> NBNLines {
+        let mapping = layout.planes
+        guard mapping.count == base.channels || mapping.count == 1 else {
+            throw ImageFileError.unsupported(LS("The selected input line order does not match the image."))
+        }
+        let zero = [Float](repeating:0,count:base.planeSize)
+        func plane(_ line: Line) -> [Float] {
+            let channels = mapping.indices.filter { mapping[$0] == line }
+            guard let first = channels.first else { return zero }
+            if channels.count == 1 { return base.plane(first) }
+            let values = channels.map { base.plane($0) }
+            return Par.fill(base.planeSize) { i in values.reduce(Float(0)) { $0 + $1[i] } / Float(values.count) }
+        }
+        return NBNLines(h:plane(.H),s:plane(.S),o:plane(.O),width:base.width,height:base.height,available:Set(mapping))
+    }
+
+    static func loadLines(_ urls: [URL]?, baseURL: URL, image: AstroImage? = nil,
+                          inputLayout: String? = nil) throws -> NBNLines {
+        let base = try image ?? FITS.read(baseURL)
+        if let urls, !urls.isEmpty {
+            var lines: [Line:[Float]] = [:]
+            for (index,url) in urls.enumerated() {
+                let inferred = NBNInputLayout.lineFile(url)
+                // Older projects stored exactly three ordered files. Some repeated one in a missing slot.
+                guard let line = inferred ?? (urls.count == 3 ? [Line.S,.H,.O][index] : nil),
+                      lines[line] == nil else { continue }
+                let img = try FITS.read(url)
+                guard img.width == base.width, img.height == base.height else {
+                    throw ImageFileError.unsupported(LS("The narrowband line dimensions do not match the loaded image."))
+                }
+                lines[line] = img.plane(0)
+            }
+            if !lines.isEmpty {
+                let zero = [Float](repeating:0,count:base.planeSize)
+                return NBNLines(h:lines[.H] ?? zero,s:lines[.S] ?? zero,o:lines[.O] ?? zero,
+                                width:base.width,height:base.height,available:Set(lines.keys))
             }
         }
-        let base = try FITS.read(baseURL)
-        guard base.channels >= 3 else {
-            throw ImageFileError.unsupported(LS("NarrowbandNormalization needs a color (SHO) image or the S, H and O files."))
+        guard let layout = inputLayout.flatMap(NBNInputLayout.init) ?? NBNInputLayout.detect(header:base.header,url:baseURL) else {
+            throw ImageFileError.unsupported(LS("Choose the input line order before applying NarrowbandNormalization."))
         }
-        return NBNLines(h: base.plane(1), s: base.plane(0), o: base.plane(2), width: base.width, height: base.height)
+        return try mappedLines(base,layout:layout)
     }
 
     /// Midtones balance m for which mtf(m, x) = t.
@@ -624,12 +741,36 @@ enum NBNOp {
     static func normalized(_ lines0: NBNLines, _ p: NBNParams) -> (s: [Float], h: [Float], o: [Float]) {
         let lines = lines0.prepared(for: p)
         let st = lineStats(lines)
-        let hS = st[0], sS = st[1], oS = st[2]
-        let black = Float(min(1, max(0, p.shadowPoint))) * max(0, hS.median - 2.8 * hS.sigma)
+        let reference = lines.available.contains(.H) ? 0 : lines.available.contains(.S) ? 1 : 2
+        let ref = st[reference]
+        let black = Float(min(1, max(0, p.shadowPoint))) * max(0, ref.median - 2.8 * ref.sigma)
         let lb = p.lineBlack.count == 3 ? p.lineBlack : [0, 0, 0]
-        return (cut(fit(lines.s, sS, to: hS, boost: Float(p.siiBoost), black: black), lb[0]),
-                cut(fit(lines.h, hS, to: hS, boost: 1, black: black), lb[1]),
-                cut(fit(lines.o, oS, to: hS, boost: Float(p.oiiiBoost), black: black), lb[2]))
+        func fitted(_ pixels:[Float], _ line:Line, _ index:Int, _ boost:Double, _ point:Double) -> [Float] {
+            guard lines.available.contains(line) else { return pixels }
+            return cut(fit(pixels,st[index],to:ref,boost:index == reference ? 1 : Float(boost),black:black),point)
+        }
+        var h = fitted(lines.h, .H, 0, 1, lb[1])
+        if lines.available.contains(.H), p.haMidtoneBoost > 0 {
+            let haBlack = Float(min(0.8, max(0, lb[1])))
+            let fittedSky = (ref.median - black) / max(1e-6, 1 - black)
+            let sky = max(0, (fittedSky - haBlack) / (1 - haBlack))
+            h = boostHaMidtones(h, sky: sky, amount: p.haMidtoneBoost)
+        }
+        return (fitted(lines.s, .S, 1, p.siiBoost, lb[0]), h, fitted(lines.o, .O, 2, p.oiiiBoost, lb[2]))
+    }
+
+    /// A monotonic curve anchored at the Hα sky level and at white. Existing highlights above white
+    /// pass through for the palette's clipping protection to handle.
+    static func boostHaMidtones(_ h: [Float], sky: Float, amount: Double) -> [Float] {
+        guard amount.isFinite, amount > 0, sky >= 0, sky < 1 else { return h }
+        let range = 1 - sky
+        let strength = Float(min(1, amount)) * 0.75
+        return Par.fill(h.count) { i in
+            let value = h[i]
+            guard value > sky, value < 1 else { return value }
+            let t = (value - sky) / range
+            return sky + range * t / (1 - strength * (1 - t))
+        }
     }
 
     /// The line's own black point: (x − b) / (1 − b), nothing below b.
@@ -640,22 +781,25 @@ enum NBNOp {
         return Par.fill(x.count) { i in max(0, (x[i] - b) * inv) }
     }
 
+    static func outputLineOrder(_ p: NBNParams, available: Set<Line>) -> String {
+        let palette = p.palette.supports(available) ? p.palette : .standard(for:available)
+        guard p.lightness == .off, p.scnr == 0,
+              !palette.usesSyntheticGreen || p.blendAmount == 0 else { return "MIXED" }
+        switch palette {
+        case .monoH: return "H"
+        case .monoS: return "S"
+        case .monoO: return "O"
+        default: return NBNInputLayout(palette.rawValue)?.code ?? "MIXED"
+        }
+    }
+
     static func apply(_ lines0: NBNLines, original: AstroImage?, _ p: NBNParams) -> AstroImage {
         let lines = lines0.prepared(for: p)
         let n = lines.width * lines.height
-        // the three line statistics (sorting) at the same time
-        let st = lineStats(lines)
-        let hS = st[0], sS = st[1], oS = st[2]
-        // Shadow point: 0 keeps the background level, 1 moves the black point to Hα's noise floor (median − 2.8σ).
-        let shadow = Float(min(1, max(0, p.shadowPoint)))
-        let black = shadow * max(0, hS.median - 2.8 * hS.sigma)
-        let lb = p.lineBlack.count == 3 ? p.lineBlack : [0, 0, 0]
-        let hN = cut(fit(lines.h, hS, to: hS, boost: 1, black: black), lb[1])
-        let sN = cut(fit(lines.s, sS, to: hS, boost: Float(p.siiBoost), black: black), lb[0])
-        let oN = cut(fit(lines.o, oS, to: hS, boost: Float(p.oiiiBoost), black: black), lb[2])
+        let (sN,hN,oN) = normalized(lines,p)
 
         var out = AstroImage(width: lines.width, height: lines.height, channels: 3)
-        var palette = p.palette
+        var palette = p.palette.supports(lines.available) ? p.palette : .standard(for:lines.available)
         // Ratio palette: a*, b* per pixel from the colour table (SHO when no table has been learned)
         var ratioA: [Float] = [], ratioB: [Float] = []
         if palette == .ratio {
@@ -707,6 +851,11 @@ enum NBNOp {
                     let O = op[i]
                     var r: Float, g: Float, b: Float
                     switch palette {
+                    case .soo: r = S; g = O; b = O
+                    case .shh: r = S; g = H; b = H
+                    case .monoH: r = H; g = H; b = H
+                    case .monoS: r = S; g = S; b = S
+                    case .monoO: r = O; g = O; b = O
                     case .sho: r = S; g = H; b = O
                     case .hoo: r = H; g = O; b = O
                     case .hso: r = H; g = S; b = O
@@ -770,9 +919,9 @@ enum NBNOp {
                             if useOrig, let q = orp {
                                 newL = ColorMath.lab(q[i], q[n + i], q[2 * n + i], gamma: true).0
                             }
-                        case .ha: newL = ColorMath.lightness(gray: rh[i], gamma: true)
-                        case .sii: newL = ColorMath.lightness(gray: rs[i], gamma: true)
-                        case .oiii: newL = ColorMath.lightness(gray: ro[i], gamma: true)
+                        case .ha: if lines.available.contains(.H) { newL = ColorMath.lightness(gray: rh[i], gamma: true) }
+                        case .sii: if lines.available.contains(.S) { newL = ColorMath.lightness(gray: rs[i], gamma: true) }
+                        case .oiii: if lines.available.contains(.O) { newL = ColorMath.lightness(gray: ro[i], gamma: true) }
                         case .mix: newL = ColorMath.lightness(gray: clamp01(lm[0] * rs[i] + lm[1] * rh[i] + lm[2] * ro[i]), gamma: true)
                         }
                         if newL >= 0 {

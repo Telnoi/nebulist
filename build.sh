@@ -85,6 +85,8 @@ fi
 
 cp Info.plist "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
+if [ -f Resources/SignatureSky.json ]; then cp Resources/SignatureSky.json "$APP/Contents/Resources/"; fi
+cp Resources/FinalTouch.rgb "$APP/Contents/Resources/"
 # the licence and the credits travel with the app
 for f in LICENSE THIRD_PARTY_NOTICES.md README.md; do
   if [ -f "$f" ]; then cp "$f" "$APP/Contents/Resources/$f"; fi

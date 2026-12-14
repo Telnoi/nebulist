@@ -120,18 +120,6 @@ struct ProcessingCanvas: View {
                         }
                     }
                 }
-                if let b = proc.busy {
-                    VStack {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(b).font(.callout)
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(10)
-                        Spacer()
-                    }
-                }
                 GeometryReader { geo in
                     Color.clear
                         .onAppear { areaSize = geo.size }
@@ -139,6 +127,8 @@ struct ProcessingCanvas: View {
                 }
                 .allowsHitTesting(false)
             }
+            .processingOverlay(proc.busy != nil || loading || proc.pendingCount > 0,
+                               detail: proc.busy, cancellableJob: proc.busy != nil)
         }
         .task(id: renderKey) { await reload() }
         .task(id: scopeKey) { await reloadScope() }
@@ -381,14 +371,18 @@ struct ProcessingTools: View {
     /// The order of the tools in the list (kept between launches).
     @AppStorage("processingToolOrder") private var toolOrderText = ""
 
-    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "residue", "nxt", "match"]
+    static let toolIDs = ["nbn", "curves", "vectra", "lct", "scnr", "residue", "finalTouch", "nxt", "lut", "match"]
 
     /// The saved order, with tools added in a newer version appended and unknown ones dropped.
     private var toolOrder: Binding<[String]> {
         Binding<[String]>(
             get: { () -> [String] in
                 var list = toolOrderText.split(separator: ",").map(String.init).filter { Self.toolIDs.contains($0) }
-                for id in Self.toolIDs where !list.contains(id) { list.append(id) }
+                for id in Self.toolIDs where !list.contains(id) {
+                    if id == "finalTouch", let index = list.firstIndex(of: "residue") {
+                        list.insert(id, at: index + 1)
+                    } else { list.append(id) }
+                }
                 return list
             },
             set: { (v: [String]) in toolOrderText = v.joined(separator: ",") })
@@ -412,9 +406,15 @@ struct ProcessingTools: View {
         case "scnr":
             ToolButton(title: LS("Green Cast Removal"), detail: LS("SCNR: takes out a green tint, keeps the other colours"),
                        icon: "leaf") { openWindow(id: ProcDialog.scnr.rawValue) }
+        case "finalTouch":
+            ToolButton(title: "Finaltouch", detail: LS("Vibrance, brightness and contrast, and colour balance"),
+                       icon: "slider.horizontal.3") { openWindow(id: ProcDialog.finalTouch.rawValue) }
         case "residue":
             ToolButton(title: LS("Retouch"), detail: LS("Heal spots, remove star halos, fill areas, clone and smooth with brushes, matched to the surrounding nebulosity"),
                        icon: "bandage") { openWindow(id: ProcDialog.residue.rawValue) }
+        case "lut":
+            ToolButton(title: LS("Color LUT"), detail: LS("Apply a 3D .cube color grade"),
+                       icon: "cube") { openWindow(id: ProcDialog.lut.rawValue) }
         case "nxt":
             ToolButton(title: LS("Noise Reduction"), detail: LS("NoiseXTerminator on the current image; repeat as often as needed"),
                        icon: "wand.and.stars") { openWindow(id: ProcDialog.nxt.rawValue) }
@@ -640,6 +640,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     let controls: Controls
     /// Optional strip above the preview (e.g. NarrowbandNormalization's palette thumbnails).
     var header: AnyView? = nil
+    var cancellablePreview = false
     /// The "Show clipping" switch (Curves, Local Contrast & Texture).
     var clipping: Binding<Bool>? = nil
     /// While true, a click on the preview reports the spot (0…1 of the image, from the top left).
@@ -668,6 +669,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     /// the image it is worked out on.
     var selection: Binding<SelectionMask>? = nil
     var selectionImage: AstroImage? = nil
+    var rectangleOnly = false
     @State private var selTool: SelectionTool = .none
     /// The outline being drawn (image proportions).
     @State private var draft: [CGPoint] = []
@@ -817,10 +819,11 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
         return c
     }
 
-    func selecting(_ binding: Binding<SelectionMask>, image: AstroImage?) -> Self {
+    func selecting(_ binding: Binding<SelectionMask>, image: AstroImage?, rectangleOnly: Bool = false) -> Self {
         var c = self
         c.selection = binding
         c.selectionImage = image
+        c.rectangleOnly = rectangleOnly
         return c
     }
 
@@ -920,6 +923,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     private func cursor(for flags: NSEvent.ModifierFlags) -> NSCursor {
         if brushActive { return .crosshair }
         if drawsByDragging || selTool == .magicFill {
+            if rectangleOnly { return .crosshair }
             if flags.contains(.shift) { return SelectionCursor.add }
             if hasSelection && (flags.contains(.control) || flags.contains(.option)) { return SelectionCursor.subtract }
             return .crosshair
@@ -945,7 +949,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             draft = []
             lastSeed = nil
             let f = NSEvent.modifierFlags
-            selMode = f.contains(.shift) ? .add : (f.contains(.control) || f.contains(.option) ? .subtract : .replace)
+            selMode = rectangleOnly ? .replace : f.contains(.shift) ? .add : (f.contains(.control) || f.contains(.option) ? .subtract : .replace)
             magicPending = true
             return drawsByDragging || selTool == .magicFill
         case .drag:
@@ -1209,6 +1213,7 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
     @ViewBuilder private var selectionBar: some View {
         if let selection {
             SelectionToolbar(selection: selection, tool: $selTool, hidden: selHidden && hasSelection,
+                             rectangleOnly: rectangleOnly,
                              accessory: selectionAccessory, brushTools: brushBar?.tools ?? [],
                              activeBrush: brushBar?.active, brushControls: brushBar?.controls, brushInfo: brushBar?.info)
             Divider()
@@ -1263,10 +1268,11 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
          afterLabel: String = "Preview", tool: ProcDialog, applying: Bool,
          onUndo: @escaping () -> Void, onRedo: @escaping () -> Void,
          onReset: @escaping () -> Void, onApply: @escaping () -> Void, header: AnyView? = nil,
-         clipping: Binding<Bool>? = nil,
+         clipping: Binding<Bool>? = nil, cancellablePreview: Bool = false,
          @ViewBuilder overlay: () -> Overlay, @ViewBuilder controls: () -> Controls) {
         self.header = header
         self.clipping = clipping
+        self.cancellablePreview = cancellablePreview
         self.title = title
         self.subtitle = subtitle
         self.before = before
@@ -1305,8 +1311,6 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                     if let img = (showBefore ? before : after) ?? before {
                         // one view for Fit and zoom (drawn by the graphics chip): leaving Fit never swaps it
                         zoomView(img)
-                    } else {
-                        ProgressView()
                     }
                     GeometryReader { geo in
                         Color.clear
@@ -1323,13 +1327,14 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                                 .background(Color.black.opacity(0.6), in: Capsule())
                                 .foregroundStyle(.white)
                             Spacer()
-                            if computing { ProgressView().controlSize(.small) }
                         }
                         Spacer()
                     }
                     .padding(10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .processingOverlay(computing || applying || before == nil, detail: applying ? proc.busy : nil,
+                                   cancellableJob: applying || (computing && cancellablePreview))
                 .clipped()
                 .onHover { overPreview = $0 }
               }
@@ -1373,10 +1378,6 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
                 .layoutPriority(1)
                 .disabled(before == nil)
                 Spacer()
-                if applying {
-                    ProgressView().controlSize(.small)
-                    Text(LS("Applying…")).foregroundStyle(.secondary)
-                }
                 Button(action: onUndo) {
                     Label(LS("Undo"), systemImage: "arrow.uturn.backward")
                 }
@@ -1433,7 +1434,10 @@ struct ToolDialogFrame<Overlay: View, Controls: View>: View {
             if pickActive { onPickCancel?() }
         }
         .task(id: selectionKey) { await refreshSelection() }
-        .onAppear { proc.beginSession(tool) }
+        .onAppear {
+            if rectangleOnly { selTool = .rectangle }
+            proc.beginSession(tool)
+        }
         .onDisappear {
             // The window closing ends this round of edits: its actions can no longer be undone here;
             // write the results to disk and free memory.
@@ -1626,14 +1630,34 @@ struct NBNDialog: View {
                         tool: .nbn, applying: applying,
                         onUndo: { history { await proc.undo(.nbn); return true } },
                         onRedo: { history { await proc.redo(.nbn); return true } },
-                        onReset: { p = NBNParams() },
+                        onReset: {
+                            let input = p.inputLayout
+                            p = NBNParams()
+                            p.inputLayout = input
+                            if let lines { p.palette = .standard(for:lines.available) }
+                        },
                         onApply: {
+                            guard lines != nil else { return }
                             let params = p
                             let q = quick?.key == RevKey(params: p, rev: baseRev) ? quick?.image : nil
                             history { await proc.apply(.nbn(params), preview: q) }
                         }, header: AnyView(paletteStrip)) {
             EmptyView()
         } controls: {
+            if !proc.usesLineFiles && !proc.colourImage {
+                Picker("Input line order",selection:$p.inputLayout) {
+                    Text(proc.inputLineOrder.map { "Detected \($0)" } ?? "Choose input order…").tag(nil as String?)
+                    ForEach(NBNInputLayout.choices,id:\.self) { code in Text(code).tag(Optional(code)) }
+                }
+                .info("Physical line order in the loaded image. HOO means red is Hα and green/blue are O III. The palette below controls the output.")
+                if lines == nil, p.inputLayout == nil, proc.inputLineOrder == nil {
+                    Text("Choose the input line order to load the narrowband channels.")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if lines == nil, p.inputLayout != nil {
+                    Text("Choose an input layout that matches the loaded image.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack(spacing: 8) {
                 Text(LS("Palette:")).frame(width: 130, alignment: .trailing)
                 Text(LS(p.palette.rawValue)).font(.headline)
@@ -1740,6 +1764,9 @@ struct NBNDialog: View {
             GroupBox(LS("Channel controls")) {
                 VStack(alignment: .leading, spacing: 8) {
                     ValueRow(label: "SCNR:", value: $p.scnr, range: 0...1)
+                    ValueRow(label: "Hα midtone boost:", value: $p.haMidtoneBoost, range: 0...1,
+                             help: LS("Brightens hydrogen nebulosity above the Hα background before mixing the palette. The Hα sky and white point stay fixed. In HOO, this lifts the red signal while leaving the O III input alone."))
+                        .disabled(lines?.available.contains(.H) != true)
                     ValueRow(label: "OIII boost:", value: $p.oiiiBoost, range: 0.25...4)
                     ValueRow(label: "SII boost:", value: $p.siiBoost, range: 0.25...4)
                 }
@@ -1786,9 +1813,18 @@ struct NBNDialog: View {
             if pipe.hoOnly && !p.palette.usesSyntheticGreen && !proc.everApplied(.nbn) { p.palette = .hoo }
         }
         .onDisappear { before = nil; after = nil; quick = nil }   // release the kept images when the tool closes
-        .task {
-            lines = await proc.previewLines()
-            await loadBase()
+        .task { await loadBase() }
+        .task(id:p.inputLayout) {
+            let input = p.inputLayout
+            lines = nil
+            after = nil
+            quick = nil
+            thumbs = [:]
+            let loaded = await proc.previewLines(inputLayout:input)
+            guard !Task.isCancelled else { return }
+            if let loaded, !p.palette.supports(loaded.available) { p.palette = .standard(for:loaded.available) }
+            lines = loaded
+            baseRev += 1
         }
         .task(id: RevKey(params: thumbKey, rev: baseRev)) {
             guard let lines, baseRev > 0 else { return }
@@ -1796,10 +1832,10 @@ struct NBNDialog: View {
             if Task.isCancelled { return }
             thumbsBusy = true
             let base = p
-            let small = lines.downsampled(maxSide: 220).withStats()
+            let small = lines.downsampled(maxSide: 220)
             let smallOrig: AstroImage? = original.map { Preview.downsample($0, maxSide: 220) }
             let made = await Task.detached { () -> [(NBNPalette, AstroImage)] in
-                NBNPalette.allCases.map { pal -> (NBNPalette, AstroImage) in
+                NBNPalette.allCases.filter { $0.supports(lines.available) }.map { pal -> (NBNPalette, AstroImage) in
                     var q = base; q.palette = pal
                     let o: AstroImage? = (smallOrig?.width == small.width && smallOrig?.height == small.height) ? smallOrig : nil
                     return (pal, NBNOp.apply(small, original: o, q))
@@ -1829,7 +1865,7 @@ struct NBNDialog: View {
     private var paletteStrip: some View {
         let cols: [GridItem] = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
         return LazyVGrid(columns: cols, spacing: 6) {
-            ForEach(NBNPalette.allCases) { pal in
+            ForEach(NBNPalette.allCases.filter { pal in lines.map { pal.supports($0.available) } ?? ![.soo,.shh,.monoH,.monoS,.monoO].contains(pal) }) { pal in
                 paletteCell(pal)
             }
         }
@@ -1846,7 +1882,7 @@ struct NBNDialog: View {
                     if let cg = thumbs[pal] {
                         Image(decorative: cg, scale: 1).resizable().aspectRatio(contentMode: .fill)
                     } else {
-                        ProgressView().controlSize(.small)
+                        Image(systemName: "photo").foregroundStyle(.secondary)
                     }
                 }
                 .frame(height: 58)
@@ -3180,6 +3216,7 @@ struct NXTDialog: View {
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @State private var settings = RCSettings()
+    @State private var selection = SelectionMask()
     @State private var extra = ""
     @State private var base: AstroImage?
     @State private var before: CGImage?
@@ -3204,22 +3241,27 @@ struct NXTDialog: View {
         return RCLogic.arguments(product: product, settings: settings) + Tools.splitArgs(extra)
     }
 
-    private var currentKey: String { args.joined(separator: " ") + "|\(previewSide)" }
+    private var region: NoiseReduction.Region? {
+        selection.parts.first.flatMap { NoiseReduction.Region($0) }
+    }
+
+    private var currentKey: String {
+        args.joined(separator: " ") + "|" + (region.map { "\($0)" } ?? "\(previewSide)")
+    }
 
     var body: some View {
         ToolDialogFrame(title: LS("Noise Reduction"), subtitle: LS("NoiseXTerminator"),
                         before: before, after: after, computing: running,
-                        afterLabel: previewKey == nil ? LS("Original (no preview yet)")
-                            : (previewKey == currentKey ? LS("Preview") : LS("Preview (older settings)")),
+                        afterLabel: previewKey == nil ? LS("Original (no preview yet)") : LS("Preview"),
                         tool: .nxt, applying: applying,
                         onUndo: { history { await proc.undo(.nxt); return true } },
                         onRedo: { history { await proc.redo(.nxt); return true } },
                         onReset: { settings = RCSettings(); extra = "" },
                         onApply: {
                             stopPreview()
-                            let op = ToolOp.nxt(args, pipe.settings.tools.rcAstro)
+                            let op = ToolOp.nxt(args, pipe.settings.tools.rcAstro, region)
                             history { await proc.apply(op) }
-                        }) {
+                        }, cancellablePreview: true) {
             EmptyView()
         } controls: {
             previewBar
@@ -3228,10 +3270,15 @@ struct NXTDialog: View {
             }
             .formStyle(.grouped)
             .frame(minHeight: 420)
-            Text(LS("Nothing runs while the preview is paused. Press Play: NoiseXTerminator then works on a reduced copy at the preview size, and runs again whenever you change a setting, until you press Pause. Esc stops a run and pauses. Apply runs it on the full image; you can apply it again on the result as often as needed."))
+            Text(LS("Draw a rectangle and press Run selection to preview that area at native resolution. Apply commits the selection. With no selection, Run previews a reduced copy and Apply denoises the full image."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .selecting($selection, image: base, rectangleOnly: true)
+        .onChange(of: selection) { _ in
+            live = false
+            stopPreview()
         }
         .onAppear {
             settings = pipe.settings.nxt
@@ -3247,7 +3294,7 @@ struct NXTDialog: View {
         }
         // while playing: run again shortly after a change (a run in progress is replaced)
         .task(id: "\(live)|\(currentKey)|\(baseRev)|\(applying)|\(base != nil)") {
-            guard live else { stopPreview(); return }
+            guard live else { return }
             guard base != nil, !applying, previewKey != currentKey else { return }
             try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
@@ -3260,31 +3307,27 @@ struct NXTDialog: View {
         HStack(spacing: 8) {
             Button {
                 live.toggle()
+                if !live { stopPreview() }
             } label: {
-                Label(live ? LS("Pause") : LS("Run"), systemImage: live ? "pause.fill" : "play.fill")
+                Label(live ? LS("Pause") : (region == nil ? LS("Run") : LS("Run selection")),
+                      systemImage: live ? "pause.fill" : "play.fill")
                     .frame(minWidth: 70)
             }
             .buttonStyle(.borderedProminent)
             .tint(live ? .orange : .accentColor)
             .disabled(base == nil || (!live && (applying || proc.busy != nil)))
-            .help(LS("Run: the preview runs now and again after every change of a setting. Pause: nothing runs (the default). Esc stops a run and pauses."))
-            if running {
-                ProgressView().controlSize(.small)
-                Text(LS("Updating… (Esc stops)")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            } else {
-                Text(live ? LS("Live") : LS("Paused")).font(.caption).foregroundStyle(.secondary)
-            }
+            .help(region != nil ? LS("Run previews the selected area at native resolution and refreshes it when settings change. Pause stops the preview.")
+                                : LS("Run starts the live preview. Pause or press Esc to stop."))
+            Text(live ? LS("Live") : LS("Paused")).font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
-        Picker(LS("Preview size"), selection: $previewSide) {
-            Text(LS("Low (1024 px, fastest)")).tag(1024)
-            Text(LS("Medium (1536 px)")).tag(1536)
-            Text(LS("High (2048 px)")).tag(2048)
-        }
-        .help(LS("How large the copy is that the preview runs on. Smaller runs much faster. A smaller copy has less visible noise than the full image, so judge the final strength on a larger preview or after Apply."))
-        if previewKey != nil && previewKey != currentKey && !running && !live {
-            Text(LS("The settings have changed since this preview: press Play to see them."))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if region == nil {
+            Picker(LS("Preview size"), selection: $previewSide) {
+                Text(LS("Low (1024 px, fastest)")).tag(1024)
+                Text(LS("Medium (1536 px)")).tag(1536)
+                Text(LS("High (2048 px)")).tag(2048)
+            }
+            .help(LS("How large the copy is that the preview runs on. Smaller runs much faster. A smaller copy has less visible noise than the full image, so judge the final strength on a larger preview or after Apply."))
         }
         if let e = previewError {
             Text(e).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -3295,6 +3338,7 @@ struct NXTDialog: View {
         guard let b = base else { return }
         previewTask?.cancel()   // a newer run replaces one in progress
         let a = args, path = pipe.settings.tools.rcAstro, side = previewSide, key = currentKey
+        let region = region
         previewError = nil
         running = true
         runID += 1
@@ -3307,15 +3351,17 @@ struct NXTDialog: View {
             }
             do {
                 let small = await Task.detached { () -> AstroImage in
-                    max(b.width, b.height) > side ? Preview.downsample(b, maxSide: side) : b
+                    region == nil && max(b.width, b.height) > side ? Preview.downsample(b, maxSide: side) : b
                 }.value
                 if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
                 if Task.isCancelled { return }
                 // awaited in this task, so stopping it (Esc) stops NoiseXTerminator too
-                let img = try await NoiseReduction.run(small, args: a, toolPath: path)
+                let img = try await NoiseReduction.run(small, args: a, toolPath: path, region: region)
                 if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
                 if Task.isCancelled || runID != id { return }
-                after = await renderPlain(img)
+                let rendered = await renderPlain(img)
+                guard !Task.isCancelled, runID == id, currentKey == key else { return }
+                after = rendered
                 previewKey = key
             } catch {
                 if job.cancelled { live = false; previewError = LS("Preview stopped."); return }
@@ -3337,7 +3383,7 @@ struct NXTDialog: View {
         // "Original" is the image as it was when this tool was opened, whatever has been applied since;
         // it is kept while this window is open.
         if before == nil { before = await renderPlain(base) }
-        after = before
+        after = await renderPlain(base)
         previewKey = nil
         baseRev += 1
     }

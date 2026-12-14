@@ -144,11 +144,15 @@ final class Processor: ObservableObject {
     func canRedo(_ tool: ProcDialog) -> Bool { busy == nil && !redoable(tool).isEmpty }
     var imageSize: CGSize? { full.map { CGSize(width: $0.width, height: $0.height) } }
 
+    var inputLineOrder: String? {
+        guard let baseImage, let baseURL else { return nil }
+        return NBNInputLayout.detect(header:baseImage.header,url:baseURL)?.code
+    }
+
     var lineSourceText: String {
-        if colourImage { return LS("Not for broadband colour: its channels are red, green and blue light, not S, H and O lines.") }
-        return usesLineFiles
-            ? LS("Uses the S, H and O images from “Generate S, H, O”.")
-            : LS("Uses the channels of the loaded image (R = S, G = H, B = O).")
+        if colourImage { return LS("NarrowbandNormalization requires emission-line data.") }
+        if usesLineFiles { return LS("Uses the available images from “Generate S, H, O”.") }
+        return LS("Uses the emission lines mapped to the loaded image’s channels.")
     }
 
     // MARK: Loading
@@ -186,33 +190,32 @@ final class Processor: ObservableObject {
             await open(url, workDir: pipe.workDir, lines: nil)
             return
         }
-        // The starless, stretched lines. A missing line is stood in for by another (no S: H, as palettes
-        // such as HOO do not use S; mono: the one line for all three).
-        func line(_ l: String) -> URL? { pipe.output(.starRemoval, l) }
-        let lines = [line("S") ?? line("H") ?? line("O"),
-                     line("H") ?? line("S") ?? line("O"),
-                     line("O") ?? line("H") ?? line("S")].compactMap { $0 }
-        await open(url, workDir: pipe.workDir, lines: lines.count == 3 ? lines : Self.findLines(in: pipe.workDir))
+        let lines = pipe.narrowLines.compactMap { pipe.output(.starRemoval,$0.rawValue) }
+        await open(url, workDir:pipe.workDir, lines:lines.isEmpty ? Self.findLines(in:pipe.workDir) : lines)
     }
 
-    /// Opens any FITS file; looks for S, H, O files in a "DracoSHO work" folder next to it.
+    /// A separately opened image uses its own metadata or explicit input mapping.
     func openFile(_ url: URL, pipe: Pipeline) async {
-        let local = url.deletingLastPathComponent().appendingPathComponent("DracoSHO work", isDirectory: true)
-        let work = FileManager.default.fileExists(atPath: local.path) ? local : pipe.workDir
+        if let combined = pipe.output(.combine,"SHO") ?? pipe.finalFile,
+           combined.standardizedFileURL.path == url.standardizedFileURL.path {
+            await loadCombined(from:pipe)
+            return
+        }
+        let local = url.deletingLastPathComponent().appendingPathComponent("DracoSHO work",isDirectory:true)
+        let work = FileManager.default.fileExists(atPath:local.path) ? local : pipe.workDir
         colourImage = false
-        await open(url, workDir: work, lines: Self.findLines(in: work))
+        await open(url,workDir:work,lines:nil)
     }
 
     static func findLines(in work: URL?) -> [URL]? {
         guard let work else { return nil }
-        // starless lines, else the stretched lines (stars kept), else the names of older versions
-        for names in [["07_starless_S.fits", "07_starless_H.fits", "07_starless_O.fits"],
-                      ["06_stretch_S.fits", "06_stretch_H.fits", "06_stretch_O.fits"],
-                      ["07_S.fits", "07_H.fits", "07_O.fits"]] {
-            let urls = names.map { work.appendingPathComponent($0) }
-            if urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) { return urls }
+        var best: [URL] = []
+        for prefix in ["07_starless_", "06_stretch_", "07_"] {
+            let found = ["S","H","O"].map { work.appendingPathComponent(prefix+$0+".fits") }
+                .filter { FileManager.default.fileExists(atPath:$0.path) }
+            if found.count > best.count { best = found }
         }
-        return nil
+        return best.isEmpty ? nil : best
     }
 
     private func open(_ url: URL, workDir: URL?, lines: [URL]?) async {
@@ -221,7 +224,10 @@ final class Processor: ObservableObject {
         do {
             let img = try await Task.detached { try FITS.read(url) }.value
             var matching: [URL]? = nil
-            if let lines, let d = FITS.dimensions(lines[0]), d.0 == img.width, d.1 == img.height {
+            if let lines, !lines.isEmpty, lines.allSatisfy({ url in
+                guard let d = FITS.dimensions(url) else { return false }
+                return d.0 == img.width && d.1 == img.height
+            }) {
                 matching = lines
             }
             let dir = (workDir ?? FileManager.default.temporaryDirectory.appendingPathComponent("DracoSHO", isDirectory: true))
@@ -229,6 +235,7 @@ final class Processor: ObservableObject {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             folder = dir
             sourceURL = url
+            nbn.inputLayout = nil
             lineURLs = matching
             usesLineFiles = matching != nil
             lineCache = nil
@@ -285,30 +292,26 @@ final class Processor: ObservableObject {
     }
 
     /// S, H and O at full resolution (read from disk only the first time).
-    func linesFull() async -> NBNLines? {
+    func linesFull(inputLayout: String? = nil) async -> NBNLines? {
         if colourImage { return nil }
-        if let f = fullLines { return f }
+        if inputLayout == nil, let f = fullLines { return f }
         guard let baseURL else { return nil }
-        let urls = lineURLs
-        let base = baseImage
-        let lines = try? await Task.detached { () -> NBNLines in
-            // Without separate line files the lines are the step-9 image's channels, already in memory.
-            if urls == nil, let b = base, b.channels >= 3 {
-                return NBNLines(h: b.plane(1), s: b.plane(0), o: b.plane(2), width: b.width, height: b.height).withStats()
-            }
-            return try NBNOp.loadLines(urls, baseURL: baseURL).withStats()
+        let urls = lineURLs, base = baseImage
+        let lines = try? await Task.detached {
+            try NBNOp.loadLines(urls,baseURL:baseURL,image:base,inputLayout:inputLayout).withStats()
         }.value
-        fullLines = lines
+        if inputLayout == nil, self.baseURL == baseURL { fullLines = lines }
         return lines
     }
 
-    /// S, H and O at dialog-preview size.
-    func previewLines() async -> NBNLines? {
-        if let c = lineCache { return c }
-        guard let full = await linesFull() else { return nil }
+    /// S, H and O at dialog-preview size, using the same normalization statistics as Apply.
+    func previewLines(inputLayout: String? = nil) async -> NBNLines? {
+        if inputLayout == nil, let c = lineCache { return c }
+        let base = baseURL
+        guard let full = await linesFull(inputLayout:inputLayout) else { return nil }
         let side = kDialogSide
-        let lines = await Task.detached { full.downsampled(maxSide: side).withStats() }.value
-        lineCache = lines
+        let lines = await Task.detached { full.downsampled(maxSide:side) }.value
+        if inputLayout == nil, baseURL == base { lineCache = lines }
         return lines
     }
 
@@ -340,20 +343,28 @@ final class Processor: ObservableObject {
         var r: AstroImage
         switch op {
         case .nbn(let p):
-            let lines = try memLines ?? NBNOp.loadLines(lineURLs, baseURL: baseURL)
-            r = NBNOp.apply(lines, original: cur, p)
+            let cached = p.inputLayout == nil ? memLines : nil
+            let lines = try cached ?? NBNOp.loadLines(lineURLs,baseURL:baseURL,inputLayout:p.inputLayout)
+            r = NBNOp.apply(lines, original:cur, p)
+            r.header = cur.header.filter { !$0.hasPrefix("NEBNBMAP") }
+            let order = NBNOp.outputLineOrder(p,available:lines.available)
+            r.header.append(FITS.card("NEBNBMAP","'\(order)'","emission line order"))
+            return r
         case .curves(let p):
             r = CurvesOp.apply(cur, p)
         case .vectra(let p):
             r = VectraOp.apply(cur, p)
         case .lct(let p):
             r = LocalContrastOp.apply(cur, p)
+        case .lut(let lut, let amount):
+            r = lut.apply(cur, amount: amount)
         case .scnr(let p):
             r = SCNROp.apply(cur, p)
+        case .finalTouch(let p): r = FinalTouch.apply(cur, p)
         case .residue(let p):
             r = ResidueOp.apply(cur, p)
-        case .nxt(let args, let toolPath):
-            r = try await NoiseReduction.run(cur, args: args, toolPath: toolPath)
+        case .nxt(let args, let toolPath, let region):
+            r = try await NoiseReduction.run(cur, args: args, toolPath: toolPath, region: region)
         }
         r.header = cur.header
         return r
@@ -397,7 +408,7 @@ final class Processor: ObservableObject {
         case .lct(let p): lct = p
         case .scnr(let p): scnr = p
         case .residue(let p): residue = p
-        case .nxt: break
+        case .nxt, .lut, .finalTouch: break
         }
     }
 
@@ -916,6 +927,7 @@ final class Processor: ObservableObject {
     /// new actions are written next to them.
     /// Steps without a file (only their settings were saved) are computed again when needed.
     func restoreProject(base: URL, lines: [URL]?, steps saved: [(ToolOp, URL?)], folder dir: URL) async {
+        colourImage = false
         await open(base, workDir: dir, lines: lines)
         guard !saved.isEmpty, full != nil else { return }
         let procDir = dir.appendingPathComponent("Processing", isDirectory: true)
@@ -986,7 +998,7 @@ struct ReadyKey<P: Equatable>: Equatable {
 // MARK: - Processing step
 
 enum ProcDialog: String, Identifiable {
-    case nbn, curves, vectra, lct, scnr, residue, nxt
+    case nbn, curves, vectra, lct, scnr, residue, finalTouch, nxt, lut
     var id: String { rawValue }
 
     /// The English name: kept for file names, recipes and the help texts.
@@ -997,8 +1009,10 @@ enum ProcDialog: String, Identifiable {
         case .vectra: return "Vector Color Grading"
         case .lct: return "Local Contrast & Texture"
         case .scnr: return "Green Cast Removal"
+        case .finalTouch: return "Finaltouch"
         case .residue: return "Retouch"
         case .nxt: return "Noise Reduction"
+        case .lut: return "Color LUT"
         }
     }
 
@@ -1016,9 +1030,11 @@ enum ToolOp: Codable {
     /// Green cast removal (SCNR).
     case scnr(SCNRParams)
     /// Star residue removal (and other small blemishes).
+    case finalTouch(FinalTouchParams)
     case residue(ResidueParams)
     /// NoiseXTerminator with its command-line options and the rc-astro path.
-    case nxt([String], String)
+    case nxt([String], String, NoiseReduction.Region? = nil)
+    case lut(ColorLUT, Double)
 
     var tool: ProcDialog {
         switch self {
@@ -1027,8 +1043,10 @@ enum ToolOp: Codable {
         case .vectra: return .vectra
         case .lct: return .lct
         case .scnr: return .scnr
+        case .finalTouch: return .finalTouch
         case .residue: return .residue
         case .nxt: return .nxt
+        case .lut: return .lut
         }
     }
 
@@ -1037,6 +1055,7 @@ enum ToolOp: Codable {
         switch self {
         case .nbn(let p):
             return String(format: "%@, OIII %.2f, SII %.2f, shadow %.2f", p.palette.rawValue, p.oiiiBoost, p.siiBoost, p.shadowPoint)
+                + (p.haMidtoneBoost > 0 ? String(format: ", Hα midtones %.2f", p.haMidtoneBoost) : "")
         case .curves(let p):
             let changed = CurveDomain.allCases.filter { !p.isIdentity($0) }.map(\.rawValue)
             var text = changed.isEmpty ? "no curve change" : changed.joined(separator: ", ")
@@ -1078,10 +1097,14 @@ enum ToolOp: Codable {
                 + (p.selection.isEmpty ? "" : " (" + p.selection.label + ")")
         case .scnr(let p):
             return p.summary
+        case .finalTouch(let p): return p.summary
         case .residue(let p):
             return LS("Retouch: {0}", p.summary)
-        case .nxt(let args, _):
-            return args.isEmpty ? "NoiseXTerminator, default settings" : "NoiseXTerminator " + args.joined(separator: " ")
+        case .lut(let lut, let amount):
+            return "\(lut.name) · \(Int((amount * 100).rounded()))%"
+        case .nxt(let args, _, let region):
+            let settings = args.isEmpty ? "NoiseXTerminator, default settings" : "NoiseXTerminator " + args.joined(separator: " ")
+            return region == nil ? settings : settings + " (" + LS("rectangle selection") + ")"
         }
     }
 }
@@ -1090,6 +1113,55 @@ enum ToolOp: Codable {
 // MARK: - Noise reduction (NoiseXTerminator)
 
 enum NoiseReduction {
+    /// The selection is relative to the image, so zoom and preview size do not affect the crop.
+    struct Region: Codable, Equatable {
+        let start: CGPoint
+        let end: CGPoint
+
+        init?(_ part: SelectionPart) {
+            guard part.shape == .rectangle, part.points.count == 2, !part.subtract else { return nil }
+            start = part.points[0]
+            end = part.points[1]
+        }
+
+        func bounds(width: Int, height: Int) -> (x: Range<Int>, y: Range<Int>) {
+            func pixels(_ a: CGFloat, _ b: CGFloat, _ count: Int) -> Range<Int> {
+                let first = min(count - 1, max(0, Int(ceil(min(a, b) * CGFloat(count) - 0.5))))
+                let end = min(count, max(first + 1, Int(ceil(max(a, b) * CGFloat(count) - 0.5))))
+                return first..<end
+            }
+            return (pixels(start.x, end.x, width), pixels(start.y, end.y, height))
+        }
+    }
+
+    static func run(_ img: AstroImage, args: [String], toolPath: String, region: Region?) async throws -> AstroImage {
+        guard let region else { return try await run(img, args: args, toolPath: toolPath) }
+        let bounds = region.bounds(width: img.width, height: img.height)
+        // Give the denoiser surrounding pixels for context, then copy only the selected pixels back.
+        let context = 64
+        let crop = CropRect(left: max(0, bounds.x.lowerBound - context),
+                            top: max(0, bounds.y.lowerBound - context),
+                            right: max(0, img.width - bounds.x.upperBound - context),
+                            bottom: max(0, img.height - bounds.y.upperBound - context))
+        let patch = await Task.detached { Crop.apply(img, crop) }.value
+        try Task.checkCancellation()
+        let denoised = try await run(patch, args: args, toolPath: toolPath)
+        try Task.checkCancellation()
+        return await Task.detached {
+            var result = img
+            for channel in 0..<img.channels {
+                for y in bounds.y {
+                    let source = channel * denoised.planeSize + (y - crop.top) * denoised.width
+                        + bounds.x.lowerBound - crop.left
+                    let destination = channel * img.planeSize + y * img.width + bounds.x.lowerBound
+                    result.pixels.replaceSubrange(destination..<(destination + bounds.x.count),
+                                                  with: denoised.pixels[source..<(source + bounds.x.count)])
+                }
+            }
+            return result
+        }.value
+    }
+
     /// Runs NoiseXTerminator on an image through the rc-astro command line.
     static func run(_ img: AstroImage, args: [String], toolPath: String) async throws -> AstroImage {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DracoSHO-nxt-\(UUID().uuidString)", isDirectory: true)

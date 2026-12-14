@@ -36,6 +36,7 @@ private struct ConeMap: NSViewRepresentable {
     var targetAllowed: Bool
     var horizon: Horizon
     var showHorizon: Bool
+    var tracedCoverage: [Bool]
 
     /// A fixed real-world radius (metres) for the cone, handles and treeline, so they are pinned to the ground
     /// and scale with the map as you zoom in and out, instead of staying a constant fraction of the view.
@@ -97,6 +98,16 @@ private struct ConeMap: NSViewRepresentable {
                 }
             }
         }
+        if showHorizon {
+            for az in stride(from: 0, to: 360, by: 3) where !tracedCoverage[az] {
+                let mark = MKPolyline(coordinates: [
+                    destination(center, bearing: Double(az) - 0.9, meters: radius * 0.98),
+                    destination(center, bearing: Double(az) + 0.9, meters: radius * 1.06)
+                ], count: 2)
+                mark.title = "unknownHorizon"
+                map.addOverlay(mark)
+            }
+        }
         if let az = targetAz {
             let line = MKPolyline(coordinates: [center, destination(center, bearing: az, meters: radius)], count: 2)
             line.title = "target"
@@ -107,20 +118,7 @@ private struct ConeMap: NSViewRepresentable {
     /// Contiguous runs of whole-degree azimuths that have a traced horizon sample, merging a run that wraps
     /// across north.
     private func tracedRuns() -> [(lo: Int, hi: Int)] {
-        var traced = (0..<360).map { horizon.altitudes[$0] >= 0 }
-        guard traced.contains(true) else { return [] }
-        // bridge the gaps between clicked points (the treeline is continuous where you traced, even when the
-        // clicks are far apart), but leave a genuinely large untraced arc alone, so the overlay still never
-        // invents a horizon across a direction you never traced
-        let maxGap = 45
-        var k = 0
-        while k < 360 {
-            if !traced[k] {
-                var j = k; while j < 360 && !traced[j] { j += 1 }
-                if k > 0 && j < 360 && (j - k) <= maxGap { for m in k..<j { traced[m] = true } }
-                k = j
-            } else { k += 1 }
-        }
+        let traced = tracedCoverage
         var runs: [(Int, Int)] = []
         var i = 0
         while i < 360 {
@@ -189,10 +187,13 @@ private struct ConeMap: NSViewRepresentable {
             if let line = overlay as? MKPolyline {
                 let r = MKPolylineRenderer(polyline: line)
                 switch line.title {
+                case "unknownHorizon":
+                    r.strokeColor = NSColor(srgbRed: 0.02, green: 0.27, blue: 0.12, alpha: 1)
+                    r.lineWidth = 4
                 case "horizon":
                     r.strokeColor = NSColor.systemGreen.withAlphaComponent(0.9); r.lineWidth = 2
                 case "traced":
-                    r.strokeColor = NSColor.systemOrange; r.lineWidth = 5
+                    r.strokeColor = NSColor.systemGreen; r.lineWidth = 3
                 default:   // the target ray
                     r.strokeColor = parent.targetAllowed ? NSColor.systemGreen : NSColor.systemRed; r.lineWidth = 3
                 }
@@ -258,7 +259,8 @@ struct ConePanel: View {
                 ConeMap(center: CLLocationCoordinate2D(latitude: settings.observer.latitude, longitude: settings.observer.longitude),
                         coneStart: $settings.coneStart, coneEnd: $settings.coneEnd,
                         regionMeters: regionMeters, targetAz: live?.az, targetAllowed: live?.ok ?? false,
-                        horizon: model.project.horizon, showHorizon: showHorizon)
+                        horizon: model.project.horizon, showHorizon: showHorizon,
+                        tracedCoverage: model.project.tracedCoverage)
                     .overlay(alignment: .bottomTrailing) { zoomBar }
                     .overlay(alignment: .topLeading) { caption }
                 Divider()
@@ -288,7 +290,7 @@ struct ConePanel: View {
             Text(LS("North is up. Drag the A and B handles to set the cone."))
             if showHorizon {
                 Label(LS("Green line: traced treeline (further out = higher)"), systemImage: "minus").foregroundStyle(.green)
-                Label(LS("Orange rim: directions you have traced"), systemImage: "minus").foregroundStyle(.orange)
+                Label(LS("Dark-green hatching: treeline unknown"), systemImage: "line.diagonal").foregroundStyle(Color(red: 0.18, green: 0.55, blue: 0.30))
             }
         }
         .font(.caption).padding(6).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
@@ -344,19 +346,9 @@ struct ConePanel: View {
                 Section { Text(LS("Pick a target in Tonight to see whether it is in the cone now.")).font(.callout).foregroundStyle(.secondary) } header: { Text(LS("Right now")) }
             }
             Section {
-                Toggle(isOn: $model.autoRun) { Text(LS("Start and stop automatically")) }
-                    .disabled(!client.connected)
-                Toggle(isOn: $settings.parkWhenDone) { Text(LS("Park the arm when the night's targets are done")) }
-                if model.autoRun {
-                    HStack {
-                        Circle().fill(model.shooting ? .green : .secondary).frame(width: 9, height: 9)
-                        Text(model.shooting ? LS("Capturing") : (model.shootStatus.isEmpty ? LS("Watching") : model.shootStatus))
-                        Spacer()
-                    }.font(.callout)
-                }
-            } header: { Text(LS("Automatic capture")) } footer: {
-                Text(LS("While on, the telescope starts when the target enters the cone and is clear of the trees, and stops when it leaves either — restarting if it comes back. Needs the telescope connected (Telescope tab). The start, stop, mosaic and rotation commands are unofficial and best-effort."))
+                Button(LS("Open Tonight schedule")) { model.panel = .planner }
             }
+
         }
     }
 

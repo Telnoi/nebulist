@@ -206,12 +206,16 @@ extension NSColor {
 enum SignatureRenderer {
     /// The signature drawn into an RGBA layer (premultiplied, 8 bit) the size of the image.
     static func layer(_ s: SignatureSpec, width w: Int, height h: Int) -> [UInt8]? {
+        rgbaLayer(width: w, height: h) { draw(s, in: $0, width: CGFloat(w), height: CGFloat(h)) }
+    }
+
+    static func rgbaLayer(width w: Int, height h: Int, draw: (CGContext) -> Void) -> [UInt8]? {
         var buf = [UInt8](repeating: 0, count: w * h * 4)
         let ok: Bool = buf.withUnsafeMutableBytes { raw -> Bool in
             guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            draw(s, in: ctx, width: CGFloat(w), height: CGFloat(h))
+            draw(ctx)
             return true
         }
         return ok ? buf : nil
@@ -438,8 +442,12 @@ enum SignatureRenderer {
 
     /// The image with the signature on it (0…1 floats, RGB).
     static func apply(_ s: SignatureSpec, to img: AstroImage) -> AstroImage {
+        guard let layer = layer(s, width: img.width, height: img.height) else { return img }
+        return composite(layer, over: img)
+    }
+
+    static func composite(_ layer: [UInt8], over img: AstroImage) -> AstroImage {
         let w = img.width, h = img.height, n = img.planeSize
-        guard let layer = layer(s, width: w, height: h) else { return img }
         var out = img
         if out.channels < 3 {
             out = AstroImage(width: w, height: h, channels: 3, pixels: img.pixels + img.pixels + img.pixels, header: img.header)
@@ -708,6 +716,81 @@ enum SignatureAI {
 
 // MARK: - Model
 
+/// Transforms the source bitmap directly into the fixed frame while the pointer moves.
+struct SignatureDragGeometry {
+    let source: CGImage
+    let crop: CGRect
+    let turnedSize: CGSize
+    let angle: Double
+    let scale: Double
+    let offset: CGSize
+}
+
+struct SignatureDragSurface {
+    let image: SignatureDragGeometry
+    let mark: CGImage?
+    let turn: Int
+    var sky: SignatureSkyOverlay? = nil
+
+    var outputSize: CGSize {
+        turn == 90 || turn == 270 ? CGSize(width: image.crop.height, height: image.crop.width) : image.crop.size
+    }
+
+    /// The caller's drawing context has its origin at the top left.
+    func draw(in ctx: CGContext, rect: CGRect, offset: CGSize) {
+        let size = outputSize, crop = image.crop
+        guard size.width > 0, size.height > 0 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: rect)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        ctx.fill(rect)
+        ctx.translateBy(x: rect.minX, y: rect.minY)
+        ctx.scaleBy(x: rect.width / size.width, y: rect.height / size.height)
+        ctx.saveGState()
+        switch turn {
+        case 90: ctx.translateBy(x: crop.height, y: 0)
+        case 180: ctx.translateBy(x: crop.width, y: crop.height)
+        case 270: ctx.translateBy(x: 0, y: crop.width)
+        default: break
+        }
+        ctx.rotate(by: CGFloat(turn) * .pi / 180)
+        ctx.saveGState()
+        ctx.interpolationQuality = .low
+        ctx.translateBy(x: crop.width / 2 + offset.width, y: crop.height / 2 + offset.height)
+        ctx.scaleBy(x: image.scale, y: image.scale)
+        ctx.translateBy(x: image.turnedSize.width / 2 - crop.midX, y: image.turnedSize.height / 2 - crop.midY)
+        ctx.rotate(by: CGFloat(image.angle) * .pi / 180)
+        let w = CGFloat(image.source.width), h = CGFloat(image.source.height)
+        drawBitmap(image.source, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), using: ctx)
+        ctx.restoreGState()
+        if let mark { drawBitmap(mark, in: CGRect(origin: .zero, size: crop.size), using: ctx) }
+        ctx.restoreGState()
+        sky?.draw(ctx, offset: offset)
+    }
+
+    private func drawBitmap(_ bitmap: CGImage, in rect: CGRect, using ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(bitmap, in: CGRect(origin: .zero, size: rect.size))
+        ctx.restoreGState()
+    }
+}
+
+/// Mouse-event state lives outside SwiftUI's view updates. Only the overlay is redrawn during a drag.
+private final class SignatureImageDrag {
+    var start: CGPoint?
+    var surface: SignatureDragSurface?
+    var initialOffset: CGSize = .zero
+    var offset: CGSize = .zero
+
+    func clear() {
+        start = nil
+        surface = nil
+    }
+}
+
 @MainActor
 final class SignatureModel: ObservableObject {
     static let shared = SignatureModel()
@@ -724,6 +807,191 @@ final class SignatureModel: ObservableObject {
     @Published private(set) var saved = false
     /// The frame of the finished picture (turned by any angle, cropped), applied before the signature.
     @Published var frame = FrameSpec()
+    @Published var skyStyle = SignatureSkyStyle()
+    @Published private(set) var skyStatus: String?
+    @Published private(set) var skyRevision = 0
+    @Published private(set) var gaiaStatus: String?
+    @Published private(set) var gaiaLoading = false
+    @Published private(set) var gaiaRetry = 0
+    private var gaiaFields: [SignatureGaiaField: [GaiaStar]] = [:]
+    private var gaiaRequest = 0
+
+    var gaiaPreviewField: SignatureGaiaField? {
+        guard skyStyle.enabled, skyStyle.stars, let solution = skySolutions[previewSkyKey],
+              let size = rawSize else { return nil }
+        return SignatureGaiaField(solution: solution, size: size)
+    }
+
+    private func catalogueStars(_ field: SignatureGaiaField, pipe: Pipeline) async throws -> [GaiaStar] {
+        if let stars = gaiaFields[field] { return stars }
+        let log: @Sendable (String) -> Void = { message in
+            Task { @MainActor in pipe.addLog(message) }
+        }
+        let stars = try await Jobs.run(LS("Looking up Gaia DR3 labels")) { try await field.stars(log: log) }
+        try Task.checkCancellation()
+        gaiaFields[field] = stars
+        return stars
+    }
+
+    var canRetryGaia: Bool {
+        guard let field = gaiaPreviewField else { return false }
+        return !gaiaLoading && gaiaFields[field] == nil
+    }
+
+    func retryGaia() { gaiaRetry += 1 }
+
+    func loadGaiaForPreview(pipe: Pipeline) async {
+        gaiaRequest += 1
+        let request = gaiaRequest
+        gaiaLoading = false
+        gaiaStatus = nil
+        guard let field = gaiaPreviewField else { return }
+        gaiaLoading = gaiaFields[field] == nil
+        defer { if gaiaRequest == request { gaiaLoading = false } }
+        do {
+            let stars = try await catalogueStars(field, pipe: pipe)
+            guard !Task.isCancelled, gaiaRequest == request, gaiaPreviewField == field else { return }
+            gaiaStatus = stars.isEmpty ? LS("No Gaia DR3 sources returned for this field.")
+                : LS("Gaia DR3 source designations ready.")
+            await renderPreview()
+        } catch {
+            guard !Task.isCancelled, gaiaRequest == request else { return }
+            gaiaStatus = LS("Gaia DR3 lookup failed: {0}", error.localizedDescription)
+        }
+    }
+
+    @Published private(set) var previewWork = 0
+    var solvingSky: Bool { skyStyle.enabled && skyStatus == LS("Plate solving…") }
+    var processingPreview: Bool { previewWork > 0 || busy != nil || solvingSky || gaiaLoading }
+    var processingDetail: String? { busy ?? (solvingSky ? skyStatus : (gaiaLoading ? LS("Looking up Gaia DR3 labels…") : nil)) }
+    private var skySolutions: [String: PlateSolution] = [:]
+    private var previewSkyKey = ""
+
+    private func skyKey(_ which: SignatureSource, proc: Processor, comp: StarComposerModel) -> String {
+        if which == .starless { return "starless|\(proc.revision)|\(comp.importedStarlessRevision)" }
+        return "\(comp.savedURL?.path ?? "")|\(comp.savedWith?.revision ?? -1)|\(comp.savedWith?.imported ?? -1)"
+    }
+
+    private func finalMatchesStarless(proc: Processor, comp: StarComposerModel) -> Bool {
+        comp.savedWith?.revision == proc.revision
+            && comp.savedWith?.imported == comp.importedStarlessRevision
+    }
+
+    private func existingSky(_ which: SignatureSource, proc: Processor, comp: StarComposerModel) -> PlateSolution? {
+        if let solved = skySolutions[skyKey(which, proc: proc, comp: comp)] { return solved }
+        if which == .final { return comp.savedPlateSolution }
+        guard finalMatchesStarless(proc: proc, comp: comp) else { return nil }
+        return comp.savedPlateSolution ?? skySolutions[skyKey(.final, proc: proc, comp: comp)]
+    }
+
+    func resolveSky(for which: SignatureSource, image: AstroImage, proc: Processor, comp: StarComposerModel,
+                    pipe: Pipeline, force: Bool = false) async throws -> PlateSolution {
+        if !force, let existing = existingSky(which, proc: proc, comp: comp) { return existing }
+        let key = skyKey(which, proc: proc, comp: comp)
+        let sharesWorkflow = which == .starless || finalMatchesStarless(proc: proc, comp: comp)
+        let matchingFinal = which == .starless && finalMatchesStarless(proc: proc, comp: comp) ? comp.savedURL : nil
+        let linearStars = sharesWorkflow ? comp.linear : nil
+        let stretchFiles = sharesWorkflow ? pipe.workItems(.stretch).compactMap { pipe.output(.stretch, $0) } : []
+        let hint = pipe.skySolution?.solution
+        let log: @Sendable (String) -> Void = { message in
+            Task { @MainActor in pipe.addLog(message) }
+        }
+        let solution = try await Jobs.run(LS("Plate solving annotation image")) {
+            guard !BlindCatalogue.tiles(in: BlindCatalogue.folder).isEmpty else {
+                throw ImageFileError.unsupported(LS("Choose a local .1476 star catalogue in Settings → Star catalogue."))
+            }
+            var firstFailure: Error?
+            func attempt(_ reference: AstroImage, label: String) async throws -> PlateSolution? {
+                try Task.checkCancellation()
+                guard reference.width == image.width, reference.height == image.height else { return nil }
+                let header = SolveHints.from(header: reference.header)
+                let search = SolveHints(ra: header.ra ?? hint?.centerRA, dec: header.dec ?? hint?.centerDec,
+                                        scale: header.scale ?? hint?.scale)
+                log(LS("Sky annotations: solving {0}…", label))
+                do {
+                    return try await PlateSolver.solve(image: reference, hints: search, log: log)
+                } catch {
+                    try Task.checkCancellation()
+                    if firstFailure == nil { firstFailure = error }
+                    log(LS("Sky annotations: {0}: {1}", label, error.localizedDescription))
+                    return nil
+                }
+            }
+
+            // Solve on real stars from the same pixel grid. Imported starless images are aligned
+            // replacements for the workflow image and don't provide reliable star centroids.
+            if which == .final, let result = try await attempt(image, label: LS("the final image with stars")) {
+                return result
+            }
+            if let matchingFinal, let reference = await Self.readImage(matchingFinal),
+               let result = try await attempt(reference, label: LS("the matching saved image with stars")) {
+                return result
+            }
+            if let linearStars, let result = try await attempt(linearStars, label: LS("the extracted star layer")) {
+                return result
+            }
+            for url in stretchFiles {
+                try Task.checkCancellation()
+                if let reference = try? FITS.read(url),
+                   let result = try await attempt(reference, label: url.lastPathComponent) {
+                    return result
+                }
+            }
+            if let firstFailure { throw firstFailure }
+            throw ImageFileError.unsupported(LS("No aligned image with stars is available. Prepare the stars in Star Composer first."))
+        }
+        try Task.checkCancellation()
+        guard key == skyKey(which, proc: proc, comp: comp) else { throw CancellationError() }
+        skySolutions[key] = solution
+        if finalMatchesStarless(proc: proc, comp: comp) {
+            skySolutions[skyKey(which == .final ? .starless : .final, proc: proc, comp: comp)] = solution
+        }
+        skyRevision += 1
+        return solution
+    }
+
+    func prepareSky(proc: Processor, comp: StarComposerModel, pipe: Pipeline, force: Bool = false) async {
+        guard skyStyle.enabled, let image = rawPreview else { return }
+        let which = previewSource
+        let key = skyKey(which, proc: proc, comp: comp)
+        previewSkyKey = key
+        skyStatus = nil
+        if let solution = existingSky(which, proc: proc, comp: comp), !force {
+            skySolutions[key] = solution
+            skyStatus = LS("Plate solution ready.")
+            await renderPreview()
+            return
+        }
+        skyStatus = LS("Plate solving…")
+        do {
+            _ = try await resolveSky(for: which, image: image, proc: proc, comp: comp, pipe: pipe, force: force)
+            guard !Task.isCancelled, previewSkyKey == key else { return }
+            skyStatus = LS("Plate solution ready.")
+            await renderPreview()
+        } catch {
+            guard !Task.isCancelled, previewSkyKey == key else { return }
+            skyStatus = LS("Could not solve the image: {0}", error.localizedDescription)
+        }
+    }
+
+    @Published var imageScale = 1.0
+    @Published var imageOffset: CGSize = .zero
+    @Published private(set) var frameCanvasRevision = 0
+    @Published var showStarlessWhenSavingBoth = false
+    @Published var signedTurn = 0
+    @Published private(set) var signedPreview: CGImage?
+    private(set) var dragSurface: SignatureDragSurface?
+    private var dragGeometry: SignatureDragGeometry?
+    private var rawBitmap: CGImage?
+    private var signaturePreviewRevision = 0
+
+    private nonisolated static func readImage(_ url: URL) async -> AstroImage? {
+        await Task.detached {
+            let ext = url.pathExtension.lowercased()
+            return ext == "tif" || ext == "tiff" ? try? TIFF.read(url) : try? FITS.read(url)
+        }.value
+    }
+
     /// The frame is being adjusted on the image (the preview shows the whole turned image).
     @Published var editingFrame = false
     /// The whole turned image at preview size, for adjusting the frame.
@@ -757,7 +1025,7 @@ final class SignatureModel: ObservableObject {
     }
 
     private func baseIdentity(proc: Processor, comp: StarComposerModel) -> String {
-        "\(comp.savedURL?.path ?? "")|\(proc.revision)|\(frame)"
+        "\(comp.savedURL?.path ?? "")|\(proc.revision)|\(comp.importedStarlessRevision)|\(frame)|\(imageScale)|\(imageOffset)|\(signedTurn)|\(skyStyle)|\(skyStyle.enabled ? skyRevision : 0)"
     }
 
     /// Next step: saves the signed image(s) as 16-bit TIFF next to the final image (never over another
@@ -787,49 +1055,63 @@ final class SignatureModel: ObservableObject {
 
     /// The image to sign: the final image from Star composer (with stars) or the starless result of
     /// Processing.
-    func loadBase(proc: Processor, comp: StarComposerModel, _ which: SignatureSource? = nil, framed: Bool = true) async -> AstroImage? {
+    func loadBase(proc: Processor, comp: StarComposerModel, _ which: SignatureSource? = nil) async -> AstroImage? {
         let img: AstroImage?
         switch which ?? (source == .both ? .final : source) {
         case .starless:
-            img = proc.full
+            img = comp.starlessImage(proc.full)
         case .final, .both:
             guard let url = comp.savedURL else { return nil }
-            img = await Task.detached { () -> AstroImage? in
-                let ext = url.pathExtension.lowercased()
-                return ext == "tif" || ext == "tiff" ? try? TIFF.read(url) : try? FITS.read(url)
-            }.value
+            img = await Self.readImage(url)
         }
-        guard framed, let img, !frame.isIdentity else { return img }
-        let f = frame
-        return await Task.detached { Frame.apply(img, f) }.value
+        return img
     }
 
     /// The frame on the preview: the framed image to sign, and (while adjusting) the whole turned image.
     func applyFrame() async {
-        guard let raw = rawPreview, let full = rawSize, full.width > 0 else { return }
-        let f = Double(raw.width) / Double(full.width)
-        let spec = frame, editing = editingFrame
-        let (small, canvas) = await Task.detached { () -> (AstroImage, AstroImage?) in
-            let small = Frame.apply(raw, spec.scaled(f))
-            guard editing else { return (small, nil) }
-            let c = Frame.canvas(Double(raw.width), Double(raw.height), angle: spec.angle)
-            return (small, Frame.render(raw, angle: spec.angle, rect: CGRect(origin: .zero, size: c)))
+        guard let raw = rawPreview else { return }
+        previewWork += 1
+        defer { previewWork -= 1 }
+        let source = rawBitmap
+        let spec = frame, editing = editingFrame, scale = imageScale, offset = imageOffset
+        let (framed, bitmap, canvas) = await Task.detached { () -> (AstroImage, CGImage?, CGImage?) in
+            let image = Frame.apply(raw, spec, imageScale: scale, imageOffset: offset)
+            let bitmap = Preview.render(image, display: .none)
+            guard editing else { return (image, bitmap, nil) }
+            let reduced = Preview.downsample(raw, maxSide: 1600)
+            let c = Frame.canvas(Double(reduced.width), Double(reduced.height), angle: spec.angle)
+            let bounds = Frame.rect(spec, width: raw.width, height: raw.height)
+            let fullCanvas = Frame.canvas(Double(raw.width), Double(raw.height), angle: spec.angle)
+            let anchor = CGPoint(x: bounds.midX * c.width / fullCanvas.width,
+                                 y: bounds.midY * c.height / fullCanvas.height)
+            let previewOffset = CGSize(width: offset.width * c.width / fullCanvas.width,
+                                       height: offset.height * c.height / fullCanvas.height)
+            let canvas = Frame.render(reduced, angle: spec.angle, rect: CGRect(origin: .zero, size: c),
+                                      imageScale: scale, scaleCenter: anchor, imageOffset: previewOffset)
+            return (image, bitmap, Preview.render(canvas, display: .none))
         }.value
-        if frame != spec { return }
-        let r = spec.isIdentity ? CGRect(origin: .zero, size: full) : Frame.rect(spec, width: Int(full.width), height: Int(full.height))
-        baseSize = r.size
-        basePreview = small
-        preview = await renderPlain(small)
-        frameCanvas = await renderPlain(canvas)
+        guard !Task.isCancelled, frame == spec, editingFrame == editing,
+              imageScale == scale, imageOffset == offset else { return }
+        let crop = Frame.rect(spec, width: raw.width, height: raw.height)
+        let turned = Frame.canvas(Double(raw.width), Double(raw.height), angle: spec.angle)
+        dragGeometry = source.map {
+            SignatureDragGeometry(source: $0, crop: crop, turnedSize: turned,
+                                  angle: spec.angle, scale: scale, offset: offset)
+        }
+        baseSize = CGSize(width: framed.width, height: framed.height)
+        frameCanvas = canvas
+        frameCanvasRevision += 1
+        basePreview = framed
+        preview = bitmap
         await renderPreview()
         await renderThumbnails()
     }
 
     func sourceAvailable(_ s: SignatureSource, proc: Processor, comp: StarComposerModel) -> Bool {
         switch s {
-        case .starless: return proc.full != nil
+        case .starless: return comp.starlessImage(proc.full) != nil
         case .final: return comp.savedURL != nil
-        case .both: return proc.full != nil && comp.savedURL != nil
+        case .both: return comp.starlessImage(proc.full) != nil && comp.savedURL != nil
         }
     }
 
@@ -837,25 +1119,66 @@ final class SignatureModel: ObservableObject {
     @Published private(set) var signedFinal: URL?
     @Published private(set) var signedStarless: URL?
 
+    var previewSource: SignatureSource {
+        source == .both ? (showStarlessWhenSavingBoth ? .starless : .final) : source
+    }
+
+    func previewKey(proc: Processor, comp: StarComposerModel) -> String {
+        "\(previewSource.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.revision)|\(comp.importedStarlessRevision)"
+    }
+
     func refreshBase(proc: Processor, comp: StarComposerModel) async {
-        let key = "\(source.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.full?.width ?? 0)"
+        let key = previewKey(proc: proc, comp: comp)
         guard key != baseKey else { return }
+        previewWork += 1
+        defer { previewWork -= 1 }
+        let loaded = await loadBase(proc: proc, comp: comp, previewSource)
+        let bitmap = await renderPlain(loaded)
+        guard !Task.isCancelled, key == previewKey(proc: proc, comp: comp) else { return }
         baseKey = key
-        guard let img = await loadBase(proc: proc, comp: comp, framed: false) else {
+        rawBitmap = bitmap
+        guard let img = loaded else {
             basePreview = nil; baseSize = nil; preview = nil; overlay = nil; thumbnails = [:]
             rawPreview = nil; rawSize = nil; frameCanvas = nil
+            signedPreview = nil
+            dragGeometry = nil
+            dragSurface = nil
+            signaturePreviewRevision += 1
             return
         }
         rawSize = CGSize(width: img.width, height: img.height)
-        rawPreview = await Task.detached { Preview.downsample(img, maxSide: 1600) }.value
+        rawPreview = img
+        previewSkyKey = skyKey(previewSource, proc: proc, comp: comp)
         await applyFrame()
     }
 
     /// Renders the signature layer for the preview (the image itself is rendered once).
     func renderPreview() async {
-        guard let base = basePreview else { overlay = nil; return }
-        let s = spec, w = base.width, h = base.height
-        overlay = await Task.detached { SignatureRenderer.overlay(s, width: w, height: h) }.value
+        guard let base = basePreview else { overlay = nil; signedPreview = nil; return }
+        previewWork += 1
+        defer { previewWork -= 1 }
+        signaturePreviewRevision += 1
+        let revision = signaturePreviewRevision
+        let s = spec, turn = signedTurn, geometry = dragGeometry
+        let style = skyStyle, solution = style.enabled ? skySolutions[previewSkyKey] : nil
+        let gaia = gaiaPreviewField.flatMap { gaiaFields[$0] } ?? []
+        let result = await Task.detached { () -> (CGImage?, CGImage?, SignatureSkyOverlay?) in
+            let mark = SignatureRenderer.overlay(s, width: base.width, height: base.height)
+            var signed = SignedImageRotation.turn(SignatureRenderer.apply(s, to: base), degrees: turn)
+            var sky: SignatureSkyOverlay?
+            if let solution, let geometry {
+                let frame = SignatureSkyFrame(source: CGSize(width: geometry.source.width, height: geometry.source.height),
+                                              crop: geometry.crop, angle: geometry.angle, scale: geometry.scale, turn: turn)
+                let overlay = SignatureSkyOverlay(solution: solution, frame: frame, style: style, signature: s, gaia: gaia)
+                signed = overlay.apply(to: signed, offset: geometry.offset)
+                sky = overlay
+            }
+            return (mark, Preview.render(signed, display: .none), sky)
+        }.value
+        guard !Task.isCancelled, revision == signaturePreviewRevision else { return }
+        overlay = result.0
+        dragSurface = geometry.map { SignatureDragSurface(image: $0, mark: result.0, turn: turn, sky: result.2) }
+        signedPreview = result.1
         overlayRevision += 1
     }
 
@@ -866,6 +1189,13 @@ final class SignatureModel: ObservableObject {
         signedFinal = nil
         signedStarless = nil
         baseKey = ""
+        skySolutions.removeAll()
+        gaiaFields.removeAll()
+        gaiaRequest += 1
+        gaiaStatus = nil
+        gaiaLoading = false
+        previewSkyKey = ""
+        skyStatus = nil
         basePreview = nil
         baseSize = nil
         preview = nil
@@ -874,6 +1204,11 @@ final class SignatureModel: ObservableObject {
         rawPreview = nil
         rawSize = nil
         frameCanvas = nil
+        signedPreview = nil
+        rawBitmap = nil
+        dragGeometry = nil
+        dragSurface = nil
+        signaturePreviewRevision += 1
     }
 
     // MARK: Default
@@ -975,11 +1310,29 @@ final class SignatureModel: ObservableObject {
         guard let base = await loadBase(proc: proc, comp: comp, which) else { status = LS("No image to sign."); return }
         busy = LS("Rendering full resolution…")
         defer { busy = nil }
-        let s = spec
+        let s = spec, f = frame, turn = signedTurn, scale = imageScale, offset = imageOffset
+        let savedSource = source, style = skyStyle
         do {
+            let solution = style.enabled
+                ? try await resolveSky(for: which, image: base, proc: proc, comp: comp, pipe: pipe) : nil
+            let gaia: [GaiaStar]
+            if let solution, style.stars {
+                let field = SignatureGaiaField(solution: solution, size: CGSize(width: base.width, height: base.height))
+                gaia = try await catalogueStars(field, pipe: pipe)
+            } else {
+                gaia = []
+            }
+            let savedIdentity = baseIdentity(proc: proc, comp: comp)
             try await Jobs.run(LS("Rendering the signed image")) {
-                var img = SignatureRenderer.apply(s, to: base)
-                img.header = base.header
+                let framed = Frame.apply(base, f, imageScale: scale, imageOffset: offset)
+                var img = SignedImageRotation.turn(SignatureRenderer.apply(s, to: framed), degrees: turn)
+                if let solution {
+                    let frame = SignatureSkyFrame(source: CGSize(width: base.width, height: base.height),
+                                                  crop: Frame.rect(f, width: base.width, height: base.height),
+                                                  angle: f.angle, scale: scale, turn: turn)
+                    img = SignatureSkyOverlay(solution: solution, frame: frame, style: style, signature: s, gaia: gaia)
+                        .apply(to: img, offset: offset)
+                }
                 switch url.pathExtension.lowercased() {
                 case "tif", "tiff": try TIFF.write16(img, to: url)
                 case "fits", "fit": try FITS.write(img, to: url, history: ["Nebulist signature builder"])
@@ -988,7 +1341,7 @@ final class SignatureModel: ObservableObject {
             }
             saved = true
             if which == .starless { signedStarless = url } else { signedFinal = url }
-            signedWith = (spec, source, baseIdentity(proc: proc, comp: comp))
+            signedWith = (s, savedSource, savedIdentity)
             status = LS("Saved {0}.", url.lastPathComponent)
             pipe.addLog("Signature builder: saved \(url.path)")
         } catch is AbortError {
@@ -1009,6 +1362,11 @@ final class SignatureModel: ObservableObject {
 
 // MARK: - View
 
+private struct GaiaPreviewKey: Equatable {
+    let field: SignatureGaiaField?
+    let retry: Int
+}
+
 struct SignatureView: View {
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
@@ -1021,26 +1379,60 @@ struct SignatureView: View {
     @AppStorage("signatureName") private var name = ""
     @AppStorage("signaturePrompt") private var prompt = "elegant handwritten signature with a small sparkle, subtle warm white glow"
     @State private var subtitle = ""
+    @State private var placingSignature = false
+    @State private var imageDrag = SignatureImageDrag()
 
     var body: some View {
         HStack(spacing: 0) {
-            if sig.editingFrame && sig.frameCanvas != nil {
-                FrameEditorView(sig: sig)
-            } else {
-                SignaturePlacementView(sig: sig,
-                            placeholder: sig.sourceAvailable(sig.source, proc: proc, comp: comp)
-                                ? "Loading…" : (sig.source != .starless ? "Save the final image in Star composer (step 12) first, or choose the starless image."
-                                                                   : LS("Run Processing (step 11) first.")))
+            VStack(spacing: 0) {
+                StarPreviewBar(selection: imageChoice, views: [.stars, .starless])
+                Divider()
+                if sig.editingFrame && sig.frameCanvas != nil {
+                    FrameEditorView(sig: sig)
+                        .processingOverlay(sig.processingPreview, detail: sig.processingDetail,
+                                           cancellableJob: sig.busy != nil || sig.solvingSky || sig.gaiaLoading)
+                } else if placingSignature {
+                    SignaturePlacementView(sig: sig, placeholder: LS("Loading…"))
+                        .processingOverlay(sig.processingPreview, detail: sig.processingDetail,
+                                           cancellableJob: sig.busy != nil || sig.solvingSky || sig.gaiaLoading)
+                } else {
+                    ZoomPreview(image: sig.signedPreview, fullSize: nil,
+                                placeholder: sig.sourceAvailable(sig.previewSource, proc: proc, comp: comp)
+                                    ? LS("Loading…") : LS("Choose an available image to sign."),
+                                input: ZoomInput(cursor: .openHand, handler: moveImageInPreview,
+                                                 redrawOverlayOnDrag: true),
+                                overlay: drawImageDrag, processing: sig.processingPreview,
+                                processingDetail: sig.processingDetail, cancellableJob: sig.busy != nil || sig.solvingSky || sig.gaiaLoading)
+                }
+                Divider()
+                HStack {
+                    Button(sig.editingFrame || placingSignature ? LS("Done") : LS("Place signature")) {
+                        if sig.editingFrame || placingSignature {
+                            sig.editingFrame = false
+                            placingSignature = false
+                        } else {
+                            placingSignature = true
+                        }
+                    }
+                    .disabled(sig.preview == nil)
+                    if placingSignature && sig.signedTurn != 0 {
+                        Text(LS("Signature placement is shown before rotation.")).font(.caption)
+                    }
+                    Spacer()
+                }
+                .padding(8)
             }
             Divider()
             Form { controls }
                 .formStyle(.grouped)
                 .frame(width: 360)
         }
-        .task(id: "\(sig.source.rawValue)|\(comp.savedURL?.path ?? "")|\(proc.full?.width ?? 0)") {
+        .task(id: sig.previewKey(proc: proc, comp: comp)) {
+            imageDrag.clear()
             if subtitle.isEmpty { subtitle = defaultSubtitle }
             if sig.spec.title == SignatureSpec().title, !name.isEmpty { sig.spec.title = name }
             await sig.refreshBase(proc: proc, comp: comp)
+            if sig.skyStyle.enabled { await sig.prepareSky(proc: proc, comp: comp, pipe: pipe) }
         }
         .onAppear {
             if !sig.spec.usesImage && !LocalAI.ready && !installer.installing && !Self.askedThisSession {
@@ -1063,7 +1455,18 @@ struct SignatureView: View {
             try? await Task.sleep(nanoseconds: 120_000_000)
             if !Task.isCancelled { await sig.renderPreview() }
         }
-        .task(id: "\(sig.frame)|\(sig.editingFrame)") {
+        .task(id: GaiaPreviewKey(field: sig.gaiaPreviewField, retry: sig.gaiaRetry)) {
+            await sig.loadGaiaForPreview(pipe: pipe)
+        }
+        .task(id: sig.skyStyle) {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await sig.renderPreview()
+        }
+        .task(id: sig.signedTurn) {
+            if !Task.isCancelled { await sig.renderPreview() }
+        }
+        .task(id: "\(sig.frame)|\(sig.editingFrame)|\(sig.imageScale)|\(sig.imageOffset)") {
             try? await Task.sleep(nanoseconds: 120_000_000)
             if !Task.isCancelled { await sig.applyFrame() }
         }
@@ -1073,9 +1476,14 @@ struct SignatureView: View {
     @ViewBuilder private var frameSection: some View {
         Section {
             Toggle(LS("Adjust the frame on the image"), isOn: $sig.editingFrame)
-            SliderRow(label: LS("Turn (°)"), value: $sig.frame.angle, range: -45...45, format: "%.1f",
-                      info: LS("Turns the picture by any angle, clockwise for positive values. The corners that would be empty are cropped away."))
-            Stepper(LS("Fine: {0}°", String(format: "%.1f", sig.frame.angle)), value: $sig.frame.angle, in: -45...45, step: 0.1)
+            HStack {
+                Button { turnImage(-90) } label: { Label(LS("Rotate image left"), systemImage: "rotate.left").labelStyle(.iconOnly) }
+                Button { turnImage(90) } label: { Label(LS("Rotate image right"), systemImage: "rotate.right").labelStyle(.iconOnly) }
+                Spacer()
+                Text(LS("Rotate image"))
+            }
+            SliderRow(label: LS("Angle (°)"), value: $sig.frame.angle, range: -180...180, format: "%.1f")
+            Stepper(LS("Fine: {0}°", String(format: "%.1f", sig.frame.angle)), value: $sig.frame.angle, in: -180...180, step: 0.1)
             IPicker("Shape", selection: Binding(get: { sig.frame.aspect }, set: { a in
                 sig.frame.aspect = a
                 // the largest frame of the new shape
@@ -1083,19 +1491,128 @@ struct SignatureView: View {
             })) {
                 ForEach(CropAspect.allCases) { Text($0.title).tag($0) }
             }
+            SliderRow(label: LS("Image scale"), value: $sig.imageScale, range: 0.1...1, format: "%.2f",
+                      info: LS("Scales the image uniformly around the center of the frame. 1.00 is native size. Uncovered canvas is black."))
+            HStack {
+                Button { turnSignedImage(-90) } label: { Label(LS("Rotate signed image left"), systemImage: "rotate.left").labelStyle(.iconOnly) }
+                Button { turnSignedImage(90) } label: { Label(LS("Rotate signed image right"), systemImage: "rotate.right").labelStyle(.iconOnly) }
+                Spacer()
+                Text(LS("Rotate with signature"))
+            }
             HStack {
                 if let r = sig.baseSize {
                     Text(LS("{0} × {1} px", Int(r.width), Int(r.height))).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(LS("Reset frame")) { sig.frame = FrameSpec() }
-                    .disabled(sig.frame == FrameSpec())
+                Button(LS("Reset frame")) {
+                    sig.frame = FrameSpec()
+                    sig.imageScale = 1
+                    sig.imageOffset = .zero
+                    sig.signedTurn = 0
+                }
+                .disabled(sig.frame == FrameSpec() && sig.imageScale == 1 && sig.imageOffset == .zero && sig.signedTurn == 0)
             }
         } header: {
             Text(LS("Frame"))
         } footer: {
             Text(LS("Turn and crop the finished picture before it is signed. Turn on “Adjust the frame on the image” to drag the frame: its inside moves it, an edge or a corner resizes it. Turning resamples the image once, at full resolution (bicubic, without dark rings around stars). The frame applies to the signed images saved here and to what Social Media posts."))
         }
+    }
+
+    private var skySection: some View {
+        Section(LS("Sky annotations")) {
+            Toggle(LS("Show sky annotations"), isOn: Binding(get: { sig.skyStyle.enabled }, set: { enabled in
+                sig.skyStyle.enabled = enabled
+                if enabled { Task { await sig.prepareSky(proc: proc, comp: comp, pipe: pipe) } }
+            }))
+            if sig.skyStyle.enabled {
+                IPicker("Style", selection: Binding(get: { sig.skyStyle.preset }, set: { sig.skyStyle.select($0) })) {
+                    ForEach(SignatureSkyStyle.Preset.allCases) { Text(LS($0.rawValue)).tag($0) }
+                }
+                if sig.skyStyle.preset == .custom {
+                    Toggle(LS("Deep-sky objects"), isOn: $sig.skyStyle.objects)
+                    Toggle(LS("Star labels (names and Gaia DR3)"), isOn: $sig.skyStyle.stars)
+                        .help(LS("Shows proper names where available, then labels bright stars by Gaia DR3 source ID. Source IDs may require an online catalogue lookup."))
+                    Toggle(LS("Constellation lines"), isOn: $sig.skyStyle.constellations)
+                    Toggle(LS("Coordinate grid"), isOn: $sig.skyStyle.grid)
+                    Stepper(LS("Maximum labels: {0}", sig.skyStyle.density), value: $sig.skyStyle.density, in: 1...40)
+                    SliderRow(label: LS("Label size"), value: $sig.skyStyle.size, range: 0.6...1.8, format: "%.2f")
+                    SliderRow(label: LS("Opacity"), value: $sig.skyStyle.opacity, range: 0.15...1, format: "%.2f")
+                    ColorPicker(LS("Annotation color"), selection: Binding(
+                        get: { Color(nsColor: NSColor(hex: sig.skyStyle.color)) },
+                        set: { sig.skyStyle.color = NSColor($0).hexString }
+                    ), supportsOpacity: false)
+                }
+                Button(LS("Solve image")) { Task { await sig.prepareSky(proc: proc, comp: comp, pipe: pipe, force: true) } }
+                    .disabled(sig.skyStatus == LS("Plate solving…"))
+                if let status = sig.skyStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                if sig.skyStyle.stars, let status = sig.gaiaStatus {
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    if sig.canRetryGaia {
+                        Button(LS("Retry Gaia DR3 lookup")) { sig.retryGaia() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func moveImageInPreview(_ event: ZoomMouse) -> Bool {
+        switch event.phase {
+        case .down:
+            guard NSEvent.modifierFlags.contains(.shift), let surface = sig.dragSurface else { return false }
+            imageDrag.surface = surface
+            imageDrag.start = event.point
+            imageDrag.initialOffset = sig.imageOffset
+            imageDrag.offset = sig.imageOffset
+            return true
+        case .drag, .up:
+            guard let start = imageDrag.start, let surface = imageDrag.surface else { return false }
+            if event.moved {
+                let size = surface.outputSize
+                let delta = CGSize(width: (event.point.x - start.x) * size.width,
+                                   height: (event.point.y - start.y) * size.height)
+                let offset = SignedImageRotation.frameOffset(delta, degrees: surface.turn)
+                imageDrag.offset = CGSize(width: imageDrag.initialOffset.width + offset.width,
+                                          height: imageDrag.initialOffset.height + offset.height)
+            }
+            if event.phase == .up {
+                imageDrag.start = nil
+                sig.imageOffset = imageDrag.offset
+            }
+            return true
+        case .click, .secondary:
+            return false
+        }
+    }
+
+    private func drawImageDrag(_ rect: CGRect) {
+        guard let surface = imageDrag.surface, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if imageDrag.start == nil && sig.dragSurface?.image.offset == imageDrag.offset {
+            imageDrag.clear()
+            return
+        }
+        surface.draw(in: ctx, rect: rect, offset: imageDrag.offset)
+    }
+
+    private func turnImage(_ degrees: Double) {
+        sig.frame.angle = (sig.frame.angle + degrees + 540).truncatingRemainder(dividingBy: 360) - 180
+        sig.frame.cx = 0; sig.frame.cy = 0; sig.frame.w = 0; sig.frame.h = 0
+    }
+
+    private var imageChoice: Binding<StarView> {
+        Binding(get: { sig.previewSource == .starless ? .starless : .stars }, set: { choice in
+            if sig.source == .both {
+                sig.showStarlessWhenSavingBoth = choice == .starless
+            } else {
+                sig.source = choice == .starless ? .starless : .final
+            }
+        })
+    }
+
+    private func turnSignedImage(_ degrees: Int) {
+        sig.editingFrame = false
+        placingSignature = false
+        sig.signedTurn = (sig.signedTurn + degrees + 360) % 360
     }
 
     private var defaultSubtitle: String {
@@ -1129,12 +1646,14 @@ struct SignatureView: View {
             .info(LS("Saves the signed image(s) as 16-bit TIFF next to the final image (unless you already saved them as they are now; nothing is overwritten) and opens Social Media (step 14) with them. With “Both”, both signed versions go on. The Save buttons below stay for other formats."))
         }
         frameSection
+        skySection
         Section(LS("Image")) {
-            IPicker("Sign", selection: $sig.source) {
-                ForEach(SignatureSource.allCases) { s in
-                    Text(LS(s.rawValue)).tag(s)
-                }
-            }
+            Toggle(LS("Save both versions"), isOn: Binding(get: { sig.source == .both }, set: { both in
+                let preview = sig.previewSource
+                if both { sig.showStarlessWhenSavingBoth = preview == .starless }
+                sig.source = both ? .both : preview
+            }))
+            .disabled(!sig.sourceAvailable(.both, proc: proc, comp: comp))
             if !sig.sourceAvailable(sig.source, proc: proc, comp: comp) {
                 Text(sig.source == .starless ? LS("No processed image yet (step 11).")
                      : sig.source == .final || proc.full != nil ? LS("No final image yet: save it in Star composer (step 12).")
@@ -1788,6 +2307,8 @@ enum RecentSignatures {
 /// Adjusting the frame of the finished picture: the whole turned image, with the frame's handles.
 struct FrameEditorView: View {
     @ObservedObject var sig: SignatureModel
+    @State private var imageTranslation: CGSize = .zero
+    @State private var committedTranslation: CGSize = .zero
 
     var body: some View {
         GeometryReader { geo in
@@ -1803,16 +2324,33 @@ struct FrameEditorView: View {
                         .resizable()
                         .frame(width: dw, height: dh)
                         .position(x: display.midX, y: display.midY)
+                        .offset(x: imageTranslation.width + committedTranslation.width,
+                                y: imageTranslation.height + committedTranslation.height)
+                        .allowsHitTesting(false)
                     CropHandlesView(rect: rectBinding(W, H), display: display, canvas: canvas,
-                                    aspect: sig.frame.aspect.ratio(original: W / H),
-                                    fits: { Frame.fits($0, W, H, angle: sig.frame.angle) })
+                                    aspect: sig.frame.ratio(width: W, height: H),
+                                    fits: { Frame.fits($0, W, H, angle: sig.frame.angle) },
+                                    onImageDrag: { translation, ended in
+                        guard k > 0 else { return }
+                        if ended {
+                            sig.imageOffset.width += translation.width / k
+                            sig.imageOffset.height += translation.height / k
+                            committedTranslation.width += translation.width
+                            committedTranslation.height += translation.height
+                            imageTranslation = .zero
+                        } else {
+                            imageTranslation = translation
+                        }
+                    })
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
         }
         .background(Color(nsColor: .underPageBackgroundColor))
+        .onChange(of: sig.frameCanvasRevision) { _ in committedTranslation = .zero }
         .overlay(alignment: .bottomLeading) {
-            Text(LS("Drag the inside to move the frame · an edge or a corner to resize it"))
+            Text(LS("Drag the frame to move it · ⇧-drag to move the image inside it"))
                 .font(.caption)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.regularMaterial, in: Capsule())

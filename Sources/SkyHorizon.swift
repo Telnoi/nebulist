@@ -53,7 +53,7 @@ struct Horizon: Codable, Equatable {
         switch (lo, hi) {
         case let (l?, h?):
             let span = Double(l.dist + h.dist + 1)
-            let t = span > 0 ? Double(l.dist) / span : 0
+            let t = (Double(l.dist) + a - Double(i0)) / span
             return altitudes[l.idx] * (1 - t) + altitudes[h.idx] * t
         case let (l?, nil): return altitudes[l.idx]
         case let (nil, h?): return altitudes[h.idx]
@@ -202,6 +202,21 @@ extension PhotoSky {
 
 /// The photos and traced treelines that make up a horizon, kept so the user can re-trace or add photos.
 struct HorizonProject: Codable, Equatable {
+    struct ElevationAnchor: Codable, Equatable {
+        var point: Point2
+        var azimuth: Double
+        var coordinate: Point2?
+        var base: Double?
+        var source: String
+        var entry: String
+    }
+    struct ElevationCalibration: Codable, Equatable {
+        var anchors: [ElevationAnchor]
+        var base: Double?
+        var source: String
+        var entry: String
+        var fallbackRow: Double
+    }
     struct Trace: Codable, Equatable {
         var photoPath: String
         /// Points traced along the skyline, normalized to the photo (0…1).
@@ -213,9 +228,28 @@ struct HorizonProject: Codable, Equatable {
         /// Kept so the horizon can be rebuilt from scratch when a trace is removed (the running max in
         /// `Horizon.set(from:)` cannot be undone otherwise). Empty for traces saved before this was stored.
         var samples: [HorizonPoint] = []
+        var elevationCalibration: ElevationCalibration? = nil
     }
     var traces: [Trace] = []
     var horizon = Horizon()
+
+    var tracedCoverage: [Bool] {
+        var covered = horizon.altitudes.map { $0 >= 0 }
+        // Fill between adjacent points within the same trace, including across north.
+        for trace in traces {
+            for (a, b) in zip(trace.samples, trace.samples.dropFirst()) {
+                let from = Int(a.az.rounded())
+                let to = Int(b.az.rounded())
+                let delta = ((to - from + 540) % 360) - 180
+                guard abs(delta) <= 45 else { continue }
+                for step in 0...abs(delta) {
+                    let az = from + (delta < 0 ? -step : step)
+                    covered[(az % 360 + 360) % 360] = true
+                }
+            }
+        }
+        return covered
+    }
 
     /// Recomputes the whole horizon profile from the current traces' stored samples, from a blank slate, so a
     /// removed (or re-added) trace no longer leaves its coverage behind. Traces saved before samples were

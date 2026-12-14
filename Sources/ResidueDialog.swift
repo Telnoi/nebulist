@@ -15,6 +15,8 @@ import AppKit
 struct ResidueDialog: View {
     @EnvironmentObject var proc: Processor
     @State private var p = ResidueParams()
+    // The selection becomes a retouch edit only when it is added to the fills.
+    @State private var selection = SelectionMask()
     @State private var base: AstroImage?
     @State private var before: CGImage?
     @State private var after: CGImage?
@@ -88,12 +90,12 @@ struct ResidueDialog: View {
             SectionTitle("Content-aware fill")
             HStack(spacing: 8) {
                 Button {
-                    p.fills.append(p.selection)
-                    p.selection.clear()
+                    p.fills.append(selection)
+                    selection.clear()
                 } label: {
                     Label(LS("Fill selection"), systemImage: "wand.and.rays")
                 }
-                .disabled(p.selection.isEmpty)
+                .disabled(selection.isEmpty)
                 .help(LS("Fills the area selected with the selection tools above the preview (rectangle, ellipse, lasso or magic wand): brightness and colour from all around it, structure and grain from the nebulosity nearby. Stars around it are never copied in."))
                 Spacer(minLength: 0)
             }
@@ -135,7 +137,7 @@ struct ResidueDialog: View {
             let inside = pt.map { $0.x >= 0 && $0.x <= 1 && $0.y >= 0 && $0.y <= 1 } ?? false
             hover = inside ? pt : nil
         })
-        .selecting($p.selection, image: base)
+        .selecting($selection, image: base)
         .selectionAccessory(RetouchFillButton(p: $p, showMask: $showMask))
         .brushing(BrushBar(tools: RetouchBrush.allCases.map { BrushBar.Tool(id: $0.rawValue, icon: $0.icon, name: LS($0.rawValue), help: $0.help) },
                            active: $activeBrush, controls: AnyView(brushControls),
@@ -154,6 +156,7 @@ struct ResidueDialog: View {
             p.clones = []
             p.strokes = []
             p.selection.clear()
+            selection.clear()
             p.refWidth = Double(proc.imageSize?.width ?? 0)
         }
         .onDisappear { before = nil; after = nil; maskImage = nil; quick = nil; core = nil }
@@ -169,14 +172,46 @@ struct ResidueDialog: View {
             coreParams.strokes = []
             let coreKey = RevKey(params: coreParams, rev: rev)
             let cached = core?.key == coreKey ? core?.image : nil
-            let (img, healed, halos) = await Task.detached { () -> (AstroImage, AstroImage, [HaloOp.Found]?) in
+            let prior = quick
+            let bitmap = after
+            let (img, healed, halos, rendered) = await Task.detached {
+                let scale = ResidueOp.scale(b, params)
+                var dirty: [CGRect] = []
+                let changed: (CGRect) -> Void = { dirty.append($0) }
+                if let prior, prior.key.rev == rev, let bitmap {
+                    let old = prior.key.params
+                    var prefix = params
+                    prefix.strokes = old.strokes
+                    if let cached, prefix == old, params.strokes.starts(with: old.strokes) {
+                        let out = BrushOp.apply(prior.image, Array(params.strokes.dropFirst(old.strokes.count)),
+                                                scale: scale, changed: changed)
+                        return (out, cached, nil as [HaloOp.Found]?, Self.renderTiles(out, over: bitmap, dirty: dirty))
+                    }
+                    prefix = params
+                    prefix.clones = old.clones
+                    if prefix == old, params.clones.starts(with: old.clones),
+                       params.strokes.isEmpty, params.fills.isEmpty, params.spots.isEmpty,
+                       params.halos.isEmpty, !params.automatic {
+                        let out = CloneOp.apply(prior.image, Array(params.clones.dropFirst(old.clones.count)),
+                                               scale: scale, seamless: params.cloneSeamless,
+                                               feather: params.feather * scale, changed: changed)
+                        return (out, out, nil as [HaloOp.Found]?, Self.renderTiles(out, over: bitmap, dirty: dirty))
+                    }
+                    prefix = params
+                    prefix.fills = old.fills
+                    if prefix == old, params.fills.starts(with: old.fills), params.strokes.isEmpty {
+                        let out = ResidueOp.applyCore(b, coreParams, changed: changed)
+                        return (out, out, nil as [HaloOp.Found]?, Self.renderTiles(out, over: bitmap, dirty: dirty))
+                    }
+                }
                 let c = cached ?? ResidueOp.applyCore(b, coreParams)
-                let out = BrushOp.apply(c, params.strokes, scale: ResidueOp.scale(b, params))
-                return (out, c, cached == nil ? HaloOp.measure(b, params) : nil)
+                let out = BrushOp.apply(c, params.strokes, scale: scale)
+                return (out, c, cached == nil ? HaloOp.measure(b, params) : nil, Preview.render(out, display: .none))
             }.value
             if Task.isCancelled { return }
             core = (coreKey, healed)
             quick = (RevKey(params: params, rev: rev), img)
+            after = rendered
             if let halos {
                 // radii in pixels of the full image
                 let k = params.refWidth > 0 ? params.refWidth / Double(b.width) : 1
@@ -184,7 +219,6 @@ struct ResidueDialog: View {
                     LS("Halo {0}: glow to {1} px, centre filled {2} px", i + 1, Int((f.radius * k).rounded()), Int((f.core * k).rounded()))
                 }
             }
-            after = await renderPlain(img)
             if showMask {
                 let m = await Task.detached { ResidueOp.mask(b, params) }.value
                 if Task.isCancelled { return }
@@ -257,6 +291,49 @@ struct ResidueDialog: View {
         CloneHoverKey(point: mode == .clone ? hover : nil, source: currentSource, brush: p.cloneBrush,
                       seamless: p.cloneSeamless, feather: p.feather, rev: baseRev, clones: p.clones.count,
                       shown: quick?.key)
+    }
+
+    /// Reuse the displayed bitmap and convert only the float pixels in touched tiles.
+    nonisolated static func renderTiles(_ image: AstroImage, over base: CGImage, dirty: [CGRect]) -> CGImage? {
+        let w = image.width, h = image.height, side = 128
+        let columns = (w - 1) / side + 1
+        var tiles = Set<Int>()
+        for rect in dirty where !rect.isEmpty {
+            let x0 = Int(rect.minX) / side, x1 = (Int(rect.maxX) - 1) / side
+            let y0 = Int(rect.minY) / side, y1 = (Int(rect.maxY) - 1) / side
+            for y in y0...y1 { for x in x0...x1 { tiles.insert(y * columns + x) } }
+        }
+        guard !tiles.isEmpty else { return base }
+        guard base.width == w, base.height == h, tiles.count * side * side < w * h / 2,
+              let original = base.dataProvider?.data, let space = base.colorSpace else {
+            return Preview.render(image, display: .none)
+        }
+        var bytes = original as Data
+        for tile in tiles {
+            let x = tile % columns * side, y = tile / columns * side
+            let tw = min(side, w - x), th = min(side, h - y)
+            var pixels = [Float]()
+            pixels.reserveCapacity(tw * th * image.channels)
+            for c in 0..<image.channels {
+                for row in y..<(y + th) {
+                    let start = c * image.planeSize + row * w + x
+                    pixels.append(contentsOf: image.pixels[start..<(start + tw)])
+                }
+            }
+            let piece = AstroImage(width: tw, height: th, channels: image.channels, pixels: pixels)
+            guard let rendered = Preview.render(piece, display: .none),
+                  let data = rendered.dataProvider?.data else { return Preview.render(image, display: .none) }
+            let tileBytes = data as Data
+            for row in 0..<th {
+                let source = row * tw * 4
+                let dest = ((y + row) * w + x) * 4
+                bytes.replaceSubrange(dest..<(dest + tw * 4), with: tileBytes[source..<(source + tw * 4)])
+            }
+        }
+        guard let provider = CGDataProvider(data: bytes as CFData) else { return Preview.render(image, display: .none) }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: space, bitmapInfo: base.bitmapInfo, provider: provider,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     /// The clone stamp's exact result under the pointer, on the current preview, before the click. One
@@ -416,6 +493,7 @@ struct ResidueDialog: View {
         activeBrush = nil
         stroke = nil
         p = ResidueParams()
+        selection.clear()
         p.refWidth = Double(proc.imageSize?.width ?? 0)
         mode = .none
         cloneSource = nil

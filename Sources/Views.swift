@@ -183,7 +183,20 @@ struct Sidebar: View {
                         Button {
                             openWindow(id: "control")
                         } label: {
-                            Label(LS("Smart telescope"), systemImage: "dot.scope")
+                            HStack(spacing: 10) {
+                                Image(systemName: "scope")
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 20)
+                                    .accessibilityHidden(true)
+                                Text(LS("Smart telescope"))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 4)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -270,12 +283,14 @@ struct Sidebar: View {
 /// SwiftUI's split view lets the sidebar run up under the title bar with its own tint; this turns that off.
 struct UnifiedTitlebar: NSViewRepresentable {
     final class Probe: NSView {
+        static weak var workflowWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             guard let window else { return }
+            Self.workflowWindow = window
             apply()
             let names: [Notification.Name] = [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
                                               NSWindow.didExitFullScreenNotification, NSWindow.didResizeNotification,
@@ -426,10 +441,7 @@ struct SourcesList: View {
             SourceRow(src: src)
         }
         if pipe.analysingSources {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(LS("Recognising the stacks…")).font(.caption).foregroundStyle(.secondary)
-            }
+            Text(LS("Recognising the stacks…")).font(.caption).foregroundStyle(.secondary)
         }
         if let m = pipe.sourceMessage {
             Text(m).font(.caption).foregroundStyle(.orange)
@@ -683,8 +695,9 @@ struct StageRow: View {
             switch state {
             case .pending:
                 EmptyView()
-            case .running(let p):
-                ProgressView(value: p).progressViewStyle(.circular).controlSize(.small)
+            case .running:
+                Image(systemName: "circle.dotted").foregroundStyle(.secondary)
+                    .accessibilityLabel(LS("Processing…"))
             case .done:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             case .skipped:
@@ -769,6 +782,8 @@ struct ShownImage: Identifiable {
 
 struct PreviewPane: View {
     @EnvironmentObject var pipe: Pipeline
+    @ObservedObject private var jobs = Jobs.shared
+    @ObservedObject private var samples = BackgroundSamples.shared
     @State private var display: DisplayStretch = .auto
     @State private var channel: ChannelView = .rgb
     @State private var zoomFit = true
@@ -786,6 +801,10 @@ struct PreviewPane: View {
     /// Clipped pixels marked (red: white, blue: black), and their share per image shown.
     @AppStorage("showClipping") private var showClipping = false
     /// Clipping is shown in Stretch only (where the black and white points are set).
+    private var workflowProgress: Double? {
+        if case .running(let progress)? = pipe.states[pipe.selectedStage] { return progress }
+        return nil
+    }
     private var clipOn: Bool { showClipping && pipe.selectedStage == .stretch }
     @State private var clipShares: [String: String] = [:]
     @State private var zoomAnchor: UnitPoint = .center
@@ -804,9 +823,9 @@ struct PreviewPane: View {
     @State private var liveCombine = true
     @State private var lastFallback = false
     @State private var bgView: BackgroundView = .after
-    /// Background extraction opens on Before (where the samples go) until it has run; the other steps on After.
+    /// Open Crop on the uncropped image so its handles are immediately available.
     private func defaultView(_ stage: Stage) -> BackgroundView {
-        stage == .background && !backgroundDone ? .before : .after
+        stage == .crop || (stage == .background && !backgroundDone) ? .before : .after
     }
 
     /// Background extraction has its result: the preview shows it (After), without the sample boxes,
@@ -1052,13 +1071,6 @@ struct PreviewPane: View {
                             panel(s, labeled: shown.count > 1)
                         }
                     }
-                    .opacity(sameImages ? 1 : 0.55)
-                    .overlay {
-                        if !sameImages {
-                            ProgressView().controlSize(.regular)
-                        }
-                    }
-                    .animation(.easeInOut(duration: 0.12), value: sameImages)
                 }
                 GeometryReader { geo in
                     Color.clear
@@ -1075,6 +1087,10 @@ struct PreviewPane: View {
                         Color.clear.preference(key: StripHeightKey.self, value: g.size.height)
                     })
             }
+            .processingOverlay(pipe.running || pipe.detectingCrop || pipe.analysingSources || loading || !sameImages ||
+                               (pipe.selectedStage == .background && samples.busy),
+                               detail: pipe.running ? jobs.currentName : nil, progress: workflowProgress,
+                               cancellableJob: pipe.running)
             .onPreferenceChange(StripHeightKey.self) { h in stripHeight = h }
             // the sky position under the pointer, once the image is plate-solved
             .overlay(alignment: .bottomTrailing) {
@@ -1100,6 +1116,12 @@ struct PreviewPane: View {
             bgView = defaultView(stage)
             lastFallback = stretchFallback
             if !pipe.items(stage).contains(pipe.selectedItem) { pipe.selectedItem = pipe.items(stage).first ?? "" }
+        }
+        .onChange(of: pipe.detectingCrop) { detecting in
+            if detecting && pipe.selectedStage == .crop {
+                bgView = .before
+                zoomFit = true
+            }
         }
         .task(id: reloadKey) { await reload() }
         // Stretch: switching between the linear inputs (not run yet) and stretched results changes the display
@@ -1209,7 +1231,6 @@ struct PreviewPane: View {
                     .info(LS("Compare the result of this step (After) with its input (Before). For background extraction, Background shows the gradient model that was removed, and the step opens on Before, where the samples are placed (built-in method), until it has run; then it shows the result (After). The samples are kept: switch to Before to see or change them. Hold the space bar to see the other side; release it to return. With the reference survey method, Survey shows the survey as it was used, on the image's brightness scale: black where it records nothing, and those parts were left out of the fit."))
                 }
                 Spacer(minLength: 0)
-                if loading { ProgressView().controlSize(.small) }
             }
             HStack(spacing: 12) {
                 IPicker("Display", selection: $display, info: displayHelp) {
@@ -1664,8 +1685,10 @@ struct PreviewPane: View {
         if pipe.settings.cropEnabled, let full = fullSize, full.width > 0, full.height > 0 {
             let W = full.width, H = full.height
             CropHandlesView(rect: cropRectBinding(W, H), display: r, canvas: full,
-                            aspect: cropAspectRatio(W, H),
-                            fits: { $0.minX >= -0.5 && $0.minY >= -0.5 && $0.maxX <= W + 0.5 && $0.maxY <= H + 0.5 })
+                            aspect: nil,
+                            fits: { $0.minX >= -0.5 && $0.minY >= -0.5 && $0.maxX <= W + 0.5 && $0.maxY <= H + 0.5 },
+                            freeInCanvas: true, onBegin: { pipe.beginManualCrop(freeShape: true) })
+                .allowsHitTesting(!pipe.running)
         }
     }
 
@@ -1681,13 +1704,8 @@ struct PreviewPane: View {
             c.top = max(0, Int(r.minY.rounded()))
             c.right = max(0, Int((W - r.maxX).rounded()))
             c.bottom = max(0, Int((H - r.maxY).rounded()))
-            if c != pipe.settings.crop { pipe.settings.crop = c }
+            pipe.setManualCrop(c)
         })
-    }
-
-    /// The shape to keep.
-    private func cropAspectRatio(_ W: CGFloat, _ H: CGFloat) -> Double? {
-        pipe.settings.cropAspect.ratio(original: Double(W / H))
     }
 
     /// Full-resolution size of the input stacks (for the crop overlay).
@@ -2011,6 +2029,14 @@ struct LogView: View {
 struct Inspector: View {
     @EnvironmentObject var pipe: Pipeline
 
+    private func cropInset(_ key: WritableKeyPath<CropRect, Int>) -> Binding<Int> {
+        Binding(get: { pipe.settings.crop[keyPath: key] }, set: { value in
+            var crop = pipe.settings.crop
+            crop[keyPath: key] = value
+            pipe.setManualCrop(crop)
+        })
+    }
+
     /// A new shape for the crop frame: the largest frame of that shape inside the current one.
     private func setCropAspect(_ a: CropAspect) {
         if pipe.settings.cropAspect != a { pipe.settings.cropAspect = a }
@@ -2023,7 +2049,7 @@ struct Inspector: View {
         let f = CropAspect.fit(ratio, in: r)
         let n = CropRect(left: max(0, Int(f.minX.rounded(.up))), top: max(0, Int(f.minY.rounded(.up))),
                          right: max(0, Int((full.width - f.maxX).rounded(.up))), bottom: max(0, Int((full.height - f.maxY).rounded(.up))))
-        if n != pipe.settings.crop { pipe.settings.crop = n }
+        pipe.setManualCrop(n)
     }
     @EnvironmentObject var proc: Processor
     @State private var confirmNext = false
@@ -2108,19 +2134,82 @@ struct Inspector: View {
     }
 
 
+    private func chooseSPCCDatabase() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = LS("Choose the Siril SPCC response database folder")
+        if panel.runModal() == .OK, let url = panel.url {
+            spccResponseDirectory = url.path
+        }
+    }
+
+    private func spccResponsePicker(_ title: String, selection: Binding<String>, options: [String],
+                                    empty: String = "Choose…") -> some View {
+        IPicker(title, selection: selection) {
+            Text(LS(empty)).tag("")
+            if !selection.wrappedValue.isEmpty && !options.contains(selection.wrappedValue) {
+                Text(selection.wrappedValue).tag(selection.wrappedValue)
+            }
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+        }
+    }
+
     /// Broadband colour: photometric colour calibration after the background extraction.
+    @AppStorage(SPCCProfiles.directoryKey) private var spccResponseDirectory = ""
     private var colourCalibrationSection: some View {
-        Section {
+        let optics = $pipe.settings.colourOptics
+        let folder = spccResponseDirectory.isEmpty ? SPCCProfiles.directory : spccResponseDirectory
+        let profiles = SPCCProfiles.load(directory: folder)
+        return Section {
             IToggle("Colour calibration", isOn: $pipe.settings.colourCalibration,
-                    info: "After the background is removed, the image is plate solved from the position in its FITS header and hundreds of Gaia DR3 stars are measured in red, green and blue. Their known colours (Gaia spectra or BP − RP colours), seen through the colour camera's bands, tell how much each channel has to be scaled so that colours are true. Needs the RA/DEC in the header and the Gaia catalogue (online, or the local copy). If that is not possible, the average star in the field is made white instead; the log says which was used.")
+                    info: "Nebulist locates the image after background extraction, even without sky coordinates in the header. Gaia star colours or spectra are used to set the red, green and blue balance. If solving or calibration fails, the log reports the reason and the field-average white balance used instead.")
             CompactPicker("White reference", selection: $pipe.settings.colourWhite, options: WhiteReference.allCases,
-                          short: { (w: WhiteReference) in w.short }, full: { (w: WhiteReference) in w.rawValue },
-                          info: "What counts as white. Average galaxy (≈4500 K) is the usual choice and gives the familiar look of most published images; G2V (the Sun) gives slightly bluer, “daylight” colours. Average star in the field skips Gaia and makes the field's average star white.")
+                          short: { (w: WhiteReference) in w.short }, full: { (w: WhiteReference) in
+                              if w == .averageGalaxy && optics.wrappedValue.mode != .generic {
+                                  return LS("Average Spiral Galaxy")
+                              }
+                              return w.rawValue
+                          }, info: LS("Sets the spectrum that the calibration makes white. Camera and filter profiles use measured white-reference spectra when available. Field average skips Gaia."))
             .disabled(!pipe.settings.colourCalibration)
+            if pipe.settings.colourWhite != .fieldAverage {
+                Group {
+                    IPicker("Camera response", selection: optics.mode) {
+                        ForEach(SPCCOptics.Mode.allCases) { mode in Text(LS(mode.rawValue)).tag(mode) }
+                    }
+                    if optics.wrappedValue.mode != .generic {
+                        HStack {
+                            Text(folder.isEmpty ? LS("No SPCC response database found") : (folder as NSString).abbreviatingWithTildeInPath)
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            Spacer()
+                            Button(LS("Choose folder…")) { chooseSPCCDatabase() }
+                        }
+                    }
+                    switch optics.wrappedValue.mode {
+                    case .generic:
+                        EmptyView()
+                    case .mono:
+                        spccResponsePicker("Mono sensor", selection: optics.monoSensor, options: profiles.monoSensors)
+                        spccResponsePicker("Red filter", selection: optics.redFilter,
+                                           options: profiles.monoFilters(channel: "RED"), empty: "No filter")
+                        spccResponsePicker("Green filter", selection: optics.greenFilter,
+                                           options: profiles.monoFilters(channel: "GREEN"), empty: "No filter")
+                        spccResponsePicker("Blue filter", selection: optics.blueFilter,
+                                           options: profiles.monoFilters(channel: "BLUE"), empty: "No filter")
+                    case .osc:
+                        spccResponsePicker("Colour sensor", selection: optics.oscSensor, options: profiles.oscSensors)
+                        spccResponsePicker("Colour filter", selection: optics.colourFilter,
+                                           options: profiles.oscFilters, empty: "No filter")
+                        spccResponsePicker("Low-pass filter", selection: optics.lowPassFilter,
+                                           options: profiles.lowPassFilters, empty: "No filter")
+                    }
+                }
+                .disabled(!pipe.settings.colourCalibration)
+            }
         } header: {
             Text(LS("Colour calibration"))
         } footer: {
-            Text(LS("Runs on the linear colour image right after the background is removed, so every later step works with true colours. Turned off, this step passes the image on unchanged."))
+            Text(LS("Calibrates colour and neutralises the sky background on the linear image. If disabled, the image passes through unchanged."))
         }
     }
 
@@ -2651,8 +2740,6 @@ struct Inspector: View {
         Section {
             IToggle("Adaptive anchor", isOn: st.autoBlack,
                     info: LS("The black point (anchor), one for all channels so the colour balance stays as calibrated. On: from the brightness histogram, where it rises to 6 % of its peak on the dark side. Off: the 0.5 % point of the darkest channel (statistical)."))
-            IToggle("Neutral background", isOn: st.neutralBackground,
-                    info: LS("Nebulist addition (Siril's colour calibration does the same before VeraLux runs). Each channel's background is brought to the same level before the stretch. VeraLux takes every pixel's colour from its ratios above one shared black point, so even a small difference between the channels' backgrounds would turn into a strong colour cast over the whole sky. Turn off only for data whose background is already neutral."))
             SliderRow(label: LS("Background contrast"), value: st.bgContrast, range: 0...1, format: "%.2f",
                       info: LS("Nebulist addition, not part of VeraLux. Extra contrast right at the sky level: the curve is made steepest exactly where the sky lies, so faint glow just above it and dark dust just below it are pulled apart. Brings out large dark nebulae and faint dust (IFN) that barely lift from the black background, while stars and bright nebula barely change; black stays black. 0 = off. Strong settings also raise the background noise, so use it on well noise-reduced data."))
             if !sci {
@@ -2943,11 +3030,12 @@ struct Inspector: View {
                 Button(single ? LS("Detect edges")
                        : pipe.settings.cropSource == .both ? LS("Detect edges from all stacks")
                        : LS("Detect edges from the {0}", LS(pipe.settings.cropSource.rawValue).lowercased())) { pipe.runDetectCrop() }
-                    .disabled(!pipe.settings.cropEnabled || !pipe.inputsReady || pipe.running)
-                PixelField(label: LS("Left"), value: $pipe.settings.crop.left).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: LS("Top"), value: $pipe.settings.crop.top).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: LS("Right"), value: $pipe.settings.crop.right).disabled(!pipe.settings.cropEnabled)
-                PixelField(label: LS("Bottom"), value: $pipe.settings.crop.bottom).disabled(!pipe.settings.cropEnabled)
+                    .disabled(!pipe.inputsReady || pipe.running || pipe.detectingCrop)
+                LabeledContent(LS("Crop mode"), value: pipe.settings.cropAutomatic ? LS("Automatic") : LS("Manual"))
+                PixelField(label: LS("Left"), value: cropInset(\.left)).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Top"), value: cropInset(\.top)).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Right"), value: cropInset(\.right)).disabled(!pipe.settings.cropEnabled)
+                PixelField(label: LS("Bottom"), value: cropInset(\.bottom)).disabled(!pipe.settings.cropEnabled)
                 IPicker("Shape", selection: Binding(get: { pipe.settings.cropAspect }, set: { setCropAspect($0) })) {
                     ForEach(CropAspect.allCases) { Text($0.title).tag($0) }
                 }
@@ -2955,7 +3043,7 @@ struct Inspector: View {
             } header: {
                 Text(LS("DynamicCrop"))
             } footer: {
-                Text(LS("The same crop is applied to every stack, so they stay aligned. If all values are 0 the edges are detected automatically when the step runs. The yellow frame in the preview shows the crop: drag its inside to move it, an edge or a corner to resize it (on Before once the step has run). Shape keeps the frame's proportions."))
+                Text(LS("The same crop is applied to every stack. Drag a handle to resize the edges independently, or drag inside the frame to move it. Detect edges switches back to automatic cropping. Shape applies an aspect-ratio preset."))
             }
             Section {
                 IPicker("Detect from", selection: $pipe.settings.cropSource) {

@@ -8,6 +8,8 @@
 // See the LICENSE file or <https://www.gnu.org/licenses/>.
 
 import SwiftUI
+import MapKit
+import UniformTypeIdentifiers
 import AppKit
 import ImageIO
 
@@ -18,7 +20,7 @@ import ImageIO
 // Vespera itself.
 
 enum ControlPanel: String, CaseIterable, Identifiable {
-    case planner, cone, horizon, weather, telescope
+    case planner, cone, horizon, weather, telescope, ftp, stacking
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -27,6 +29,8 @@ enum ControlPanel: String, CaseIterable, Identifiable {
         case .horizon: return LS("Horizon")
         case .weather: return LS("Sky forecast")
         case .telescope: return LS("Telescope")
+        case .ftp: return LS("FTP")
+        case .stacking: return LS("Stacking")
         }
     }
     var icon: String {
@@ -36,25 +40,130 @@ enum ControlPanel: String, CaseIterable, Identifiable {
         case .horizon: return "mountain.2"
         case .weather: return "cloud.moon"
         case .telescope: return "dot.scope"
+        case .ftp: return "arrow.down.to.line"
+        case .stacking: return "square.3.layers.3d"
         }
     }
 }
 
-/// How the frame is placed over the target: the mosaic size (as a multiple of the native frame, 1 = 1:1,
-/// up to the model's maximum, ×2 in each axis for the full four-times-area mosaic), its rotation, where its
-/// centre sits relative to the target, and the camera's exposure and gain. Sent to the telescope on go-to.
-struct Framing: Equatable {
-    var scaleX = 1.0          // 1 … maxScale (native width multiples)
-    var scaleY = 1.0
-    var rotation = 0.0        // degrees
-    var offsetRA = 0.0        // degrees, added to the target's RA (×cos dec on screen)
-    var offsetDec = 0.0       // degrees
-    var exposure = 10.0       // seconds
-    var gain = 80.0           // telescope units
-    var gridW = 1             // mega-mosaic grid: panels across
-    var gridH = 1             // and down (1×1 = a single frame/mosaic)
-    var isMosaic: Bool { scaleX > 1.01 || scaleY > 1.01 }
-    var isGrid: Bool { gridW > 1 || gridH > 1 }
+/// Centre and capture settings for one native camera field.
+enum ScopeStorageCategory: String, CaseIterable, Identifiable {
+    case raw = "RAW", output = "OUTPUT", direct = "DIRECT", tiff = "TIFF", debug = "DEBUG"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .raw: return LS("Raw FITS")
+        case .output: return LS("Processed JPEG")
+        case .direct: return LS("Direct observation frames")
+        case .tiff: return LS("TIFF")
+        case .debug: return LS("Debug files")
+        }
+    }
+}
+
+struct Framing: Equatable, Codable {
+    var offsetRA = 0.0
+    var offsetDec = 0.0
+    var exposure = 10.0
+    var gain = 200.0
+    var stacking = true
+    var dithering = true
+    var mosaic: Bool { widthScale > 1 || heightScale > 1 }
+    var usesCovalENS: Bool { mosaic || abs(rotation) >= 0.05 }
+    var widthScale = 1.0
+    var heightScale = 1.0
+    var rotation = 0.0
+
+    func field(for model: ScopeModel) -> (w: Double, h: Double) {
+        let w = min(model.mosaicAreaScale, max(1, widthScale))
+        let h = min(model.mosaicAreaScale / w, max(1, heightScale))
+        return (model.fov.w * w, model.fov.h * h)
+    }
+
+    mutating func resize(_ scale: Double, horizontal: Bool, model: ScopeModel) {
+        let other = horizontal ? heightScale : widthScale
+        let bounded = max(1, min(scale, model.mosaicAreaScale / other))
+        let snapped = bounded <= 1.015 ? 1 : bounded
+        if horizontal { widthScale = snapped } else { heightScale = snapped }
+    }
+
+    mutating func resetSize() {
+        widthScale = 1
+        heightScale = 1
+    }
+
+    mutating func resize(width: Double, height: Double, model: ScopeModel) {
+        let area = model.mosaicAreaScale
+        var w = min(area, max(1, width))
+        var h = min(area, max(1, height))
+        if w * h > area {
+            let fit = sqrt(area / (w * h))
+            w *= fit
+            h *= fit
+            if w < 1 { w = 1; h = area }
+            if h < 1 { h = 1; w = area }
+        }
+        widthScale = w <= 1.015 ? 1 : w
+        heightScale = h <= 1.015 ? 1 : h
+    }
+
+    var angle: Double { rotation }
+
+
+    var validCapture: Bool {
+        exposure.isFinite && (0.001...2147).contains(exposure) &&
+        gain.isFinite && (0...300).contains(gain)
+    }
+
+    func centre(ra: Double, dec: Double) -> (ra: Double, dec: Double) {
+        let shifted = (ra + offsetRA).truncatingRemainder(dividingBy: 360)
+        return (shifted < 0 ? shifted + 360 : shifted, min(89.999, max(-89.999, dec + offsetDec)))
+    }
+}
+
+enum ScheduleEdge: Equatable {
+    case start, end
+}
+
+struct ScheduleResizeBounds {
+    let range: ClosedRange<Date>
+    let lowerReason: String
+    let upperReason: String
+}
+
+struct ScheduledCapture: Identifiable {
+    let id = UUID()
+    let target: TargetPlan
+    var framing: Framing
+    var start: Date
+    var end: Date
+}
+
+private struct CaptureScheduleFile: Codable {
+    struct Block: Codable {
+        let name: String
+        let common: String
+        let ra: Double
+        let dec: Double
+        let start: Date
+        let end: Date
+        let framing: Framing
+    }
+    let name: String
+    let savedAt: Date
+    let nightDate: Date
+    let blocks: [Block]
+}
+
+enum ScheduleAvailability: Equatable {
+    case valid, outsideWindow, notVisible
+}
+
+struct NightConditions: Equatable {
+    let observer: Observer
+    let cone: AzCone
+    let horizon: [Double]
+    let scope: ScopeModel
 }
 
 /// Fetches a colour image of a field from CDS hips2fits (DSS2 colour), for the framing map.
@@ -63,15 +172,28 @@ struct Framing: Equatable {
     @Published var loading = false
     @Published var failed = false
     private var key = ""
+    private let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 5
+        return cache
+    }()
+
 
     /// Loads the field centred on ra/dec spanning `fov` degrees wide (north up). Skips when unchanged.
     func load(ra: Double, dec: Double, fovW: Double) async {
         let k = String(format: "%.4f_%.4f_%.3f", ra, dec, fovW)
         guard k != key else { return }
         key = k
+        if let cached = cache.object(forKey: k as NSString) {
+            image = cached
+            loading = false
+            failed = false
+            return
+        }
+        image = nil
         loading = true; failed = false
-        defer { loading = false }
-        let wPx = 640, hPx = 640
+        defer { if key == k { loading = false } }
+        let wPx = 1600, hPx = 1600
         var c = URLComponents(string: "https://alasky.cds.unistra.fr/hips-image-services/hips2fits")!
         c.queryItems = [
             .init(name: "hips", value: "CDS/P/DSS2/color"),
@@ -86,10 +208,14 @@ struct Framing: Equatable {
         ]
         do {
             let (data, resp) = try await URLSession.shared.data(from: c.url!)
+            guard key == k, !Task.isCancelled else { return }
             guard (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
                   let img = NSImage(data: data) else { failed = true; return }
+            cache.setObject(img, forKey: k as NSString)
             image = img
-        } catch { failed = true }
+        } catch {
+            if key == k { failed = true; if Task.isCancelled { key = ""; loading = false } }
+        }
     }
 }
 
@@ -98,12 +224,42 @@ struct Framing: Equatable {
     @Published var panel: ControlPanel = .planner
     @Published var project = HorizonProject()
     @Published var plans: [TargetPlan] = []
-    @Published var selected: TargetPlan?
+    @Published var selected: TargetPlan? {
+        didSet { if oldValue?.id != selected?.id { framing = defaultFraming() } }
+    }
+    @Published private(set) var selectedCaptureID: UUID?
+    var selectedCapture: ScheduledCapture? { schedule.first { $0.id == selectedCaptureID } }
+
+    func selectTarget(_ target: TargetPlan) {
+        if selectedCaptureID != nil { framing = defaultFraming() }
+        selectedCaptureID = nil
+        selected = target
+    }
+
+    func selectCapture(_ capture: ScheduledCapture) {
+        if selectedCaptureID == capture.id { return }
+        selectedCaptureID = capture.id
+        selected = plans.first { $0.id == capture.target.id } ?? framedPlan(capture.target, framing: Framing())
+        framing = capture.framing
+    }
+
+    func applyCaptureFraming() {
+        guard canResizeSchedule, let capture = selectedCapture, framing.validCapture,
+              let index = schedule.firstIndex(where: { $0.id == capture.id }) else { return }
+        guard framedPlan(capture.target, framing: framing).windows.contains(where: {
+            $0.start <= capture.start && capture.end <= $0.end
+        }) else {
+            schedulingMessage = LS("This framing does not clear the cone and treeline for the entire scheduled block.")
+            return
+        }
+        schedule[index].framing = framing
+        schedulingMessage = ""
+    }
+
     @Published var planning = false
     let weather = WeatherModel()
     let client = VesperaClient()
     @Published var framing = Framing()
-    let field = FieldImageLoader()
     /// The last calibration/horizon photo loaded, so the Horizon tab can show it (and its trace) again after
     /// a tab switch or when a saved location is loaded.
     @Published var lastPhotoURL: URL?
@@ -122,97 +278,491 @@ struct Framing: Equatable {
         }
     }
 
+    @Published var confirmHorizonScheduleChange = false
+    @Published var loadedLocationID: UUID?
+
     func saveHorizon() {
-        if let d = try? JSONEncoder().encode(project) { try? d.write(to: store) }
+        if let d = try? JSONEncoder().encode(project) { try? d.write(to: store, options: .atomic) }
+        if !schedule.isEmpty { confirmHorizonScheduleChange = true }
+        Task { await planTonight() }
     }
 
-    /// Works out what is in view tonight (off the main thread).
+    func removeUnavailableCaptures() {
+        guard !autoRun, activeID == nil else { return }
+        let invalid = schedule.filter { availability(of: $0) != .valid }.map(\.id)
+        for id in invalid { removeSlot(id) }
+    }
+
+    func availability(of capture: ScheduledCapture) -> ScheduleAvailability {
+        let windows = framedPlan(capture.target, framing: capture.framing).windows
+        if windows.isEmpty { return .notVisible }
+        if schedule.contains(where: {
+            $0.id != capture.id && $0.start < capture.end && capture.start < $0.end
+        }) { return .outsideWindow }
+        return windows.contains { $0.start <= capture.start && capture.end <= $0.end } ? .valid : .outsideWindow
+    }
+
+    var canOpenSchedule: Bool { !autoRun && activeID == nil && watchTask == nil }
+
+    func saveSchedule() {
+        guard !schedule.isEmpty else { return }
+        let directory = LibraryHomes.schedules
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd_HHmm"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = LS("Capture schedule") + " " + stamp.string(from: Date())
+        let alert = NSAlert()
+        alert.messageText = LS("Save capture schedule")
+        alert.informativeText = LS("Save to the Schedules folder selected in Settings → Work files.")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: LS("Save"))
+        alert.addButton(withTitle: LS("Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let entry = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = entry.lowercased().hasSuffix(".json") ? String(entry.dropLast(5)) : entry
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            schedulingMessage = LS("Enter a valid schedule name.")
+            return
+        }
+        let url = directory.appendingPathComponent(name).appendingPathExtension("json")
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            schedulingMessage = LS("A schedule named {0} already exists. Choose a different name.", name)
+            return
+        }
+        let file = CaptureScheduleFile(name: url.deletingPathExtension().lastPathComponent,
+                                       savedAt: Date(), nightDate: darkness?.start ?? planOrigin,
+                                       blocks: schedule.map {
+            .init(name: $0.target.name, common: $0.target.common, ra: $0.target.ra, dec: $0.target.dec,
+                  start: $0.start, end: $0.end, framing: $0.framing)
+        })
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(file).write(to: url, options: .atomic)
+            schedulingMessage = LS("Saved {0}.", file.name)
+        } catch { schedulingMessage = error.localizedDescription }
+    }
+
+    func openSchedule() async {
+        guard canOpenSchedule else { return }
+        let panel = NSOpenPanel()
+        panel.title = LS("Open capture schedule")
+        let directory = LibraryHomes.schedules
+        if FileManager.default.fileExists(atPath: directory.path) {
+            panel.directoryURL = directory
+        }
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let file = try JSONDecoder().decode(CaptureScheduleFile.self, from: Data(contentsOf: url))
+            guard file.blocks.allSatisfy({ $0.start < $0.end && $0.ra.isFinite && $0.dec.isFinite &&
+                                          (-90...90).contains($0.dec) && $0.framing.validCapture }) else {
+                schedulingMessage = LS("This file contains invalid capture blocks.")
+                return
+            }
+            await planTonight()
+            guard canOpenSchedule else { return }
+            let calendar = Calendar.current
+            // A night is identified by its local evening date, including its hours after midnight.
+            func evening(_ date: Date) -> Date {
+                let day = calendar.startOfDay(for: date)
+                return calendar.component(.hour, from: date) < 12
+                    ? calendar.date(byAdding: .day, value: -1, to: day) ?? day : day
+            }
+            let current = evening(darkness?.start ?? planOrigin)
+            let previous = evening(file.nightDate)
+            let shift = calendar.dateComponents([.day], from: previous, to: current).day ?? 0
+            schedule = file.blocks.map { block in
+                let start = calendar.date(byAdding: .day, value: shift, to: block.start) ?? block.start
+                let target = TargetPlan(name: block.name, common: block.common, ra: block.ra, dec: block.dec,
+                                        windows: [], totalMinutes: 0, maxAltitude: 0, moonSeparation: 0, track: [])
+                return ScheduledCapture(target: target, framing: block.framing, start: start,
+                                        end: start.addingTimeInterval(block.end.timeIntervalSince(block.start)))
+            }.sorted { $0.start < $1.start }
+            selectedCaptureID = nil
+            scheduledConditions = conditions
+            if let first = schedule.first { selectCapture(first) }
+            schedulingMessage = LS("Loaded {0}. Check the marked blocks before arming.", file.name)
+        } catch { schedulingMessage = error.localizedDescription }
+    }
+
+    var conditions: NightConditions {
+        NightConditions(observer: settings.observer, cone: settings.cone,
+                        horizon: project.horizon.altitudes, scope: settings.model)
+    }
+
+    @Published private(set) var darkness: DateInterval?
+    @Published private(set) var schedule: [ScheduledCapture] = []
+    @Published private(set) var autoRun = false
+    @Published private(set) var shooting = false
+    @Published private(set) var shootStatus = ""
+    @Published var schedulingMessage = ""
+    private var initializationDeadline: Date?
+    private var watchTask: Task<Void, Never>?
+    private var activeID: UUID?
+    private var planOrigin = Date()
+    private var planGeneration = UUID()
+    private var scheduledConditions: NightConditions?
+    private var sleepActivity: NSObjectProtocol?
+
     func planTonight() async {
+        let generation = UUID()
+        planGeneration = generation
         planning = true
-        defer { planning = false }
-        let obs = settings.observer, hor = project.horizon, fov = settings.fov, blocked = settings.blockedFraction, cone = settings.cone
-        let result = await Task.detached { NightPlanner.inViewTonight(observer: obs, horizon: hor, fov: fov, maxBlocked: blocked, cone: cone) }.value
-        plans = result
-        if selected == nil { selected = result.first }
+        let config = conditions, hor = project.horizon, now = Date()
+        let previousName = selected?.id
+        guard config.observer.latitude.isFinite, config.observer.longitude.isFinite,
+              (-90...90).contains(config.observer.latitude), (-180...180).contains(config.observer.longitude) else {
+            planning = false
+            plans = []
+            darkness = nil
+            selected = nil
+            schedulingMessage = LS("Enter valid observer coordinates in Settings.")
+            return
+        }
+        let origin = now
+        let result = await Task.detached {
+            let dark = NightPlanner.darkWindow(from: origin, observer: config.observer)
+            let targets = NightPlanner.inViewTonight(observer: config.observer, horizon: hor,
+                                                      fov: config.scope.fov, maxBlocked: 0,
+                                                      cone: config.cone, from: origin)
+            return (dark, targets)
+        }.value
+        guard generation == planGeneration else { return }
+        planning = false
+        guard conditions == config, !Task.isCancelled else { return }
+        planOrigin = origin
+        darkness = result.0.map { DateInterval(start: $0.start, end: $0.end) }
+        plans = result.1
+        selected = plans.first { $0.id == previousName } ?? selectedCapture?.target ?? plans.first
+        if !autoRun { scheduledConditions = schedule.isEmpty ? nil : config }
     }
 
     func plan(ra: Double, dec: Double, name: String, common: String) async {
-        let obs = settings.observer, hor = project.horizon, fov = settings.fov, blocked = settings.blockedFraction, cone = settings.cone
-        selected = await Task.detached { NightPlanner.plan(name: name, common: common, ra: ra, dec: dec,
-                                                           observer: obs, horizon: hor, fov: fov, maxBlocked: blocked, cone: cone) }.value
+        await planTonight()
+        if let match = plans.first(where: { $0.name == name }) { selected = match }
     }
 
-    // MARK: Automatic start/stop at the cone and treeline
-
-    /// On while the watcher drives the telescope from the cone and treeline.
-    @Published var autoRun = false { didSet { if autoRun != oldValue { autoRunChanged() } } }
-    /// True while a capture is running under the watcher.
-    @Published var shooting = false
-    /// A short word on why the selected target is or is not being captured right now.
-    @Published var shootStatus = ""
-    private var watchTask: Task<Void, Never>?
-
-    /// Whether the selected target may be captured at a moment, and why: the cone first (hard fence), then the
-    /// frame against the treeline and minimum altitude, in the dark.
-    func shootable(_ p: TargetPlan, at date: Date = Date()) -> (ok: Bool, reason: String, alt: Double, az: Double) {
-        let obs = settings.observer, jd = Astro.julianDate(date)
-        let aa = Astro.altAz(ra: p.ra, dec: p.dec, jd: jd, lat: obs.latitude, lon: obs.longitude)
-        let sun = Astro.sun(jd)
-        let sunAlt = Astro.altAz(ra: sun.ra, dec: sun.dec, jd: jd, lat: obs.latitude, lon: obs.longitude).alt
-        if sunAlt >= -18 { return (false, LS("waiting for darkness"), aa.alt, aa.az) }
-        if !settings.cone.allows(aa.az) { return (false, LS("outside the cone"), aa.alt, aa.az) }
-        let b = NightPlanner.blockedShare(ra: p.ra, dec: p.dec, jd: jd, fov: settings.fov, observer: obs, horizon: project.horizon)
-        if b.share > settings.blockedFraction { return (false, LS("behind the treeline"), aa.alt, aa.az) }
-        return (true, LS("cleared to shoot"), aa.alt, aa.az)
+    private func defaultFraming() -> Framing {
+        Framing(gain: settings.model.defaultGain(filter: client.status.filter, reportedModel: client.status.model))
     }
 
-    private func autoRunChanged() {
-        watchTask?.cancel(); watchTask = nil
-        if !autoRun { shootStatus = ""; return }
+    func framedPlan(_ target: TargetPlan, framing: Framing) -> TargetPlan {
+        let centre = framing.centre(ra: target.ra, dec: target.dec)
+        return NightPlanner.plan(name: target.name, common: target.common, ra: centre.ra, dec: centre.dec,
+                                 observer: settings.observer, horizon: project.horizon, fov: framing.field(for: settings.model),
+                                 maxBlocked: 0, cone: settings.cone, from: planOrigin, rotation: framing.angle)
+    }
+
+    func addSlot(_ target: TargetPlan, at proposed: Date?, duration: Int) -> Bool {
+        guard !autoRun, !planning, activeID == nil, (1...360).contains(duration) else { return false }
+        if let scheduledConditions, scheduledConditions != conditions, !schedule.isEmpty {
+            schedulingMessage = LS("Clear the schedule before adding blocks for a different site or telescope.")
+            return false
+        }
+        let frame = selected?.id == target.id ? framing : defaultFraming()
+        guard frame.validCapture else {
+            schedulingMessage = LS("Enter a valid exposure and gain.")
+            return false
+        }
+        let now = Date()
+        let seconds = TimeInterval(duration * 60)
+        let windows = framedPlan(target, framing: frame).windows
+        for window in windows {
+            var start = max(now, window.start, proposed ?? window.start)
+            if let proposed, proposed < window.start || proposed >= window.end { continue }
+            if proposed == nil {
+                for existing in schedule where start < existing.end {
+                    if start.addingTimeInterval(seconds) <= existing.start { break }
+                    start = existing.end
+                }
+            }
+            let end = start.addingTimeInterval(seconds)
+            guard end <= window.end,
+                  !schedule.contains(where: { $0.start < end && start < $0.end }) else { continue }
+            let capture = ScheduledCapture(target: target, framing: frame, start: start, end: end)
+            schedule.append(capture)
+            schedule.sort { $0.start < $1.start }
+            if schedule.count == 1 { scheduledConditions = conditions }
+            selectCapture(capture)
+            schedulingMessage = ""
+            return true
+        }
+        schedulingMessage = LS("This block needs a free interval entirely inside a clear, dark window.")
+        return false
+    }
+
+    var canResizeSchedule: Bool {
+        !autoRun && !planning && watchTask == nil && activeID == nil && scheduledConditions == conditions
+    }
+
+    /// Keep the fixed edge in its existing clear interval so a drag cannot bridge a gap in visibility.
+    func resizeBounds(_ id: UUID, edge: ScheduleEdge) -> ScheduleResizeBounds? {
+        guard canResizeSchedule, let index = schedule.firstIndex(where: { $0.id == id }),
+              let dark = darkness else { return nil }
+        let slot = schedule[index]
+        guard let window = framedPlan(slot.target, framing: slot.framing).windows.first(where: {
+            $0.start <= slot.start && slot.end <= $0.end
+        }) else { return nil }
+        let before = index > 0 ? schedule[index - 1].end : dark.start
+        let after = index + 1 < schedule.count ? schedule[index + 1].start : dark.end
+        let now = Date()
+        let earliest: Date
+        let latest: Date
+        switch edge {
+        case .start:
+            earliest = max(dark.start, window.start, before, now)
+            latest = slot.end.addingTimeInterval(-60)
+        case .end:
+            guard slot.start >= now else { return nil }
+            earliest = slot.start.addingTimeInterval(60)
+            latest = min(dark.end, window.end, after)
+        }
+        guard earliest <= latest else { return nil }
+        let lowerReason: String
+        let upperReason: String
+        if edge == .start {
+            lowerReason = earliest == before && index > 0 ? LS("Previous capture ends") :
+                earliest == now ? LS("Current time") :
+                earliest == dark.start ? LS("Astronomical darkness starts") : LS("Clear window opens")
+            upperReason = LS("One-minute minimum")
+        } else {
+            lowerReason = LS("One-minute minimum")
+            upperReason = latest == after && index + 1 < schedule.count ? LS("Next capture starts") :
+                latest == dark.end ? LS("Astronomical twilight starts") : LS("Clear window closes")
+        }
+        return ScheduleResizeBounds(range: earliest...latest, lowerReason: lowerReason, upperReason: upperReason)
+    }
+
+    func moveRanges(for slot: ScheduledCapture) -> [ClosedRange<Date>] {
+        guard canResizeSchedule, let dark = darkness else { return [] }
+        let duration = slot.end.timeIntervalSince(slot.start)
+        let obstacles = schedule.filter { $0.id != slot.id }
+        let now = Date(timeIntervalSinceReferenceDate: ceil(Date().timeIntervalSinceReferenceDate) + 1)
+        return framedPlan(slot.target, framing: slot.framing).windows.flatMap { window -> [ClosedRange<Date>] in
+            var start = max(window.start, dark.start, now)
+            let finish = min(window.end, dark.end)
+            var ranges: [ClosedRange<Date>] = []
+            for other in obstacles where other.start < finish {
+                if other.end <= start { continue }
+                let latest = other.start.addingTimeInterval(-duration)
+                if start <= latest { ranges.append(start...latest) }
+                start = max(start, other.end)
+            }
+            let latest = finish.addingTimeInterval(-duration)
+            if start <= latest { ranges.append(start...latest) }
+            return ranges
+        }
+    }
+
+    func moveSlot(_ id: UUID, to start: Date) {
+        guard canResizeSchedule, let index = schedule.firstIndex(where: { $0.id == id }) else { return }
+        let slot = schedule[index]
+        let end = start.addingTimeInterval(slot.end.timeIntervalSince(slot.start))
+        guard start >= Date(), !schedule.contains(where: {
+            $0.id != id && $0.start < end && start < $0.end
+        }) else { return }
+        schedule[index].start = start
+        schedule[index].end = end
+        schedule.sort { $0.start < $1.start }
+        schedulingMessage = ""
+    }
+
+    func resizeSlot(_ id: UUID, edge: ScheduleEdge, date: Date, bounds: ClosedRange<Date>) {
+        guard canResizeSchedule, let i = schedule.firstIndex(where: { $0.id == id }) else { return }
+        let slot = schedule[i]
+        let value = min(bounds.upperBound, max(bounds.lowerBound, date))
+        let start = edge == .start ? value : slot.start
+        let end = edge == .end ? value : slot.end
+        guard end.timeIntervalSince(start) >= 60,
+              (i == 0 || schedule[i - 1].end <= start),
+              (i + 1 == schedule.count || end <= schedule[i + 1].start) else { return }
+        if edge == .start { schedule[i].start = value } else { schedule[i].end = value }
+        schedulingMessage = ""
+    }
+
+    func removeSlot(_ id: UUID) {
+        guard !autoRun, activeID == nil else { return }
+        schedule.removeAll { $0.id == id }
+        if selectedCaptureID == id { selectedCaptureID = nil }
+        schedulingMessage = ""
+    }
+
+    func clearSchedule() {
+        guard !autoRun, activeID == nil else { return }
+        schedule.removeAll()
+        selectedCaptureID = nil
+        scheduledConditions = nil
+        schedulingMessage = ""
+    }
+
+    func shootable(_ target: TargetPlan, framing: Framing? = nil, at date: Date = Date())
+        -> (ok: Bool, reason: String, alt: Double, az: Double) {
+        let frame = framing ?? self.framing
+        let centre = frame.centre(ra: target.ra, dec: target.dec)
+        let obs = settings.observer
+        let b = NightPlanner.blockedShare(ra: centre.ra, dec: centre.dec, jd: Astro.julianDate(date),
+                                         fov: frame.field(for: settings.model), observer: obs, horizon: project.horizon, cone: settings.cone, rotation: frame.angle)
+        if !NightPlanner.isDark(date, observer: obs) {
+            return (false, LS("waiting for darkness"), b.centreAlt, b.centreAz)
+        }
+        if !settings.cone.allows(b.centreAz) {
+            return (false, LS("outside the cone"), b.centreAlt, b.centreAz)
+        }
+        if b.share > 0 {
+            return (false, LS("frame crosses the cone, treeline or minimum altitude"), b.centreAlt, b.centreAz)
+        }
+        return (true, LS("cleared to shoot"), b.centreAlt, b.centreAz)
+    }
+
+    func armSchedule() {
+        guard !autoRun, watchTask == nil, !client.busy, client.canCommand else { return }
+        guard !client.status.observing else {
+            shootStatus = LS("Stop the current capture before arming.")
+            return
+        }
+        guard scheduledConditions == conditions, !schedule.isEmpty,
+              schedule.allSatisfy({ slot in
+                  slot.end > Date() && slot.framing.validCapture && availability(of: slot) == .valid
+              }) else {
+            shootStatus = LS("Review or rebuild the schedule for the current site and telescope.")
+            return
+        }
+        initializationDeadline = nil
+        autoRun = true
+        sleepActivity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+                                                               reason: "Nebulist telescope schedule")
+        shootStatus = LS("Waiting for the first scheduled capture.")
         watchTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.tickAuto()
-                try? await Task.sleep(nanoseconds: 20_000_000_000)   // every 20 s
+            guard let self else { return }
+            defer {
+                if let activity = self.sleepActivity { ProcessInfo.processInfo.endActivity(activity) }
+                self.sleepActivity = nil
+                self.watchTask = nil
+            }
+            while self.autoRun && !Task.isCancelled {
+                await self.tickSchedule()
+                if self.autoRun { try? await Task.sleep(nanoseconds: 1_000_000_000) }
             }
         }
     }
 
-    private func tickAuto() async {
-        guard let p = selected else { return }
-        // the night's targets are done: park the arm and stop watching, if asked
-        if settings.parkWhenDone, !p.windows.isEmpty, p.windows.allSatisfy({ $0.end < Date() }) {
-            shootStatus = LS("night's targets done")
-            if client.connected { shooting = false; await client.endSession() }
+    func disarmSchedule() async {
+        autoRun = false
+        // Let an in-flight command settle so a successful start is followed by a stop.
+        await watchTask?.value
+        if activeID != nil { await stopCapture() }
+        if activeID == nil { shootStatus = LS("Schedule disarmed.") }
+    }
+
+    private func stopCapture() async {
+        guard activeID != nil else { return }
+        if await client.command("general/stopObservation") {
+            captureStopped()
+        } else {
             autoRun = false
+            shootStatus = LS("Stop could not be confirmed. Check the telescope and stop it manually.")
+        }
+    }
+
+    func captureStopped() {
+        activeID = nil
+        shooting = false
+    }
+
+    private func tickSchedule() async {
+        guard let last = schedule.last else { autoRun = false; return }
+        guard client.canCommand, conditions == scheduledConditions else {
+            autoRun = false
+            if activeID != nil { await stopCapture() }
+            shootStatus = activeID == nil ? LS("Schedule disarmed after connection or settings changed.") :
+                LS("Connection or settings changed. Stop the telescope manually.")
             return
         }
-        let s = shootable(p)
-        shootStatus = s.reason
-        guard client.connected else { return }
-        if s.ok && !shooting {
+        let now = Date()
+        let slot = schedule.first { $0.start <= now && now < $0.end }
+        let available = slot.map { shootable($0.target, framing: $0.framing, at: now).ok } ?? false
+        if activeID != nil && (activeID != slot?.id || !available) {
+            await stopCapture()
+            return
+        }
+        if now >= last.end {
+            autoRun = false
+            shootStatus = await client.command("general/park") ? LS("Schedule complete. Parking requested.") :
+                LS("Schedule complete. Parking failed. Check the telescope.")
+            return
+        }
+        if client.status.initialized == true {
+            initializationDeadline = nil
+        } else if let deadline = initializationDeadline {
+            if now >= deadline {
+                autoRun = false
+                shootStatus = LS("Initialization timed out. Schedule disarmed.")
+            } else {
+                shootStatus = LS("Waiting for telescope initialization…")
+            }
+            return
+        } else if slot != nil, available, activeID == nil {
+            initializationDeadline = now.addingTimeInterval(300)
+            shootStatus = LS("Initializing the telescope…")
+            let accepted = await client.initialize(observer: settings.observer) {
+                self.autoRun && self.conditions == self.scheduledConditions
+            }
+            if self.autoRun && !accepted && client.status.initialized != true {
+                autoRun = false
+                shootStatus = LS("Initialization could not be confirmed. Schedule disarmed.")
+            }
+            return
+        }
+        guard let slot, available else {
+            shootStatus = LS("Waiting for a clear, scheduled capture.")
+            return
+        }
+        guard activeID == nil else { return }
+        let centre = slot.framing.centre(ra: slot.target.ra, dec: slot.target.dec)
+        activeID = slot.id
+        if await client.observe(ra: centre.ra, dec: centre.dec, name: slot.target.name, framing: slot.framing,
+                                beforeSend: {
+            self.autoRun && self.client.status.initialized == true && Date() < slot.end && self.conditions == self.scheduledConditions &&
+            self.shootable(slot.target, framing: slot.framing).ok
+        }) {
             shooting = true
-            client.log.append(LS("Auto start: {0} is in the cone and clear of the horizon.", p.name))
-            await client.observe(ra: p.ra, dec: p.dec, name: p.name, framing: framing, model: settings.model)
-        } else if !s.ok && shooting {
-            shooting = false
-            client.log.append(LS("Auto stop: {0} — {1}.", p.name, s.reason))
-            await client.stop()
+            shootStatus = LS("Capturing {0}.", slot.target.name)
+        } else {
+            autoRun = false
+            await stopCapture()
+            if activeID == nil { shootStatus = LS("Capture failed. Schedule disarmed.") }
         }
     }
 }
 
+
 struct ControlView: View {
     @ObservedObject private var model = ControlModel.shared
+    @ObservedObject private var stacking = StackingModel.shared
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $model.panel) {
-                ForEach(ControlPanel.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+            ZStack(alignment: .leading) {
+                Picker("", selection: $model.panel) {
+                    ForEach(ControlPanel.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelStyle(.titleAndIcon)
+                .fixedSize()
+                .frame(maxWidth: .infinity)
+
+                if model.panel == .planner {
+                    Menu {
+                        Button(LS("Save schedule…")) { model.saveSchedule() }.disabled(model.schedule.isEmpty)
+                        Button(LS("Open schedule…")) { Task { await model.openSchedule() } }
+                            .disabled(!model.canOpenSchedule)
+                    } label: { Label(LS("Schedule files"), systemImage: "doc.on.doc") }
+                    .fixedSize()
+                }
             }
-            .pickerStyle(.segmented)
-            .labelStyle(.titleAndIcon)
-            .padding(10)
-            .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             Divider()
             Group {
                 switch model.panel {
@@ -221,11 +771,24 @@ struct ControlView: View {
                 case .horizon: HorizonPanel(model: model)
                 case .weather: WeatherPanel(model: model, weather: model.weather)
                 case .telescope: TelescopePanel(model: model, client: model.client)
+                case .ftp: ScopeFTPPanel(client: model.client, canSwitchWiFi: { model.canOpenSchedule })
+                case .stacking: StackingPanel(model: stacking)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .alert(LS("Location or treeline changed"), isPresented: $model.confirmHorizonScheduleChange) {
+            Button(LS("Keep blocks for review"), role: .cancel) {}
+            Button(LS("Remove invalid blocks"), role: .destructive) {
+                Task {
+                    await model.planTonight()
+                    model.removeUnavailableCaptures()
+                }
+            }.disabled(!model.canOpenSchedule)
+        } message: {
+            Text(LS("Tonight is recalculating the capture windows. Keep the affected blocks to reposition them, or remove blocks outside the new windows."))
+        }
     }
 }
 
@@ -234,31 +797,62 @@ struct ControlView: View {
 private struct PlannerPanel: View {
     @ObservedObject var model: ControlModel
     @ObservedObject var client: VesperaClient
-    @EnvironmentObject var pipe: Pipeline
     @State private var query = ""
+    @State private var sort = TargetSort.available
+
+    private enum TargetSort: String, CaseIterable {
+        case available, earliest, altitude
+        var title: String {
+            switch self {
+            case .available: return LS("Time available")
+            case .earliest: return LS("Next clear window")
+            case .altitude: return LS("Peak altitude")
+            }
+        }
+    }
 
     /// In-view targets matching the search (name or common name).
     private var shownPlans: [TargetPlan] {
-        guard !query.isEmpty else { return model.plans }
         let q = query.lowercased()
-        return model.plans.filter { $0.name.lowercased().contains(q) || $0.common.lowercased().contains(q) }
-    }
-    /// Catalogue objects matching the search that are not in the in-view list (so any target can be picked).
-    private var otherMatches: [SkyCatalog.Object] {
-        guard query.count >= 2 else { return [] }
-        let q = query.lowercased()
-        let have = Set(model.plans.map(\.name))
-        return SkyCatalog.objects.filter {
-            !have.contains($0.name) && ($0.name.lowercased().contains(q) || $0.common.lowercased().contains(q))
-        }.prefix(40).map { $0 }
+        let matches = model.plans.filter { q.isEmpty || $0.name.lowercased().contains(q) || $0.common.lowercased().contains(q) }
+        switch sort {
+        case .available: return matches
+        case .earliest: return matches.sorted { ($0.windows.first?.start ?? .distantFuture) < ($1.windows.first?.start ?? .distantFuture) }
+        case .altitude: return matches.sorted { $0.maxAltitude > $1.maxAltitude }
+        }
     }
 
+    @ObservedObject private var settings = ScopeSettings.shared
+    @State private var duration = 30
+
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            ScopeStatusBar(model: model, client: client)
+            Divider()
+            HSplitView {
+                targetBrowser
+                    .frame(minWidth: 175, idealWidth: 215, maxWidth: 285)
+                if let p = model.selected {
+                    FramingSection(plan: p, model: model, client: client)
+                        .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Text(LS("Select a target to frame it."))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }.frame(maxHeight: .infinity)
+            Divider()
+            ScheduleTimeline(model: model, client: client, weather: model.weather, duration: $duration)
+        }
+        .task(id: model.conditions) { await model.planTonight() }
+        .task(id: settings.observer) { await model.weather.load(observer: settings.observer) }
+    }
+
+    private var targetBrowser: some View {
+        VStack(spacing: 0) {
                 HStack {
                     Button(model.planning ? LS("Working…") : LS("What's in view tonight")) { Task { await model.planTonight() } }
-                        .disabled(model.planning)
+                        .disabled(model.planning || model.autoRun)
                     if model.planning { ProgressView().controlSize(.small) }
                     Spacer()
                 }
@@ -271,53 +865,23 @@ private struct PlannerPanel: View {
                 }
                 .padding(6).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .padding(.horizontal, 8).padding(.vertical, 6)
+                Picker(LS("Sort"), selection: $sort) {
+                    ForEach(TargetSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.padding(.horizontal, 8).padding(.bottom, 6)
                 Divider()
-                if model.plans.isEmpty && query.isEmpty {
-                    VStack(spacing: 8) {
-                        Spacer()
-                        Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(.secondary)
-                        Text(LS("Press to list the objects that clear your horizon tonight, longest in view first — or search for any target above."))
-                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            .frame(maxWidth: 280)
-                        Spacer()
-                    }.frame(maxWidth: .infinity)
-                } else {
-                    List(selection: Binding(get: { model.selected?.id }, set: { id in
-                        model.selected = model.plans.first { $0.id == id } ?? model.selected
-                    })) {
-                        if !shownPlans.isEmpty {
-                            Section(query.isEmpty ? LS("In view tonight") : LS("In view, matching")) {
-                                ForEach(shownPlans) { p in planRow(p).tag(p.id) }
-                            }
-                        }
-                        if !otherMatches.isEmpty {
-                            Section(LS("Other catalogue targets")) {
-                                ForEach(otherMatches, id: \.name) { o in
-                                    Button { Task { await model.plan(ra: o.ra, dec: o.dec, name: o.name, common: o.common) } } label: {
-                                        HStack {
-                                            Text(o.name)
-                                            if !o.common.isEmpty { Text(o.common).foregroundStyle(.secondary).font(.caption) }
-                                            Spacer()
-                                            Image(systemName: "arrow.right.circle").foregroundStyle(.secondary)
-                                        }
-                                    }.buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        if shownPlans.isEmpty && otherMatches.isEmpty {
-                            Text(LS("No target matches “{0}”.", query)).foregroundStyle(.secondary)
-                        }
+                List(selection: Binding(get: { model.selectedCaptureID == nil ? model.selected?.id : nil }, set: { id in
+                    if let target = model.plans.first(where: { $0.id == id }) { model.selectTarget(target) }
+                })) {
+                    ForEach(shownPlans) { target in
+                        planRow(target).tag(target.id).draggable(target.id)
+                    }
+                    if shownPlans.isEmpty {
+                        Text(model.planning ? LS("Calculating clear windows…") :
+                                LS("No matching targets clear the cone and treeline during astronomical darkness."))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(width: 320)
-            Divider()
-            if let p = model.selected {
-                TargetDetail(plan: p, model: model, client: client)
-            } else {
-                Color.clear
-            }
-        }
     }
 
     @ViewBuilder private func planRow(_ p: TargetPlan) -> some View {
@@ -327,6 +891,10 @@ private struct PlannerPanel: View {
                 if !p.common.isEmpty { Text(p.common).foregroundStyle(.secondary).font(.caption) }
                 Spacer()
                 Text(hoursText(p.totalMinutes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if let window = p.windows.first {
+                Text("\(window.start.formatted(date: .omitted, time: .shortened)) – \(window.end.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Text(String(format: LS("max %.0f° · Moon %.0f° away"), p.maxAltitude, p.moonSeparation))
                 .font(.caption2).foregroundStyle(.secondary)
@@ -338,51 +906,457 @@ private struct PlannerPanel: View {
     }
 }
 
-private struct TargetDetail: View {
-    let plan: TargetPlan
+private struct ScopeStatusBar: View {
     @ObservedObject var model: ControlModel
     @ObservedObject var client: VesperaClient
-    @EnvironmentObject var pipe: Pipeline
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(plan.common.isEmpty ? plan.name : "\(plan.name) · \(plan.common)").font(.title3.bold())
-                        Text(SkyCatalog.format(ra: plan.ra, dec: plan.dec)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+        TimelineView(.periodic(from: .now, by: 30)) { tick in
+            HStack(spacing: 14) {
+                Label(client.connected ? LS("Telescope connected") : LS("Telescope disconnected"),
+                      systemImage: client.connected ? "dot.radiowaves.left.and.right" : "wifi.slash")
+                    .foregroundStyle(client.connected ? Color.green : Color.secondary)
+                if !client.signerStatus.isEmpty { Text(client.signerStatus).foregroundStyle(.secondary) }
+                if let battery = client.status.battery { Label("\(battery)%", systemImage: "battery.50percent") }
+                if let filter = client.status.filter { Label(filter, systemImage: "camera.filters") }
+                Spacer()
+                if model.autoRun && !model.shootStatus.isEmpty {
+                    Text(model.shootStatus).lineLimit(1)
+                } else if let next = model.schedule.first(where: { $0.start >= tick.date }) {
+                    Text(LS("Next: {0} at {1}", next.target.name,
+                            next.start.formatted(date: .omitted, time: .shortened))).lineLimit(1)
+                } else if client.status.observing {
+                    Text(LS("Capturing"))
                 }
-                SkyPathView(plan: plan, horizon: model.project.horizon, observer: ScopeSettings.shared.observer)
-                    .frame(height: 170)
-                NightTimeline(plan: plan)
-                    .frame(height: 30)
-                GroupBox(LS("Capture windows tonight")) {
-                    if plan.windows.isEmpty {
-                        Text(LS("Not clear of the horizon in the dark tonight.")).font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        ForEach(plan.windows) { w in
-                            HStack {
-                                Image(systemName: "clock")
-                                Text("\(timeText(w.start)) – \(timeText(w.end))").monospacedDigit()
-                                Spacer()
-                                Text(String(format: LS("%dh %02dm, up to %.0f°"), w.minutes / 60, w.minutes % 60, w.maxAltitude))
-                                    .foregroundStyle(.secondary)
+                Button(LS("Telescope")) { model.panel = .telescope }.buttonStyle(.borderless)
+            }.font(.caption).padding(.horizontal, 12).padding(.vertical, 7)
+        }
+    }
+}
+
+private struct ScheduleTimeline: View {
+    @ObservedObject var model: ControlModel
+    @ObservedObject var client: VesperaClient
+    @ObservedObject var weather: WeatherModel
+    @Binding var duration: Int
+    @State private var pickedStart: Date?
+    @FocusState private var timelineFocused: Bool
+
+    @State private var dragLimit: String?
+    @State private var hoveredBlock: UUID?
+    @State private var resize: EdgeDrag?
+
+    @State private var move: BlockDrag?
+
+    private struct BlockDrag {
+        let id: UUID
+        let origin: Date
+        let ranges: [ClosedRange<Date>]
+        let night: DateInterval
+    }
+
+    private struct EdgeDrag {
+        let id: UUID
+        let edge: ScheduleEdge
+        let origin: Date
+        let bounds: ScheduleResizeBounds
+        let night: DateInterval
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(LS("Capture schedule")).font(.headline)
+                Spacer()
+                Stepper(LS("{0} min", duration), value: $duration, in: 5...360, step: 5)
+                    .fixedSize()
+                Button(LS("Add next available slot")) {
+                    if let target = model.selected { _ = model.addSlot(target, at: nil, duration: duration) }
+                }.disabled(model.selected == nil || model.autoRun || model.planning)
+            }
+            if let dark = model.darkness {
+                let twilight = twilightAxis(for: dark)
+                let axis = move?.night ?? resize?.night ?? DateInterval(
+                    start: min(twilight.start, model.schedule.first?.start ?? twilight.start),
+                    end: max(twilight.end, model.schedule.map(\.end).max() ?? twilight.end))
+                GeometryReader { geo in
+                    let width = geo.size.width
+                    let height = geo.size.height
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5).fill(Color.indigo.opacity(0.28))
+                        timeBand(start: dark.start, end: dark.end, axis: axis, width: width,
+                                 height: height, color: Color(nsColor: .controlBackgroundColor))
+                        if let selected = model.selected {
+                            let preview = model.framedPlan(selected, framing: model.framing)
+                            ForEach(preview.windows) { window in
+                                timeBand(start: window.start, end: window.end, axis: axis, width: width,
+                                         height: height, color: Color.accentColor.opacity(0.24))
                             }
-                            .font(.callout)
+                        }
+                        if let target = model.selected {
+                            visibilityStrips(target: target, dark: dark, axis: axis)
+                                .allowsHitTesting(false)
+                        }
+                        ForEach(model.schedule) { slot in
+                            scheduleBlock(slot, night: axis, width: width)
+                                .zIndex(resize?.id == slot.id || move?.id == slot.id ? 2 : hoveredBlock == slot.id ? 1 : 0)
                         }
                     }
+                    .frame(width: width, height: height)
+                    .coordinateSpace(name: "scheduleTimeline")
+                    .contentShape(Rectangle())
+                    .dropDestination(for: String.self) { items, location in
+                        guard width > 0, let id = items.first,
+                              let target = model.plans.first(where: { $0.id == id }) else { return false }
+                        let fraction = Double(min(1, max(0, location.x / width)))
+                        let raw = axis.start.addingTimeInterval(fraction * axis.duration)
+                        let minute = Date(timeIntervalSinceReferenceDate: ceil(raw.timeIntervalSinceReferenceDate / 60) * 60)
+                        return model.addSlot(target, at: minute, duration: duration)
+                    }
+                }.frame(height: 48)
+                    .focusable()
+                    .focused($timelineFocused)
+                    .onDeleteCommand {
+                        guard model.canResizeSchedule, let id = model.selectedCaptureID else { return }
+                        model.removeSlot(id)
+                    }
+                cloudStrip(axis: axis)
+                    .frame(height: 10)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+
+                HStack {
+                    Text(time(axis.start))
+                    Spacer()
+                    if let dragLimit { Text(dragLimit) }
+                    Spacer()
+                    Text(time(axis.end))
+                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                timelineLegend
+                HStack {
+                    DatePicker(LS("Start"), selection: Binding(
+                        get: { min(dark.end, max(dark.start, pickedStart ?? dark.start)) },
+                        set: { pickedStart = $0 }
+                    ), in: dark.start...dark.end, displayedComponents: [.date, .hourAndMinute])
+                    Button(LS("Add at start time")) {
+                        if let target = model.selected {
+                            _ = model.addSlot(target, at: pickedStart ?? dark.start, duration: duration)
+                        }
+                    }
+                    Spacer()
+                }.disabled(model.selected == nil || model.autoRun || model.planning)
+            } else {
+                Text(LS("No astronomical darkness in the next 24 hours.")).font(.caption).foregroundStyle(.secondary)
+                if let first = model.schedule.first,
+                   let last = model.schedule.map(\.end).max(), first.start < last {
+                    let axis = DateInterval(start: first.start, end: last)
+                    GeometryReader { geo in
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.18))
+                            ForEach(model.schedule) { slot in
+                                scheduleBlock(slot, night: axis, width: geo.size.width)
+                            }
+                        }.frame(width: geo.size.width, height: geo.size.height)
+                    }.frame(height: 48)
+                    Label(LS("Target not in view"), systemImage: "square.fill")
+                        .foregroundStyle(.white).font(.caption).padding(4).background(.black)
                 }
-                FramingSection(plan: plan, model: model, client: client)
             }
-            .padding(16)
+            if !model.schedule.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(model.schedule) { slot in
+                            HStack {
+                                Text("\(time(slot.start)) – \(time(slot.end))").monospacedDigit()
+                                Button(slot.target.name) { selectBlock(slot) }.buttonStyle(.plain)
+                                Spacer()
+                                if model.availability(of: slot) == .notVisible {
+                                    Text(LS("Not in view")).foregroundStyle(.white).padding(.horizontal, 4)
+                                        .background(.black, in: RoundedRectangle(cornerRadius: 3))
+                                }
+                                Button { model.removeSlot(slot.id) } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.borderless).disabled(model.autoRun)
+                                    .accessibilityLabel(LS("Remove capture"))
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 82)
+            }
+            HStack {
+                if model.autoRun {
+                    Button(LS("Disarm and stop")) { Task { await model.disarmSchedule() } }
+                } else {
+                    Button(LS("Arm schedule")) { model.armSchedule() }
+                        .disabled(model.schedule.isEmpty || !client.canCommand || client.busy)
+                }
+                Button(LS("Clear schedule")) { model.clearSchedule() }
+                    .disabled(model.schedule.isEmpty || model.autoRun)
+                Spacer()
+                Text(LS("Park after last capture")).font(.caption).foregroundStyle(.secondary)
+            }
+            if !model.schedulingMessage.isEmpty { Text(model.schedulingMessage).font(.caption).foregroundStyle(.secondary) }
+            if !model.shootStatus.isEmpty { Text(model.shootStatus).font(.caption).foregroundStyle(.secondary) }
+        }.padding(10)
+    }
+
+    private func selectBlock(_ slot: ScheduledCapture) {
+        model.selectCapture(slot)
+        timelineFocused = true
+    }
+
+    private func timeBand(start: Date, end: Date, axis: DateInterval, width: CGFloat,
+                          height: CGFloat, color: Color) -> some View {
+        let left = position(start, in: axis, width: width)
+        let right = position(end, in: axis, width: width)
+        return Rectangle().fill(color)
+            .frame(width: max(0, right - left), height: height)
+            .position(x: (left + right) / 2, y: height / 2)
+            .allowsHitTesting(false)
+    }
+
+    private func scheduleBlock(_ slot: ScheduledCapture, night: DateInterval, width: CGFloat) -> some View {
+        let left = position(slot.start, in: night, width: width)
+        let right = position(slot.end, in: night, width: width)
+        let availability = model.availability(of: slot)
+        let shown = model.canResizeSchedule && (hoveredBlock == slot.id || resize?.id == slot.id || move?.id == slot.id)
+        return Text(slot.target.name)
+            .font(.caption2).lineLimit(1)
+            .frame(width: max(0, right - left), height: 24)
+            .background {
+                switch availability {
+                case .valid: RoundedRectangle(cornerRadius: 2).fill(Color.accentColor)
+                case .notVisible: RoundedRectangle(cornerRadius: 2).fill(Color.black)
+                case .outsideWindow:
+                    Canvas { context, size in
+                        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.red.opacity(0.35)))
+                        var hatch = Path()
+                        for x in stride(from: -size.height, to: size.width, by: 6) {
+                            hatch.move(to: CGPoint(x: x, y: size.height))
+                            hatch.addLine(to: CGPoint(x: x + size.height, y: 0))
+                        }
+                        context.stroke(hatch, with: .color(.red), lineWidth: 2)
+                    }.clipShape(RoundedRectangle(cornerRadius: 2))
+                }
+            }
+            .foregroundStyle(.white)
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(
+                model.selectedCaptureID == slot.id ? Color.white : Color.clear, lineWidth: 1.5))
+            .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("scheduleTimeline"))
+                .onChanged { drag in
+                    guard model.canResizeSchedule, width > 0, resize == nil else { return }
+                    if move == nil {
+                        selectBlock(slot)
+                        move = BlockDrag(id: slot.id, origin: slot.start, ranges: model.moveRanges(for: slot), night: night)
+                    }
+                    guard let move, move.id == slot.id, move.night == night else { return }
+                    let offset = Double(drag.translation.width / width) * night.duration
+                    let raw = move.origin.addingTimeInterval(offset)
+                    let snapped = Date(timeIntervalSinceReferenceDate: (raw.timeIntervalSinceReferenceDate / 60).rounded() * 60)
+                    let candidates = move.ranges.map { min($0.upperBound, max($0.lowerBound, snapped)) }
+                    if let start = candidates.min(by: { abs($0.timeIntervalSince(snapped)) < abs($1.timeIntervalSince(snapped)) }) {
+                        model.moveSlot(slot.id, to: start)
+                        dragLimit = start == snapped ? nil : LS("Snapped to a clear, unoccupied window")
+                    } else {
+                        dragLimit = LS("No clear interval can fit this capture")
+                    }
+                }
+                .onEnded { _ in move = nil; dragLimit = nil })
+            .onTapGesture { selectBlock(slot) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { selectBlock(slot) }
+            .overlay {
+                let half = max(0, right - left) / 2
+                let inset = min(5, half / 2)
+                ZStack {
+                    edgeHandle(slot, edge: .start, x: -half + inset, night: night, width: width)
+                    edgeHandle(slot, edge: .end, x: half - inset, night: night, width: width)
+                }
+                .opacity(shown ? 1 : 0)
+                .allowsHitTesting(shown)
+            }
+            .onHover { inside in
+                if inside { hoveredBlock = slot.id }
+                else if hoveredBlock == slot.id, resize?.id != slot.id { hoveredBlock = nil }
+            }
+            .position(x: (left + right) / 2, y: 33)
+    }
+
+    private func edgeHandle(_ slot: ScheduledCapture, edge: ScheduleEdge, x: CGFloat,
+                            night: DateInterval, width: CGFloat) -> some View {
+        let date = edge == .start ? slot.start : slot.end
+        return VStack(spacing: 2) {
+            Text(time(date)).font(.caption2.monospacedDigit()).fixedSize()
+                .padding(.horizontal, 3)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
+                .offset(x: edge == .start ? -12 : 12)
+                .allowsHitTesting(false)
+            Capsule().fill(.white).frame(width: 4, height: 17)
+                .frame(width: 9, height: 24)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("scheduleTimeline"))
+                    .onChanged { drag in
+                        guard width > 0 else { return }
+                        if resize == nil, let bounds = model.resizeBounds(slot.id, edge: edge) {
+                            resize = EdgeDrag(id: slot.id, edge: edge, origin: date, bounds: bounds, night: night)
+                        }
+                        guard let resize, resize.id == slot.id, resize.edge == edge, resize.night == night else { return }
+                        let delta = Double(drag.translation.width / width) * night.duration
+                        let raw = resize.origin.addingTimeInterval(delta)
+                        let minute = (raw.timeIntervalSinceReferenceDate / 60).rounded() * 60
+                        let proposed = Date(timeIntervalSinceReferenceDate: minute)
+                        dragLimit = proposed < resize.bounds.range.lowerBound ? resize.bounds.lowerReason :
+                            proposed > resize.bounds.range.upperBound ? resize.bounds.upperReason : nil
+                        model.resizeSlot(slot.id, edge: edge, date: proposed, bounds: resize.bounds.range)
+                    }
+                    .onEnded { _ in resize = nil; hoveredBlock = nil; dragLimit = nil })
+                .accessibilityLabel(edge == .start ? LS("Adjust capture start") : LS("Adjust capture end"))
+        }
+        .offset(x: x, y: -10)
+    }
+
+    private var timelineLegend: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading, spacing: 7) {
+            legendItem(LS("Capture window"), symbol: "rectangle.fill", color: .blue)
+            legendItem(LS("Twilight"), symbol: "rectangle.fill", color: .indigo)
+            legendItem(LS("Treeline traced"), symbol: "minus", color: .green)
+            legendItem(LS("Treeline unknown"), symbol: "line.diagonal", color: Color(red: 0.18, green: 0.55, blue: 0.30))
+            legendItem(LS("Allowed azimuth"), symbol: "minus", color: .cyan)
+            legendItem(LS("Outside capture window"), symbol: "line.diagonal", color: .red)
+            legendItem(LS("Target not in view"), symbol: "square.fill", color: .black)
+            HStack(spacing: 6) {
+                Capsule().fill(LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 19, height: 6)
+                Text(LS("Clouds: clear to overcast"))
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(8)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(LS("Timeline legend"))
+    }
+
+    private func legendItem(_ label: String, symbol: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(color).frame(width: 19)
+                .accessibilityHidden(true)
+            Text(label)
         }
     }
 
-    private func timeText(_ d: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
+    private func cloudStrip(axis: DateInterval) -> some View {
+        let hours = weather.hours.filter { $0.cloudTotal.isFinite }.sorted { $0.time < $1.time }
+        return Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray.opacity(0.25)))
+            for (first, last) in zip(hours, hours.dropFirst()) {
+                let duration = last.time.timeIntervalSince(first.time)
+                guard duration > 0, duration <= 3600 else { continue }
+                let start = max(first.time, axis.start)
+                let end = min(last.time, axis.end)
+                guard start < end else { continue }
+                let x = size.width * CGFloat(start.timeIntervalSince(axis.start) / axis.duration)
+                let right = size.width * CGFloat(end.timeIntervalSince(axis.start) / axis.duration)
+                func color(at date: Date) -> Color {
+                    let fraction = date.timeIntervalSince(first.time) / duration
+                    let clouds = first.cloudTotal + (last.cloudTotal - first.cloudTotal) * fraction
+                    let cover = max(0, min(1, clouds / 100))
+                    return Color(hue: (1 - cover) / 3, saturation: 0.8, brightness: 0.9)
+                }
+                let midpoint = start.addingTimeInterval(end.timeIntervalSince(start) / 2)
+                let gradient = Gradient(colors: [color(at: start), color(at: midpoint), color(at: end)])
+                let rect = Path(CGRect(x: x, y: 0, width: right - x, height: size.height))
+                context.fill(rect, with: .linearGradient(gradient, startPoint: CGPoint(x: x, y: 0),
+                                                          endPoint: CGPoint(x: right, y: 0)))
+            }
+        }
+        .help(LS("Total cloud cover from Sky Forecast. Green is clear, red is overcast, grey is unavailable."))
+        .accessibilityLabel(LS("Hourly cloud cover forecast"))
+    }
+
+    private func visibilityStrips(target: TargetPlan, dark: DateInterval, axis: DateInterval) -> some View {
+        let horizon = model.project.horizon
+        let unknownSkyline = model.project.tracedCoverage.map { $0 ? -90.0 : 90.0 }
+        let openSky = Array(repeating: -90.0, count: 360)
+        let cone = model.conditions.cone
+        let frame = model.framing
+        let centre = frame.centre(ra: target.ra, dec: target.dec)
+        let fov = frame.field(for: model.conditions.scope)
+        var observer = model.conditions.observer
+        // Isolate obstruction from the skyline. The main lane still enforces the cone and altitude floor.
+        observer.minAltitude = -90
+        let terrainObserver = observer
+        return Canvas { context, size in
+            var unknownMask = Path()
+            var time = dark.start
+            while time < dark.end {
+                let end = min(dark.end, time.addingTimeInterval(60))
+                let mid = time.addingTimeInterval(end.timeIntervalSince(time) / 2)
+                let jd = Astro.julianDate(mid)
+                let x = size.width * CGFloat(time.timeIntervalSince(axis.start) / axis.duration)
+                let w = size.width * CGFloat(end.timeIntervalSince(time) / axis.duration)
+                let unknown = NightPlanner.blockedShare(ra: centre.ra, dec: centre.dec, jd: jd, fov: fov,
+                                                          observer: terrainObserver, horizon: horizon,
+                                                          skyline: unknownSkyline, rotation: frame.angle).share > 0
+                let strip = CGRect(x: x, y: size.height - 4, width: w, height: 3)
+                if unknown {
+                    unknownMask.addRect(strip)
+                    context.fill(Path(strip), with: .color(Color(red: 0.03, green: 0.30, blue: 0.14)))
+                } else {
+                    context.fill(Path(strip), with: .color(.green))
+                }
+                let insideCone = cone.isFull || NightPlanner.blockedShare(
+                    ra: centre.ra, dec: centre.dec, jd: jd, fov: fov,
+                    observer: terrainObserver, horizon: horizon, cone: cone,
+                    skyline: openSky, rotation: frame.angle).share == 0
+                if insideCone {
+                    let rect = CGRect(x: x, y: size.height - 8, width: w, height: 3)
+                    context.fill(Path(rect), with: .color(.cyan))
+                }
+                time = end
+            }
+            var hatchContext = context
+            hatchContext.clip(to: unknownMask)
+            var hatch = Path()
+            for x in stride(from: CGFloat(-5), to: size.width + 5, by: 5) {
+                hatch.move(to: CGPoint(x: x, y: size.height))
+                hatch.addLine(to: CGPoint(x: x + 5, y: size.height - 5))
+            }
+            hatchContext.stroke(hatch, with: .color(.green.opacity(0.55)), lineWidth: 1)
+        }
+        .accessibilityLabel(LS("Treeline coverage and allowed azimuth for the selected camera frame"))
+    }
+
+    private func twilightAxis(for dark: DateInterval) -> DateInterval {
+        let observer = model.conditions.observer
+        func edge(_ date: Date, step: TimeInterval) -> Date {
+            let outer = date.addingTimeInterval(step)
+            // An ongoing night begins at the current time, with no preceding twilight at that boundary.
+            guard !NightPlanner.isDark(outer, observer: observer) else { return date }
+            var last = date
+            for index in 1...36 {
+                let sample = date.addingTimeInterval(Double(index) * step)
+                let jd = Astro.julianDate(sample)
+                let sun = Astro.sun(jd)
+                let altitude = Astro.altAz(ra: sun.ra, dec: sun.dec, jd: jd,
+                                           lat: observer.latitude, lon: observer.longitude).alt
+                if altitude >= 0 { break }
+                last = sample
+            }
+            return last
+        }
+        return DateInterval(start: edge(dark.start, step: -300), end: edge(dark.end, step: 300))
+    }
+
+    private func time(_ date: Date) -> String {
+        DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short)
+    }
+
+    private func position(_ date: Date, in dark: DateInterval, width: CGFloat) -> CGFloat {
+        width * CGFloat(min(1, max(0, date.timeIntervalSince(dark.start) / dark.duration)))
+    }
+
+    private func span(from start: Date, to end: Date, in dark: DateInterval, width: CGFloat) -> CGFloat {
+        max(0, position(end, in: dark, width: width) - position(start, in: dark, width: width))
     }
 }
 
@@ -526,7 +1500,7 @@ private struct SkyPathView: View {
 }
 
 /// A small equal-scale sketch of the camera frame with the target drawn to its catalogue size, so you can
-/// see at a glance whether it fits one frame or needs a mosaic. Degrees map to pixels equally on both axes.
+/// see at a glance whether it fits the camera field. Degrees map to pixels equally on both axes.
 private struct FrameScaleInset: View {
     let plan: TargetPlan
     private var fov: (w: Double, h: Double) { ScopeSettings.shared.fov }
@@ -558,67 +1532,12 @@ private struct FrameScaleInset: View {
         guard let r = radius, r > 0 else { return String(format: LS("Frame %@ \u{00D7} %@"), arcmin(fov.w), arcmin(fov.h)) }
         let d = arcmin(r * 2)
         if r * 2 <= fov.w && r * 2 <= fov.h { return String(format: LS("%@ \u{00B7} fits the frame"), d) }
-        let nx = max(1, Int(ceil(r * 2 / fov.w))), ny = max(1, Int(ceil(r * 2 / fov.h)))
-        return String(format: LS("%@ \u{00B7} ~%d\u{00D7}%d frames"), d, nx, ny)
+        return String(format: LS("%@ \u{00B7} larger than the native frame"), d)
     }
     private func arcmin(_ deg: Double) -> String {
         let m = deg * 60
         return m >= 60 ? String(format: "%.1f\u{00B0}", deg) : String(format: "%.0f\u{2032}", m)
     }
-}
-
-/// A dusk-to-dawn strip of tonight's dark hours with this target's capture windows at clock-accurate
-/// positions. Built so several targets can stack on one time axis once an evening's plan has more than one.
-private struct NightTimeline: View {
-    let plan: TargetPlan
-
-    private var dark: (start: Date, end: Date)? {
-        guard let a = plan.track.first?.time, let b = plan.track.last?.time, b > a else { return nil }
-        return (a, b)
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            if let d = dark {
-                let w = geo.size.width, h = geo.size.height
-                let total = d.end.timeIntervalSince(d.start)
-                let x: (Date) -> CGFloat = { CGFloat($0.timeIntervalSince(d.start) / max(1, total)) * w }
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.blue.opacity(0.18))
-                    ForEach(hours(d), id: \.self) { t in
-                        let xx = x(t)
-                        Path { p in p.move(to: CGPoint(x: xx, y: 11)); p.addLine(to: CGPoint(x: xx, y: h)) }
-                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                        Text(hh(t)).font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary)
-                            .position(x: xx, y: 5)
-                    }
-                    ForEach(plan.windows) { win in
-                        let x0 = x(win.start), x1 = x(win.end)
-                        RoundedRectangle(cornerRadius: 3).fill(Color.accentColor.opacity(0.85))
-                            .frame(width: max(2, x1 - x0), height: max(4, h - 16))
-                            .position(x: (x0 + x1) / 2, y: 11 + max(4, h - 16) / 2)
-                    }
-                    let now = Date()
-                    if now >= d.start && now <= d.end {
-                        let xx = x(now)
-                        Path { p in p.move(to: CGPoint(x: xx, y: 11)); p.addLine(to: CGPoint(x: xx, y: h)) }
-                            .stroke(Color.red, lineWidth: 1.5)
-                    }
-                }
-            } else {
-                Color.clear
-            }
-        }
-    }
-
-    private func hours(_ d: (start: Date, end: Date)) -> [Date] {
-        var out: [Date] = []
-        let cal = Calendar.current
-        var t = cal.nextDate(after: d.start, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? d.start
-        while t <= d.end { out.append(t); t = t.addingTimeInterval(3600) }
-        return out
-    }
-    private func hh(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = "HH"; return f.string(from: d) }
 }
 
 // MARK: Horizon tracing
@@ -641,7 +1560,61 @@ private struct HorizonPanel: View {
     @State private var anchorNight = true   // the anchor photo for auto-calibration: plate-solved vs compass
     @State private var bearingIndex: Int?   // which calibration point is being set from the map
 
-    struct CalPoint: Identifiable { let id = UUID(); var x: Double; var y: Double; var az: Double }
+    @State private var telescopeElevation = ""
+    @State private var telescopeBase: Double?
+    @State private var telescopeSource = ""
+
+    struct CalPoint: Identifiable {
+        let id = UUID()
+        var x: Double
+        var y: Double
+        var az: Double
+        var coordinate: CLLocationCoordinate2D? = nil
+        var base: Double? = nil
+        var source = ""
+        var elevation = ""
+    }
+
+    private var telescopeCoordinate: CLLocationCoordinate2D {
+        let observer = ScopeSettings.shared.observer
+        return CLLocationCoordinate2D(latitude: observer.latitude, longitude: observer.longitude)
+    }
+
+    private var verticalRows: [Double] {
+        guard let photo, photo.size.height > 0, let width = panoramaWidthDeg(), width > 0,
+              let height = HorizonElevation.value(telescopeElevation, base: telescopeBase) else { return [] }
+        let degreesPerRow = width * Double(photo.size.height / photo.size.width)
+        let origin = CLLocation(latitude: telescopeCoordinate.latitude, longitude: telescopeCoordinate.longitude)
+        return cal.compactMap { point in
+            guard let coordinate = point.coordinate,
+                  let landmark = HorizonElevation.value(point.elevation, base: point.base) else { return nil }
+            let distance = origin.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+            guard distance >= 1 else { return nil }
+            let curvature = distance * distance / (2 * 6_371_000)
+            let altitude = atan2(landmark - height - curvature, distance) / Astro.deg
+            return point.y + altitude / degreesPerRow
+        }
+    }
+
+    private var calibratedHorizon: Double {
+        let rows = verticalRows
+        return rows.isEmpty ? horizonY : rows.reduce(0, +) / Double(rows.count)
+    }
+
+    private func fetchTelescopeElevation() {
+        let coordinate = telescopeCoordinate
+        telescopeBase = photoLoc.flatMap { $0.elevation == 0 ? nil : $0.elevation }
+        telescopeSource = telescopeBase == nil ? "" : LS("Photo GPS")
+        Task {
+            let result = await HorizonElevation.lookup(coordinate)
+            guard coordinate.latitude == telescopeCoordinate.latitude,
+                  coordinate.longitude == telescopeCoordinate.longitude else { return }
+            if let elevation = result?.elevation {
+                telescopeBase = elevation
+                telescopeSource = result?.dataset ?? LS("Public elevation")
+            }
+        }
+    }
 
     enum TraceMethod: String, CaseIterable, Identifiable {
         case metadata, solve
@@ -671,7 +1644,10 @@ private struct HorizonPanel: View {
                         if isPanorama {
                             // the assumed horizon (altitude 0) line
                             Path { p in
-                                p.move(to: CGPoint(x: rect.minX, y: rect.midY)); p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+                                let y = rect.minY + CGFloat(calibratedHorizon) * rect.height
+                                if (rect.minY...rect.maxY).contains(y) {
+                                    p.move(to: CGPoint(x: rect.minX, y: y)); p.addLine(to: CGPoint(x: rect.maxX, y: y))
+                                }
                             }.stroke(Color.cyan.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             ForEach(cal) { c in
                                 ZStack {
@@ -717,6 +1693,12 @@ private struct HorizonPanel: View {
                         }
                     }
                 } header: { Text(LS("Photo")) }
+                Section {
+                    elevationRow(LS("Telescope elevation (m)"), text: $telescopeElevation,
+                                 base: telescopeBase, source: telescopeSource)
+                    Button(LS("Pick telescope position on map")) { bearingIndex = -1 }
+                } header: { Text(LS("Telescope elevation")) }
+
                 if isPanorama {
                     Section {
                         Picker(LS("Anchor photo"), selection: $anchorNight) {
@@ -735,15 +1717,27 @@ private struct HorizonPanel: View {
                     }
                     Section {
                         ForEach(cal.indices, id: \.self) { i in
-                            HStack {
-                                Image(systemName: "mappin.circle").foregroundStyle(.cyan)
-                                Text(LS("Bearing")).frame(width: 58, alignment: .leading)
-                                TextField("", value: $cal[i].az, format: .number).frame(width: 52).multilineTextAlignment(.trailing)
-                                Text("°").foregroundStyle(.secondary)
-                                Spacer()
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Image(systemName: "mappin.circle").foregroundStyle(.cyan)
+                                    Text(LS("Landmark {0}", i + 1))
+                                    Spacer()
+                                    TextField(LS("Bearing"), value: $cal[i].az, format: .number)
+                                        .labelsHidden().frame(width: 60).multilineTextAlignment(.trailing)
+                                    Text("°").foregroundStyle(.secondary)
+                                }
                                 Button { bearingIndex = i } label: { Label(LS("From map"), systemImage: "map") }
-                            }
+                                elevationRow(LS("Landmark elevation (m)"), text: $cal[i].elevation,
+                                             base: cal[i].base, source: cal[i].source)
+                            }.padding(.vertical, 3)
                         }
+                        if verticalRows.count == 2, let width = panoramaWidthDeg(), let photo {
+                            let spread = abs(verticalRows[0] - verticalRows[1]) * width * Double(photo.size.height / photo.size.width)
+                            Text(String(format: LS("Vertical references differ by %.1f°."), spread))
+                                .font(.caption).foregroundStyle(spread > 1 ? Color.orange : Color.secondary)
+                        }
+                        Text(LS("Use the height of the exact point in the photo. Enter an absolute elevation, or +10 to add 10 m to the lookup."))
+                            .font(.caption).foregroundStyle(.secondary)
                         if cal.count == 2 {
                             let width = panoramaWidthDeg()
                             HStack {
@@ -770,7 +1764,7 @@ private struct HorizonPanel: View {
                     } header: {
                         HStack(spacing: 4) {
                             Text(LS("Azimuth calibration"))
-                            InfoButton(text: LS("A panorama has no reliable field of view in its data, so two points of known compass bearing set the width and the compass offset exactly. Azimuth runs left to right across the panorama; the dashed line is the assumed horizon (altitude 0), taken as the level centre of an iPhone panorama."))
+                            InfoButton(text: LS("A panorama has no reliable field of view in its data, so two points of known compass bearing set the width and the compass offset exactly. Azimuth runs left to right across the panorama; the dashed line is altitude 0. Elevation references refine its position when supplied."))
                         }
                     } footer: {
                         Text(LS("North is 0°, east 90°, south 180°, west 270°. Two well-separated points give the best accuracy. Use “From map” to read a point's exact bearing off the satellite map — far more accurate than the phone's compass."))
@@ -803,7 +1797,6 @@ private struct HorizonPanel: View {
                     LabeledContent(LS("Traced so far"), value: String(format: LS("%d of 360°"), tracedDegrees()))
                     Button(LS("Clear the whole horizon"), role: .destructive) {
                         model.project = HorizonProject(); points = []; model.saveHorizon()
-                        Task { await model.planTonight() }   // the Sky cone and the windows follow the horizon
                     }
                 } header: { Text(LS("Horizon")) }
             }
@@ -813,9 +1806,57 @@ private struct HorizonPanel: View {
         .onAppear { reloadFromLast() }
         .onChange(of: model.lastPhotoURL) { _ in reloadFromLast() }
         .sheet(isPresented: Binding(get: { bearingIndex != nil }, set: { if !$0 { bearingIndex = nil } })) {
-            BearingSheet(observer: ScopeSettings.shared.observer) { az in
-                if let i = bearingIndex, cal.indices.contains(i) { cal[i].az = az }
+            BearingSheet(observer: ScopeSettings.shared.observer,
+                         landmarks: cal.compactMap(\.coordinate), placingTelescope: bearingIndex == -1) { coordinate in
+                if bearingIndex == -1 {
+                    ScopeSettings.shared.observer.latitude = coordinate.latitude
+                    ScopeSettings.shared.observer.longitude = coordinate.longitude
+                    photoLoc = nil
+                    telescopeElevation = ""
+                    fetchTelescopeElevation()
+                    for i in cal.indices {
+                        if let point = cal[i].coordinate { cal[i].az = geoBearing(from: coordinate, to: point) }
+                    }
+                } else if let i = bearingIndex, cal.indices.contains(i) {
+                    cal[i].az = geoBearing(from: telescopeCoordinate, to: coordinate)
+                    cal[i].coordinate = coordinate
+                    cal[i].base = nil
+                    cal[i].source = ""
+                    cal[i].elevation = ""
+                    let id = cal[i].id
+                    Task {
+                        let found = await HorizonElevation.lookup(coordinate)
+                        guard let j = cal.firstIndex(where: { $0.id == id }),
+                              cal[j].coordinate?.latitude == coordinate.latitude,
+                              cal[j].coordinate?.longitude == coordinate.longitude else { return }
+                        cal[j].base = found?.elevation
+                        cal[j].source = found?.dataset ?? ""
+                    }
+                }
                 bearingIndex = nil
+            }
+        }
+    }
+
+    private func elevationRow(_ label: String, text: Binding<String>, base: Double?, source: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.caption)
+            if let base {
+                Text(String(format: LS("Lookup: %.1f m"), base) + (source.isEmpty ? "" : " · " + source))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Text(LS("Your elevation or adjustment")).font(.caption2)
+            TextField(LS("Your elevation or adjustment"), text: text,
+                      prompt: Text(base == nil ? LS("e.g. 360") : LS("e.g. +10")))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .accessibilityLabel(label + " · " + LS("Your elevation or adjustment"))
+                .frame(minHeight: 24)
+            if let value = HorizonElevation.value(text.wrappedValue, base: base) {
+                Text(String(format: LS("Effective elevation: %.1f m"), value))
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if !text.wrappedValue.isEmpty {
+                Text(LS("Invalid elevation or missing lookup value.")).font(.caption2).foregroundStyle(.orange)
             }
         }
     }
@@ -835,6 +1876,20 @@ private struct HorizonPanel: View {
         status = img == nil ? LS("The saved photo could not be opened, but its treeline is loaded. “Clear trace” still removes it, or use “Clear the whole horizon”.") : ""
         if let t = model.project.traces.last(where: { $0.photoPath == url.path }) {
             points = t.points.map { $0.cg }
+            if let saved = t.elevationCalibration {
+                cal = saved.anchors.map { anchor in
+                    CalPoint(x: anchor.point.x, y: anchor.point.y, az: anchor.azimuth,
+                             coordinate: anchor.coordinate.map {
+                                 CLLocationCoordinate2D(latitude: $0.x, longitude: $0.y)
+                             }, base: anchor.base, source: anchor.source, elevation: anchor.entry)
+                }
+                telescopeBase = saved.base
+                telescopeSource = saved.source
+                telescopeElevation = saved.entry
+                horizonY = saved.fallbackRow
+                tracing = true
+            }
+
         } else { points = [] }
     }
 
@@ -878,6 +1933,8 @@ private struct HorizonPanel: View {
             ScopeSettings.shared.observer.longitude = loc.lon
             ScopeSettings.shared.observer.elevation = loc.elevation
             status = LS("Observing location set from the photo's GPS.")
+            telescopeElevation = ""
+            fetchTelescopeElevation()
         }
     }
 
@@ -941,7 +1998,6 @@ private struct HorizonPanel: View {
             model.project.rebuildHorizon()
             model.saveHorizon()
             status = LS("Removed this photo's treeline from the horizon.")
-            Task { await model.planTonight() }   // the Sky cone and the windows follow the horizon
         }
     }
 
@@ -953,14 +2009,23 @@ private struct HorizonPanel: View {
         if isPanorama {
             guard cal.count == 2 else { status = LS("Set two calibration points first."); return }
             sky = PhotoSky.fromPanorama(width: Int(photo?.size.width ?? 0), height: Int(photo?.size.height ?? 0),
-                                        calibration: cal.map { (x: $0.x, az: $0.az) }, horizonY: horizonY)
+                                        calibration: cal.map { (x: $0.x, az: $0.az) }, horizonY: calibratedHorizon)
             guard let s = sky else { status = LS("The two calibration points are at the same place; move them apart."); return }
             var pts: [HorizonPoint] = []
             for p in points { if let aa = s.map(p) { pts.append(HorizonPoint(az: aa.az, alt: aa.alt)) } }
-            model.project.traces.append(.init(photoPath: url.path, points: points.map(Point2.init), solvedDate: nil, basis: s.basis, samples: pts))
-            model.project.horizon.set(from: pts)
+            let calibration = HorizonProject.ElevationCalibration(anchors: cal.map { point in
+                HorizonProject.ElevationAnchor(point: Point2(x: point.x, y: point.y), azimuth: point.az,
+                    coordinate: point.coordinate.map { Point2(x: $0.latitude, y: $0.longitude) },
+                    base: point.base, source: point.source, entry: point.elevation)
+            }, base: telescopeBase, source: telescopeSource, entry: telescopeElevation, fallbackRow: horizonY)
+            if let elevation = HorizonElevation.value(telescopeElevation, base: telescopeBase) {
+                ScopeSettings.shared.observer.elevation = elevation
+            }
+            model.project.traces.removeAll { $0.photoPath == url.path }
+            model.project.traces.append(.init(photoPath: url.path, points: points.map(Point2.init), solvedDate: nil, basis: s.basis, samples: pts,
+                                               elevationCalibration: calibration))
+            model.project.rebuildHorizon()
             model.saveHorizon()
-            Task { await model.planTonight() }
             status = LS("Added {0} points. {1}", pts.count, s.basis)
             points = []
             return
@@ -986,7 +2051,6 @@ private struct HorizonPanel: View {
                                           solvedDate: method == .solve ? photoDate(url) : nil, basis: sky.basis, samples: pts))
         model.project.horizon.set(from: pts)
         model.saveHorizon()
-        Task { await model.planTonight() }
         status = LS("Added {0} points. {1}", pts.count, sky.basis)
         points = []
     }
@@ -1084,73 +2148,159 @@ private struct TelescopePanel: View {
     @ObservedObject private var settings = ScopeSettings.shared
     @EnvironmentObject var pipe: Pipeline
 
+    @ObservedObject private var projects = ProjectManager.shared
+    @State private var storageDraft: Set<ScopeStorageCategory> = []
+    @State private var showDiagnostics = false
+    @State private var storageEdited = false
+
     var body: some View {
         HStack(spacing: 0) {
             Form {
                 Section {
                     LabeledContent(LS("Model"), value: settings.model.name)
-                    LabeledContent(LS("Address"), value: settings.host)
+                    TextField(LS("Telescope address"), text: $settings.host)
+                        .disabled(client.connected || client.connecting || model.autoRun)
+                    Toggle(LS("Use OpenStellina signing server"), isOn: $settings.useOpenStellinaSigner)
+                        .disabled(model.autoRun || client.busy)
+                        .onChange(of: settings.useOpenStellinaSigner) { _ in client.refreshAuthorization() }
+                    if !client.signerStatus.isEmpty {
+                        LabeledContent(LS("Signer"), value: client.signerStatus)
+                    }
                     HStack {
-                        Circle().fill(client.connected ? .green : .secondary).frame(width: 9, height: 9)
-                        Text(client.connected ? LS("Connected") : LS("Not connected"))
+                        Text(client.connecting ? LS("Connecting…") : client.connected ? LS("Connected") : LS("Disconnected"))
                         Spacer()
-                        if client.connected { Button(LS("Disconnect")) { client.disconnect() } }
-                        else { Button(LS("Connect")) { client.connect() } }
+                        if client.connected || client.connecting {
+                            Button(LS("Disconnect")) {
+                                Task { await model.disarmSchedule(); client.disconnect() }
+                            }.disabled(client.busy)
+                        } else { Button(LS("Connect")) { client.connect() } }
                     }
                     if client.status.reachable {
                         if !client.status.state.isEmpty { LabeledContent(LS("State"), value: client.status.state) }
                         if let b = client.status.battery { LabeledContent(LS("Battery"), value: "\(b)%") }
+                        if let initialized = client.status.initialized {
+                            LabeledContent(LS("Initialized"), value: initialized ? LS("Yes") : LS("No"))
+                        }
                     }
+                    Button(client.hasControl ? LS("Release control") : LS("Take control")) {
+                        Task { await client.requestControl(!client.hasControl) }
+                    }.disabled(!client.connected || client.busy || model.autoRun)
                 } header: { Text(LS("Telescope")) } footer: {
-                    Text(LS("The telescope must be on its own Wi-Fi. This control is unofficial; Vaonis does not support it and it may stop working after a Vespera update."))
+                    Text(LS("The external OpenStellina signer at api.openstellina.uk receives the telescope ID, boot count and challenge over HTTPS. Your Mac needs a route to both the telescope and the internet."))
+                }
+                if client.status.reachable {
+                    Section {
+                        LabeledContent(LS("Reported model"), value: client.status.model ?? "—")
+                        LabeledContent(LS("Filter"), value: client.status.filter ?? LS("Unavailable"))
+                        LabeledContent(LS("Temperature"), value: reading(client.status.temperature, unit: "°C"))
+                        LabeledContent(LS("Hygrometer"), value: reading(client.status.humidity, unit: "%"))
+                        LabeledContent(LS("Above dew point"), value: reading(client.status.dewpointDepression, unit: "°C"))
+                        if let defog = client.status.defogStatus {
+                            LabeledContent(LS("Defog"), value: defog)
+                        }
+                        if let count = client.status.stackingCount {
+                            LabeledContent(LS("Stacked frames"), value: String(count))
+                        }
+                    } header: { Text(LS("Sensors and capture")) }
+                    Section {
+                        if client.status.storage != nil {
+                            ForEach(ScopeStorageCategory.allCases) { category in
+                                Toggle(category.title, isOn: Binding(
+                                    get: { storageDraft.contains(category) },
+                                    set: { enabled in
+                                        storageEdited = true
+                                        if enabled { storageDraft.insert(category) }
+                                        else { storageDraft.remove(category) }
+                                    }))
+                            }
+                            Button(LS("Apply storage options")) {
+                                Task {
+                                    if await client.applyStorage(storageDraft) { storageEdited = false }
+                                }
+                            }.disabled(!storageEdited || !canMove || client.status.observing)
+                        } else {
+                            Text(LS("The telescope has not reported its storage options."))
+                        }
+                    } header: { Text(LS("Storage")) }
                 }
                 Section {
-                    Button { Task { await client.stop() } } label: { Label(LS("Stop"), systemImage: "stop.fill") }
-                        .disabled(!client.connected)
-                    Button { Task { await client.park() } } label: { Label(LS("Park"), systemImage: "arrow.down.to.line") }
-                        .disabled(!client.connected)
-                    Button { Task { await client.endSession() } } label: { Label(LS("End session & park"), systemImage: "moon.zzz") }
-                        .disabled(!client.connected)
-                    Button(role: .destructive) { Task { await client.abort() } } label: { Label(LS("Abort all"), systemImage: "exclamationmark.octagon") }
-                        .disabled(!client.connected)
-                } header: { Text(LS("Controls")) } footer: {
-                    Text(LS("End session stops imaging and parks the arm; the telescope then sleeps on its own (Vaonis has no power-off command)."))
-                }
-                Section {
-                    Button(LS("Import tonight's images into step 1")) { Task { await importImages() } }
-                        .disabled(!client.connected)
-                } header: { Text(LS("Images")) } footer: {
-                    Text(LS("Downloads the finished stacks off the telescope over its Wi-Fi into Load stacks. Nothing on the telescope is changed."))
+                    Button(LS("Open arm")) { Task { await client.command("general/openForMaintenance") } }
+                        .disabled(!canMove)
+                    Button(LS("Initialize")) { Task { await client.initialize(observer: settings.observer) } }
+                        .disabled(!canMove)
+                    Button(LS("Stop capture")) { Task { await stopOrPark("general/stopObservation") } }
+                        .disabled(!client.canCommand)
+                    Button(LS("Park arm")) { Task { await stopOrPark("general/park") } }
+                        .disabled(!client.canCommand)
+                    Button(LS("Abort operations"), role: .destructive) {
+                        Task { await stopOrPark("app/abortAllOperations") }
+                    }.disabled(!client.canCommand)
+                } header: { Text(LS("Controls")) }
+                if settings.model.supportsFTPPreview {
+                    Section {
+                        Picker(LS("After capture"), selection: $settings.captureDownload) {
+                            ForEach(ScopeDownload.allCases) { Text($0.title).tag($0) }
+                        }.disabled(model.autoRun || client.status.observing)
+                        if let project = projects.current {
+                            LabeledContent(LS("Project"), value: project.lastPathComponent)
+                        } else {
+                            Label(LS("Save or open a project for automatic downloads."), systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                    } header: { Text(LS("Capture downloads")) }
                 }
             }
             .formStyle(.grouped)
             .frame(width: 340)
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Text(LS("Log")).font(.headline).padding(8)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(client.log.indices, id: \.self) { i in
-                            Text(client.log[i]).font(.system(.caption, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }.padding(8)
+                if settings.model.supportsFTPPreview {
+                    ScopeJPEGPreview(client: client)
+                    Divider()
                 }
+                DisclosureGroup(LS("Diagnostics"), isExpanded: $showDiagnostics) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(client.log.indices, id: \.self) { i in
+                                Text(client.log[i]).font(.system(.caption, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.padding(.top, 6)
+                    }
+                }.padding(8)
+                Spacer(minLength: 0)
             }
+        }
+        .onAppear { if let storage = client.status.storage { storageDraft = storage } }
+        .onChange(of: client.status.storage) { storage in
+            if !storageEdited, let storage { storageDraft = storage }
+        }
+        .onChange(of: client.connected) { connected in
+            if !connected { storageEdited = false; storageDraft.removeAll() }
         }
     }
 
-    private func importImages() async {
-        // The library path layout differs per model/firmware; the user picks the night's folder in the
-        // telescope's shared files, and Nebulist copies the stacks into the workflow.
-        client.log.append(LS("Image import needs the night's folder on the telescope; open its Wi-Fi share and drop the stacks onto Load stacks."))
+    private func reading(_ value: Double?, unit: String) -> String {
+        guard let value else { return LS("Unavailable") }
+        return String(format: "%.1f %@", value, unit)
     }
+
+    private var canMove: Bool { client.canCommand && !client.busy && !model.autoRun }
+
+    private func stopOrPark(_ path: String) async {
+        await model.disarmSchedule()
+        if path == "general/park", client.status.observing {
+            guard await client.command("general/stopObservation") else { return }
+        }
+        if await client.command(path) { model.captureStopped() }
+    }
+
+
 }
 
 // MARK: Settings
 
-/// Settings → Smart telescope control: turn it on, choose the telescope, the place and the control key.
+/// Settings → Smart telescope control.
 struct SmartControlSettingsSection: View {
     @ObservedObject private var s = ScopeSettings.shared
 
@@ -1167,10 +2317,6 @@ struct SmartControlSettingsSection: View {
                     ForEach(ScopeModel.allCases) { Text($0.name).tag($0) }
                 }
                 LabeledContent(LS("Field of view"), value: String(format: "%.2f° × %.2f°", s.model.fov.w, s.model.fov.h))
-                if s.model.mosaicFov != nil {
-                    IToggle("Plan for the mosaic field", isOn: $s.useMosaic,
-                            info: LS("Use the larger live-mosaic (CovalENS) field of view when checking the horizon and framing, instead of the single frame."))
-                }
             } header: { Text(LS("Telescope")) }
             Section {
                 HStack {
@@ -1187,16 +2333,20 @@ struct SmartControlSettingsSection: View {
                 }
                 SliderRow(label: LS("Lowest altitude to image"), value: $s.observer.minAltitude, range: 0...45, format: "%.0f°",
                           info: LS("Targets below this altitude are treated as not worth imaging (haze and thick air near the horizon), on top of the trees you trace."))
-                SliderRow(label: LS("Frame may be blocked up to"), value: $s.blockedFraction, range: 0...0.3, format: "%.0f%%",
-                          info: LS("How much of the camera frame may be behind the trees before a target counts as blocked. 0 %: the whole frame must be clear."))
             } header: { Text(LS("Your location")) } footer: {
                 Text(LS("Used to work out where each target is in your sky and when it clears your horizon. East longitude positive; for the western hemisphere use a negative value."))
             }
+            if s.model.supportsFTPPreview {
+                Section {
+                    Picker(LS("After capture"), selection: $s.captureDownload) {
+                        ForEach(ScopeDownload.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: { Text(LS("Capture downloads")) }
+            }
             Section {
                 TextField(LS("Address"), text: $s.host)
-                SecureField(LS("Control key"), text: $s.authKey)
             } header: { Text(LS("Vespera connection (unofficial)")) } footer: {
-                Text(LS("The telescope's address on its own Wi-Fi (Vaonis uses 10.0.0.1). Control commands are signed with a key that Nebulist does not ship; without it, the planner, forecast and horizon still work, and the telescope's status can still be read. This control is unofficial and unsupported by Vaonis."))
+                Text(LS("Connect and choose whether to enable the OpenStellina signing server in the Telescope tab."))
             }
         }
     }
@@ -1204,281 +2354,361 @@ struct SmartControlSettingsSection: View {
 
 // MARK: Framing map
 
-/// The interactive framing map under the capture windows: a real colour image of the target with the camera
-/// frame drawn over it, a 1:1 / mosaic control (up to four times the area, the frame rotatable), where the
-/// frame sits, and the exposure and gain. Picking a different target re-centres it. Sent to the telescope on
-/// go-to (exposure and gain are honoured; mosaic size and rotation are sent best-effort — see VesperaClient).
+/// DSS survey image with a movable overlay at the telescope's native field of view.
 private struct FramingSection: View {
     let plan: TargetPlan
     @ObservedObject var model: ControlModel
     @ObservedObject var client: VesperaClient
     @ObservedObject private var settings = ScopeSettings.shared
-    @State private var field = FieldImageLoader()
+    @StateObject private var field = FieldImageLoader()
+    @State private var zoom = 2.5
+    @State private var pan = CGPoint.zero
 
-    /// CovalENS limits the mosaic to 2× each axis (a block), unless one side stays at the native 1×, when the
-    /// other may stretch to the full area budget (a strip): with both sides enlarged, a ratio like 2.77×1.44
-    /// is not a framing the telescope can take, so the limits move with the other side.
-    private var maxW: Double { settings.model.maxMosaic.w / settings.model.fov.w }
-    private var maxH: Double { settings.model.maxMosaic.h / settings.model.fov.h }
-    private var maxScaleX: Double { max(1.001, model.framing.scaleY <= 1.02 ? maxW * maxH : maxW) }
-    private var maxScaleY: Double { max(1.001, model.framing.scaleX <= 1.02 ? maxW * maxH : maxH) }
-    /// Zooming out widens the fetched field (so you can see more sky around the frame); 1 = the biggest mosaic
-    /// with a margin.
-    @State private var fovScale = 1.0
-    private var fetchFov: Double { settings.model.maxMosaic.w * 1.3 * fovScale }
+    private var captureFov: (w: Double, h: Double) { model.framing.field(for: settings.model) }
+    // A square tangent-plane survey field covers the same span in every direction around the target.
+    private var fetchFov: Double { 3 * settings.model.mosaicAreaScale * max(settings.fov.w, settings.fov.h) }
+    private var fieldSpan: Double { 2 * tan(fetchFov * Astro.deg / 2) / Astro.deg }
 
-    private func clampFraming() {
-        model.framing = clampMosaic(withScaleX: model.framing.scaleX, scaleY: model.framing.scaleY,
-                                    of: model.framing, maxW: maxW, maxH: maxH)
+    private func changeZoom(_ factor: Double) {
+        zoom = min(24, max(1, zoom * factor))
+        constrainPan()
     }
+
+    private func constrainPan() {
+        let limit = fieldSpan / 2 * (1 - 1 / zoom)
+        pan.x = min(CGFloat(limit), max(CGFloat(-limit), pan.x))
+        pan.y = min(CGFloat(limit), max(CGFloat(-limit), pan.y))
+    }
+
+    private func fitFrame() {
+        let frame = model.framing
+        let fov = captureFov
+        let a = frame.angle * Astro.deg
+        let x = -frame.offsetRA * max(0.05, cos(plan.dec * Astro.deg))
+        let y = -frame.offsetDec
+        let w = abs(cos(a)) * fov.w + abs(sin(a)) * fov.h
+        let h = abs(sin(a)) * fov.w + abs(cos(a)) * fov.h
+        let fitZoom = max(1, min(24, fieldSpan / (max(w, h) * 1.25)))
+        let halfView = fieldSpan / zoom / 2
+        if abs(x + Double(pan.x)) + w / 2 > halfView || abs(y + Double(pan.y)) + h / 2 > halfView {
+            zoom = min(zoom, fitZoom)
+            pan = CGPoint(x: -x, y: -y)
+            constrainPan()
+        }
+    }
+
+    private func resetView() {
+        zoom = 2.5
+        pan = .zero
+        fitFrame()
+    }
+
+    @State private var showLive = false
+    @State private var showVisibility = false
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 12) {
-                    FrameMap(plan: plan, field: field, framing: $model.framing, fetchFov: fetchFov,
-                             nativeFov: settings.model.fov, maxW: maxW, maxH: maxH, fovScale: $fovScale)
-                        .frame(width: 470, height: 470)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    VStack(alignment: .leading, spacing: 8) {
-                        // mosaic size
-                        HStack {
-                            Text(LS("Mosaic")).frame(width: 70, alignment: .leading)
-                            Button(LS("1:1")) { model.framing.scaleX = 1; model.framing.scaleY = 1 }
-                                .buttonStyle(.bordered)
-                                .tint(model.framing.isMosaic ? nil : .accentColor)
-                            Text(String(format: LS("%.1f° × %.1f°  (%.1f× area)"),
-                                        settings.model.fov.w * model.framing.scaleX,
-                                        settings.model.fov.h * model.framing.scaleY,
-                                        model.framing.scaleX * model.framing.scaleY))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        labelled(LS("Width"), value: model.framing.scaleX) {
-                            Slider(value: $model.framing.scaleX, in: 1...maxScaleX)
-                        }
-                        labelled(LS("Height"), value: model.framing.scaleY) {
-                            Slider(value: $model.framing.scaleY, in: 1...maxScaleY)
-                        }
-                        HStack {
-                            Text(LS("Rotation")).frame(width: 70, alignment: .leading)
-                            Slider(value: $model.framing.rotation, in: -180...180)
-                            Text(String(format: "%.0f°", model.framing.rotation)).monospacedDigit().frame(width: 42, alignment: .trailing)
-                        }
-                        HStack {
-                            Text(LS("Grid")).frame(width: 70, alignment: .leading)
-                            Stepper("\(model.framing.gridW)", value: $model.framing.gridW, in: 1...6).frame(width: 74)
-                            Text("×").foregroundStyle(.secondary)
-                            Stepper("\(model.framing.gridH)", value: $model.framing.gridH, in: 1...6).frame(width: 74)
-                        }
-                        if model.framing.isGrid {
-                            let pw = settings.model.fov.w * model.framing.scaleX, ph = settings.model.fov.h * model.framing.scaleY
-                            Text(String(format: LS("Mega-mosaic ≈ %.1f° × %.1f°, %d panels"),
-                                        pw * (1 + 0.75 * Double(model.framing.gridW - 1)),
-                                        ph * (1 + 0.75 * Double(model.framing.gridH - 1)),
-                                        model.framing.gridW * model.framing.gridH))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Divider()
-                        HStack {
-                            Text(LS("Exposure")).frame(width: 70, alignment: .leading)
-                            TextField("", value: $model.framing.exposure, format: .number).frame(width: 56).multilineTextAlignment(.trailing)
-                            Text(LS("s")).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(LS("Gain")).frame(width: 40, alignment: .trailing)
-                            TextField("", value: $model.framing.gain, format: .number).frame(width: 56).multilineTextAlignment(.trailing)
-                        }
-                        HStack(spacing: 6) {
-                            Button { model.framing.offsetRA = 0; model.framing.offsetDec = 0; model.framing.rotation = 0 } label: {
-                                Label(LS("Centre"), systemImage: "scope")
-                            }
-                            Spacer()
-                        }
-                    }
-                    .frame(width: 250)
-                }
-                HStack {
-                    Button {
-                        let f = model.framing
-                        Task { await client.observe(ra: plan.ra + f.offsetRA / cos(plan.dec * Astro.deg),
-                                                    dec: plan.dec + f.offsetDec, name: plan.name, framing: f,
-                                                    model: settings.model) }
-                    } label: { Label(LS("Send telescope here now"), systemImage: "paperplane") }
-                        .disabled(!client.connected)
-                    if !client.connected {
-                        Text(LS("Connect the telescope first (Telescope tab).")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if model.framing.isMosaic || model.framing.rotation != 0 {
-                        Text(LS("Mosaic size and rotation are sent best-effort; the exact commands follow once a traffic capture confirms them.")).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            }
-        } label: { Text(LS("Framing")) }
-        .task(id: "\(plan.id)|\(fovScale)") { await field.load(ra: plan.ra, dec: plan.dec, fovW: fetchFov) }
-        .onAppear { clampFraming() }
-        .onChange(of: model.framing.scaleX) { _ in clampFraming() }
-        .onChange(of: model.framing.scaleY) { _ in clampFraming() }
+        HSplitView {
+            canvas.frame(minWidth: 275, maxWidth: .infinity, maxHeight: .infinity)
+            inspector.frame(minWidth: 205, idealWidth: 245, maxWidth: 320, maxHeight: .infinity)
+        }
+        .task(id: "\(plan.id)|\(fetchFov)") { await field.load(ra: plan.ra, dec: plan.dec, fovW: fetchFov) }
+        .onChange(of: plan.id) { _ in resetView() }
+        .onChange(of: model.selectedCaptureID) { _ in resetView() }
+        .onChange(of: settings.model) { _ in
+            model.framing.resetSize()
+            resetView()
+        }
     }
 
-    @ViewBuilder private func labelled<C: View>(_ title: String, value: Double, @ViewBuilder _ content: () -> C) -> some View {
-        HStack {
-            Text(title).frame(width: 70, alignment: .leading)
-            content()
-            Text(String(format: "%.2f×", value)).monospacedDigit().frame(width: 42, alignment: .trailing)
+    private var canvas: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(plan.common.isEmpty ? plan.name : plan.common).font(.headline).lineLimit(1)
+                    Text(SkyCatalog.format(ra: plan.ra, dec: plan.dec)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("", selection: $showLive) {
+                    Text(LS("Framing")).tag(false)
+                    Text(LS("Live stack")).tag(true)
+                }.pickerStyle(.segmented).fixedSize()
+            }
+            if showLive {
+                Group {
+                    if let image = client.previewImage { Image(nsImage: image).resizable().scaledToFit() }
+                    else { Text(LS("Waiting for a telescope preview.")).foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(client.previewStatus).font(.caption).foregroundStyle(.secondary)
+            } else {
+                GeometryReader { geo in
+                    let side = min(geo.size.width, geo.size.height)
+                    FrameMap(plan: plan, field: field, framing: $model.framing,
+                             fieldSpan: fieldSpan, scope: settings.model, side: side, zoom: zoom, pan: $pan,
+                             onFrameChanged: fitFrame, onScrollZoom: changeZoom)
+                        .frame(width: side, height: side)
+                        .background(.black, in: RoundedRectangle(cornerRadius: 6))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.frame(minHeight: 160, maxHeight: .infinity)
+                HStack {
+                    Button { changeZoom(1 / 1.4) } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }.accessibilityLabel(LS("Show more sky"))
+                    Button { changeZoom(1.4) } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }.accessibilityLabel(LS("Show less sky"))
+                    Button(LS("Reset view")) { resetView() }
+                    Button(LS("Centre frame")) { model.framing.offsetRA = 0; model.framing.offsetDec = 0; fitFrame() }
+                    Spacer()
+                    Text(settings.model.name).font(.caption).foregroundStyle(.secondary)
+                    Text(String(format: "%.2f° × %.2f°", captureFov.w, captureFov.h))
+                        .font(.caption.monospacedDigit())
+                }
+            }
+        }.padding(10)
+    }
+
+    private var inspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let capture = model.selectedCapture {
+                    Text(LS("Scheduled capture")).font(.headline)
+                    Text("\(capture.start.formatted(date: .omitted, time: .shortened)) – \(capture.end.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption.monospacedDigit())
+                    Button(LS("Apply changes to block")) { model.applyCaptureFraming() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.canResizeSchedule || model.framing == capture.framing)
+                    if model.framing != capture.framing {
+                        Button(LS("Revert changes")) { model.framing = capture.framing }.buttonStyle(.borderless)
+                    }
+                } else {
+                    Text(LS("Capture settings")).font(.headline)
+                }
+                DisclosureGroup(LS("Sky visibility"), isExpanded: $showVisibility) {
+                    SkyPathView(plan: model.framedPlan(plan, framing: model.framing),
+                                horizon: model.project.horizon, observer: settings.observer)
+                        .frame(height: 125)
+                }
+                HStack {
+                    Text(model.framing.mosaic ? LS("Mosaic (CovalENS)") :
+                           model.framing.usesCovalENS ? LS("Native size · rotated (CovalENS)") : LS("Native frame"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(LS("Native size")) {
+                        model.framing.resetSize()
+                        resetView()
+                    }.disabled(!model.framing.mosaic)
+                    Button(LS("Reset angle")) { model.framing.rotation = 0 }
+                        .disabled(!model.framing.usesCovalENS || abs(model.framing.rotation) < 0.05)
+                }
+                if model.framing.usesCovalENS {
+                    Label(LS("CovalENS stacks automatically. Separate dithering is off."), systemImage: "square.stack")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Toggle(LS("Live stacking"), isOn: $model.framing.stacking)
+                    if settings.model.supportsDithering {
+                        Toggle(LS("Dithering for this capture"), isOn: $model.framing.dithering)
+                    }
+                }
+                LabeledContent(LS("Exposure (s)")) {
+                    TextField("", value: $model.framing.exposure, format: .number).frame(width: 62)
+                }
+                LabeledContent(LS("Gain (raw)")) {
+                    TextField("", value: $model.framing.gain, format: .number).frame(width: 62)
+                }
+                Button(LS("Model defaults")) {
+                    model.framing.exposure = 10
+                    model.framing.gain = settings.model.defaultGain(filter: client.status.filter, reportedModel: client.status.model)
+                }
+                if model.selectedCapture == nil {
+                    Button(LS("Start capture now")) {
+                        let frame = model.framing
+                        let centre = frame.centre(ra: plan.ra, dec: plan.dec)
+                        Task {
+                            await client.observe(ra: centre.ra, dec: centre.dec, name: plan.name, framing: frame) {
+                                !model.autoRun && model.shootable(plan, framing: frame).ok
+                            }
+                        }
+                    }.disabled(!client.canCommand || client.busy || model.autoRun || !model.framing.validCapture ||
+                               !model.shootable(plan).ok)
+                }
+            }.padding(10)
         }
     }
 }
 
-/// The colour field with the camera frame (and, in mosaic, the native frame inside it) drawn over it; drag
-/// to nudge the frame on the target.
 private struct FrameMap: View {
     let plan: TargetPlan
     @ObservedObject var field: FieldImageLoader
     @Binding var framing: Framing
-    let fetchFov: Double
-    let nativeFov: (w: Double, h: Double)
-    /// The per-axis 2× block limits (width and height multiples). A side may exceed its block limit only when
-    /// the other side is at the native 1× (a strip), up to the area budget — see clampMosaic.
-    let maxW: Double
-    let maxH: Double
-    @Binding var fovScale: Double
-    @State private var zoom: CGFloat = 1
-    @State private var startFraming: Framing?
+    let fieldSpan: Double
+    let scope: ScopeModel
+    let side: CGFloat
+    let zoom: Double
+    @Binding var pan: CGPoint
+    let onFrameChanged: () -> Void
+    let onScrollZoom: (Double) -> Void
+    @State private var dragStart: Framing?
+    @State private var panStart: CGPoint?
 
     var body: some View {
-        GeometryReader { geo in
-            let view = min(geo.size.width, geo.size.height)
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView([.horizontal, .vertical]) {
-                    let side = view * zoom
-                    let ppd = side / fetchFov
-                    content(side: side, ppd: ppd)
-                        .frame(width: side, height: side)
-                }
-                zoomBar
-            }
-        }
-    }
-
-    private var zoomBar: some View {
-        HStack(spacing: 6) {
-            // zoom out: first undo any zoom-in, then widen the fetched field to show more sky
-            Button {
-                if zoom > 1.01 { zoom = max(1, zoom / 1.5) } else { fovScale = min(5, fovScale * 1.4) }
-            } label: { Image(systemName: "minus.magnifyingglass") }
-            Text(String(format: "%.1f°", fetchFov / Double(zoom))).font(.caption.monospacedDigit()).frame(width: 42)
-            // zoom in: first narrow the field back to normal, then zoom in on the image
-            Button {
-                if fovScale > 1.01 { fovScale = max(1, fovScale / 1.4) } else { zoom = min(8, zoom * 1.5) }
-            } label: { Image(systemName: "plus.magnifyingglass") }
-        }
-        .buttonStyle(.borderless)
-        .padding(5)
-        .background(.black.opacity(0.5), in: Capsule())
-        .padding(6)
-    }
-
-    private func content(side: CGFloat, ppd: CGFloat) -> some View {
+        let ppd = side * CGFloat(zoom / fieldSpan)
         let cosd = max(0.05, cos(plan.dec * Astro.deg))
-        let cx = side / 2 - CGFloat(framing.offsetRA * cosd) * ppd
-        let cy = side / 2 - CGFloat(framing.offsetDec) * ppd
-        let wpx = CGFloat(nativeFov.w * framing.scaleX) * ppd
-        let hpx = CGFloat(nativeFov.h * framing.scaleY) * ppd
-        return ZStack {
-            if let img = field.image {
-                Image(nsImage: img).resizable().frame(width: side, height: side).position(x: side / 2, y: side / 2)
-            } else if field.loading {
-                ProgressView().position(x: side / 2, y: side / 2)
-            } else if field.failed {
-                Text(LS("No sky image for this field.")).font(.caption).foregroundStyle(.secondary).position(x: side / 2, y: side / 2)
-            }
-            // target crosshair (image centre)
-            Path { p in
-                p.move(to: CGPoint(x: side / 2 - 9, y: side / 2)); p.addLine(to: CGPoint(x: side / 2 + 9, y: side / 2))
-                p.move(to: CGPoint(x: side / 2, y: side / 2 - 9)); p.addLine(to: CGPoint(x: side / 2, y: side / 2 + 9))
-            }.stroke(Color.red.opacity(0.7), lineWidth: 1)
-            // native frame (dashed) inside a mosaic
-            if framing.isMosaic {
-                Rectangle().stroke(.white.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    .frame(width: CGFloat(nativeFov.w) * ppd, height: CGFloat(nativeFov.h) * ppd)
-                    .rotationEffect(.degrees(framing.rotation)).position(x: cx, y: cy)
-            }
-            // the frame body — drag to move (follows the cursor)
-            Rectangle().stroke(Color.yellow, lineWidth: 2)
-                .frame(width: wpx, height: hpx)
-                .rotationEffect(.degrees(framing.rotation))
-                .position(x: cx, y: cy)
-                .contentShape(Rectangle().inset(by: -8))
-                .highPriorityGesture(DragGesture()
-                    .onChanged { g in
-                        let s = startFraming ?? framing; if startFraming == nil { startFraming = framing }
-                        framing.offsetRA = s.offsetRA - Double(g.translation.width) / (cosd * Double(ppd))
-                        // image y grows downward and +Dec is up, so a downward drag lowers the Dec offset
-                        framing.offsetDec = s.offsetDec - Double(g.translation.height) / Double(ppd)
+        let fov = framing.field(for: scope)
+        let width = CGFloat(fov.w) * ppd
+        let height = CGFloat(fov.h) * ppd
+        let sky = CGPoint(x: side / 2 + pan.x * ppd, y: side / 2 + pan.y * ppd)
+        let centre = CGPoint(x: sky.x - CGFloat(framing.offsetRA * cosd) * ppd,
+                             y: sky.y - CGFloat(framing.offsetDec) * ppd)
+        let radians = -framing.angle * Astro.deg
+        ZStack {
+            Color.black
+                .overlay {
+                    if let image = field.image {
+                        let imageSide = side * CGFloat(zoom)
+                        Image(nsImage: image).resizable()
+                            .frame(width: imageSide, height: imageSide)
+                            .position(sky)
+                    } else if !field.loading {
+                        Text(LS("Sky survey image unavailable")).font(.caption).foregroundStyle(.secondary)
                     }
-                    .onEnded { _ in startFraming = nil })
-            let rot = Double(framing.rotation) * Astro.deg
-            // corners rotate only
-            ForEach(0..<4, id: \.self) { k in
-                let sx: Double = (k == 1 || k == 2) ? 1 : -1
-                let sy: Double = (k >= 2) ? 1 : -1
-                let lx = sx * Double(wpx) / 2, ly = sy * Double(hpx) / 2
-                let hx = Double(cx) + lx * cos(rot) - ly * sin(rot)
-                let hy = Double(cy) + lx * sin(rot) + ly * cos(rot)
-                Circle().fill(Color.yellow).overlay(Circle().stroke(.black.opacity(0.4)))
-                    .frame(width: 13, height: 13).position(x: CGFloat(hx), y: CGFloat(hy))
-                    .highPriorityGesture(DragGesture()
-                        .onChanged { g in
-                            if startFraming == nil { startFraming = framing }
-                            let vx = Double(g.location.x - cx), vy = Double(g.location.y - cy)
-                            let a0 = atan2(sy * nativeFov.h, sx * nativeFov.w)          // home corner direction
-                            framing.rotation = (atan2(vy, vx) - a0) / Astro.deg
-                        }
-                        .onEnded { _ in startFraming = nil })
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(coordinateSpace: .named("scopeFraming")).onChanged { drag in
+                    guard ppd > 0 else { return }
+                    let initial = panStart ?? pan
+                    panStart = initial
+                    let limit = CGFloat(fieldSpan * (1 - 1 / zoom) / 2)
+                    pan.x = min(limit, max(-limit, initial.x + drag.translation.width / ppd))
+                    pan.y = min(limit, max(-limit, initial.y + drag.translation.height / ppd))
+                }.onEnded { _ in panStart = nil })
+            Image(systemName: "plus").foregroundStyle(.white.opacity(0.8))
+                .position(sky).allowsHitTesting(false)
+            if framing.mosaic {
+                Rectangle().fill(Color.cyan.opacity(0.12))
+                    .overlay(Rectangle().strokeBorder(Color.cyan.opacity(0.8),
+                                                      style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .frame(width: CGFloat(scope.fov.w) * ppd, height: CGFloat(scope.fov.h) * ppd)
+                    .position(centre)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(LS("Native field of view"))
             }
-            // edge midpoints resize one axis each: left/right = width, top/bottom = height
-            ForEach(0..<4, id: \.self) { e in
-                let wAxis = e < 2                       // 0,1 width ; 2,3 height
-                let sign: Double = (e % 2 == 0) ? 1 : -1
-                let lx = wAxis ? sign * Double(wpx) / 2 : 0
-                let ly = wAxis ? 0 : sign * Double(hpx) / 2
-                let hx = Double(cx) + lx * cos(rot) - ly * sin(rot)
-                let hy = Double(cy) + lx * sin(rot) + ly * cos(rot)
-                RoundedRectangle(cornerRadius: 2).fill(Color.cyan).overlay(RoundedRectangle(cornerRadius: 2).stroke(.black.opacity(0.4)))
-                    .frame(width: 13, height: 13).position(x: CGFloat(hx), y: CGFloat(hy))
-                    .highPriorityGesture(DragGesture()
-                        .onChanged { g in
-                            if startFraming == nil { startFraming = framing }
-                            let vx = Double(g.location.x - cx), vy = Double(g.location.y - cy)
-                            // project the drag onto the frame's own width or height axis
-                            let ux = cos(rot), uy = sin(rot)              // width axis
-                            if wAxis {
-                                let half = abs(vx * ux + vy * uy)         // along width
-                                let sc = 2 * half / (nativeFov.w * Double(ppd))
-                                framing = clampMosaic(withScaleX: sc, scaleY: framing.scaleY, of: framing, maxW: maxW, maxH: maxH)
-                            } else {
-                                let half = abs(-vx * uy + vy * ux)        // along height (perpendicular)
-                                let sc = 2 * half / (nativeFov.h * Double(ppd))
-                                framing = clampMosaic(withScaleX: framing.scaleX, scaleY: sc, of: framing, maxW: maxW, maxH: maxH)
-                            }
-                        }
-                        .onEnded { _ in startFraming = nil })
+            Rectangle().strokeBorder(.yellow, lineWidth: 2)
+                .frame(width: width, height: height)
+                .contentShape(Rectangle())
+                .rotationEffect(.degrees(-framing.angle))
+                .position(centre)
+                .gesture(DragGesture(coordinateSpace: .named("scopeFraming")).onChanged { drag in
+                    guard ppd > 0 else { return }
+                    let initial = dragStart ?? framing
+                    dragStart = initial
+                    let w = abs(cos(radians)) * fov.w + abs(sin(radians)) * fov.h
+                    let h = abs(sin(radians)) * fov.w + abs(cos(radians)) * fov.h
+                    let x = max(0, (fieldSpan - w) / 2)
+                    let y = max(0, (fieldSpan - h) / 2)
+                    let ra = initial.offsetRA - Double(drag.translation.width / ppd) / cosd
+                    let dec = initial.offsetDec - Double(drag.translation.height / ppd)
+                    framing.offsetRA = min(x / cosd, max(-x / cosd, ra))
+                    framing.offsetDec = min(y, max(-y, dec))
+                }.onEnded { _ in dragStart = nil })
+            ForEach(0..<4) { edge in
+                resizeHandle(edge, centre: centre, width: width, height: height, ppd: ppd, radians: radians)
             }
+            ForEach(0..<4) { corner in
+                cornerHandle(corner, centre: centre, width: width, height: height, ppd: ppd, radians: radians)
+            }
+            rotationHandle(centre: centre, height: height, radians: radians)
+        }
+        .processingOverlay(field.loading)
+        .coordinateSpace(name: "scopeFraming")
+        .onZoomScroll(requireModifier: false, allowPinch: true, where: { point in
+            let dx = point.x - centre.x
+            let dy = point.y - centre.y
+            let cosine = CGFloat(cos(radians))
+            let sine = CGFloat(sin(radians))
+            let localX = dx * cosine + dy * sine
+            let localY = -dx * sine + dy * cosine
+            return abs(localX) > width / 2 || abs(localY) > height / 2
+        }) { onScrollZoom(Double($0)) }
+        .clipped()
+    }
+
+    private func position(x: CGFloat, y: CGFloat, around centre: CGPoint, angle: Double) -> CGPoint {
+        CGPoint(x: centre.x + x * CGFloat(cos(angle)) - y * CGFloat(sin(angle)),
+                y: centre.y + x * CGFloat(sin(angle)) + y * CGFloat(cos(angle)))
+    }
+
+    private func resizeHandle(_ edge: Int, centre: CGPoint, width: CGFloat,
+                              height: CGFloat, ppd: CGFloat, radians: Double) -> some View {
+        let horizontal = edge < 2
+        let sign: CGFloat = edge.isMultiple(of: 2) ? -1 : 1
+        let x = horizontal ? sign * width / 2 : 0
+        let y = horizontal ? 0 : sign * height / 2
+        return RoundedRectangle(cornerRadius: 2).fill(Color.cyan).frame(width: 11, height: 11)
+            .frame(width: 25, height: 25).contentShape(Rectangle())
+            .position(position(x: x, y: y, around: centre, angle: radians))
+            .accessibilityLabel(horizontal ? LS("Resize mosaic width") : LS("Resize mosaic height"))
+            .gesture(DragGesture(coordinateSpace: .named("scopeFraming")).onChanged { drag in
+                guard ppd > 0 else { return }
+                let initial = dragStart ?? framing
+                dragStart = initial
+                let a = -initial.angle * Astro.deg
+                let dx = Double(drag.translation.width)
+                let dy = Double(drag.translation.height)
+                let along = horizontal ? dx * cos(a) + dy * sin(a) : -dx * sin(a) + dy * cos(a)
+                let size = horizontal ? scope.fov.w : scope.fov.h
+                let scale = horizontal ? initial.widthScale : initial.heightScale
+                framing.resize(scale + Double(sign) * along * 2 / (Double(ppd) * size),
+                               horizontal: horizontal, model: scope)
+            }.onEnded { _ in dragStart = nil; onFrameChanged() })
+    }
+
+    private func cornerHandle(_ corner: Int, centre: CGPoint, width: CGFloat,
+                              height: CGFloat, ppd: CGFloat, radians: Double) -> some View {
+        let sx = corner.isMultiple(of: 2) ? -1.0 : 1.0
+        let sy = corner < 2 ? -1.0 : 1.0
+        let marker = position(x: CGFloat(sx) * width / 2, y: CGFloat(sy) * height / 2,
+                              around: centre, angle: radians)
+        return RoundedRectangle(cornerRadius: 2).strokeBorder(Color.cyan, lineWidth: 2)
+            .frame(width: 11, height: 11)
+            .frame(width: 23, height: 23).contentShape(Rectangle())
+            .position(marker)
+            .accessibilityLabel(LS("Resize mosaic width and height"))
+            .gesture(DragGesture(coordinateSpace: .named("scopeFraming")).onChanged { drag in
+                guard ppd > 0 else { return }
+                let initial = dragStart ?? framing
+                dragStart = initial
+                let a = -initial.angle * Astro.deg
+                let dx = Double(drag.translation.width)
+                let dy = Double(drag.translation.height)
+                let localX = dx * cos(a) + dy * sin(a)
+                let localY = -dx * sin(a) + dy * cos(a)
+                framing.resize(width: initial.widthScale + 2 * sx * localX / (Double(ppd) * scope.fov.w),
+                               height: initial.heightScale + 2 * sy * localY / (Double(ppd) * scope.fov.h),
+                               model: scope)
+            }.onEnded { _ in dragStart = nil; onFrameChanged() })
+    }
+
+    private func rotationHandle(centre: CGPoint, height: CGFloat, radians: Double) -> some View {
+        let top = position(x: 0, y: -height / 2, around: centre, angle: radians)
+        let handle = position(x: 0, y: -height / 2 - 25, around: centre, angle: radians)
+        return ZStack {
+            Path { p in p.move(to: top); p.addLine(to: handle) }
+                .stroke(.yellow, lineWidth: 1)
+                .allowsHitTesting(false)
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+                .frame(width: 19, height: 19).background(Color.yellow, in: Circle())
+                .frame(width: 29, height: 29).contentShape(Circle())
+                .position(handle)
+                .accessibilityLabel(LS("Rotate mosaic"))
+                .gesture(DragGesture(coordinateSpace: .named("scopeFraming")).onChanged { drag in
+                    let initial = dragStart ?? framing
+                    dragStart = initial
+                    let a = atan2(Double(drag.startLocation.y - centre.y), Double(drag.startLocation.x - centre.x))
+                    let b = atan2(Double(drag.location.y - centre.y), Double(drag.location.x - centre.x))
+                    let degrees = initial.rotation - (b - a) / Astro.deg
+                    framing.rotation = atan2(sin(degrees * Astro.deg), cos(degrees * Astro.deg)) / Astro.deg
+                }.onEnded { _ in dragStart = nil; onFrameChanged() })
         }
     }
-}
-
-/// Keeps a mosaic within what CovalENS can frame: each side up to its 2× block limit when both sides are
-/// enlarged, but a side may stretch to the full area budget only while the other stays at the native 1× (a
-/// strip). Returns the framing with the requested scales clamped to that rule.
-func clampMosaic(withScaleX sx: Double, scaleY sy: Double, of f: Framing, maxW: Double, maxH: Double) -> Framing {
-    var g = f
-    var x = max(1, sx), y = max(1, sy)
-    let area = maxW * maxH
-    if y <= 1.02 { y = 1; x = min(x, area) }          // horizontal strip
-    else if x <= 1.02 { x = 1; y = min(y, area) }     // vertical strip
-    else { x = min(x, maxW); y = min(y, maxH) }       // block, each side ≤ 2×
-    g.scaleX = x; g.scaleY = y
-    return g
 }

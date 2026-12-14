@@ -31,9 +31,15 @@ enum SelfTest {
         run("Reference gradient (keeps the nebula, removes the tilt)", referenceGradient)
         run("Frame geometry and turning", frame)
         run("FITS round trip (plain and compressed)", fitsRoundTrip)
+        run("Packed plate-solving catalogue records", blindCatalogueRecords)
+        run("SPCC robust fit and sky reference", spccCalibration)
+        run("Stacking calibration, registration, integration and drizzle", stacking)
         run("XISF reading (plain, zlib + shuffle, interleaved)", xisf)
         run("Panorama auto-calibration from one photo", panoRegister)
         run("Azimuth cone (the shooting fence)", azCone)
+        run("Subs Inspector ranks round stars ahead of elongated stars", subQuality)
+        run("Retouch tile preview and legacy deconvolution settings", retouchTiles)
+        run("Narrowband input layouts and missing lines", narrowbandLayouts)
         run("Wide blur: graphics chip = processor", gpuBlur)
         print("")
         benchmark()
@@ -70,6 +76,342 @@ enum SelfTest {
             let u = max(1e-12, next()), v = next()
             return (-2 * log(u)).squareRoot() * cos(2 * .pi * v)
         }
+    }
+
+    private static func retouchTiles() throws -> String? {
+        let w = 517, h = 393
+        let image = AstroImage(width: w, height: h, channels: 3, fill: 0.1)
+        var edited = image
+        let dirty = CGRect(x: 125, y: 126, width: 7, height: 6)
+        for channel in 0..<3 {
+            for y in 126..<132 {
+                for x in 125..<132 {
+                    edited.pixels[channel * w * h + y * w + x] = Float(channel + 1) / 4
+                }
+            }
+        }
+        guard let base = Preview.render(image, display: .none),
+              let tiled = ResidueDialog.renderTiles(edited, over: base, dirty: [dirty]),
+              let full = Preview.render(edited, display: .none),
+              let tileData = tiled.dataProvider?.data, let fullData = full.dataProvider?.data,
+              (tileData as Data) == (fullData as Data) else { return "dirty tiles differed from a full preview" }
+        let legacy = try JSONDecoder().decode(DeconvolutionMethod.self, from: Data("\"ImageMM · Seti Astro\"".utf8))
+        return legacy == .bxt ? nil : "legacy ImageMM selection failed to migrate"
+    }
+
+    private static func subQuality() -> String? {
+        func field(axis: Float) -> AstroImage {
+            let w = 320, h = 240
+            var image = AstroImage(width:w,height:h,channels:1,fill:0.03)
+            for y in stride(from:25,to:h-20,by:34) {
+                for x in stride(from:24,to:w-20,by:39) {
+                    for dy in -8...8 {
+                        for dx in -8...8 {
+                            let radius = Float(dx*dx)/(axis*axis) + Float(dy*dy)/2.25
+                            image.pixels[(y+dy)*w+x+dx] += 0.6*exp(-0.5*radius)
+                        }
+                    }
+                }
+            }
+            return image
+        }
+        guard let round = StackEngine.subQuality(field(axis:1.5)),
+              let long = StackEngine.subQuality(field(axis:2.5)) else { return "missing star measurements" }
+        guard round.eccentricity < 0.12, long.eccentricity > 0.65, round.rank < long.rank,
+              abs(round.fwhm - 3.53) < 0.35 else { return "unexpected width, elongation, or quality rank" }
+        let best = URL(fileURLWithPath:"/round.fit"), worst = URL(fileURLWithPath:"/elongated.fit")
+        let scores = StackEngine.subScores([best:round,worst:long])
+        guard scores[best] == 100, let low = scores[worst], low < 100,
+              StackEngine.belowQuality(scores,minimum:low) == [],
+              StackEngine.belowQuality(scores,minimum:low+1) == [worst],
+              StackEngine.belowQuality(scores,minimum:0).isEmpty else {
+            return "quality cutoff did not follow the displayed scores"
+        }
+        return nil
+    }
+
+    private static func narrowbandLayouts() throws -> String? {
+        let w = 20, h = 16, count = w * h
+        let image = AstroImage.fromPlanes([0.2,0.5,0.8].map { value in [Float](repeating:value,count:count) },
+                                          width:w,height:h)
+        let url = URL(fileURLWithPath:"/unnamed.fits")
+        guard NBNInputLayout.detect(header:[],url:url) == nil,
+              NBNInputLayout.detect(header:[FITS.card("NEBNBMAP","'RGB'")],url:URL(fileURLWithPath:"/HOO_final.fits")) == nil,
+              NBNInputLayout.detect(header:["HISTORY Nebulist LRGB combination R=H G=O B=O L=H"],url:url)?.code == "HOO"
+        else { return "metadata detection silently assumed an input layout" }
+        for code in NBNInputLayout.choices {
+            guard let layout = NBNInputLayout(code) else { return "invalid input choice" }
+            let lines = try NBNOp.mappedLines(image,layout:layout)
+            guard lines.available == Set(layout.planes) else { return "incorrect availability for \(code)" }
+            for (line, values) in [(Line.H,lines.h),(.S,lines.s),(.O,lines.o)] {
+                let hits = layout.planes.indices.filter { layout.planes[$0] == line }
+                let levels: [Float] = [0.2,0.5,0.8]
+                let expected = hits.isEmpty ? 0 : hits.map { levels[$0] }.reduce(0,+) / Float(hits.count)
+                guard abs(values[0]-expected) < 1e-6 else { return "wrong input plane selected for \(code)" }
+            }
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("neb-lines-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let ha = dir.appendingPathComponent("07_starless_H.fits"), ox = dir.appendingPathComponent("07_starless_O.fits")
+        let sulfur = dir.appendingPathComponent("07_starless_S.fits")
+        let sub = AstroImage(width:w,height:h,channels:1,pixels:(0..<count).map { 0.02 + Float($0)*0.001 })
+        for line in [ha, ox, sulfur] { try FITS.write(sub,to:line) }
+        let ho = try NBNOp.loadLines([ha,ha,ox],baseURL:url,image:image)
+        guard ho.available == [.H,.O], ho.s.allSatisfy({ $0 == 0 }) else {
+            return "a legacy duplicate file filled a missing sulfur channel"
+        }
+        let sky: Float = 0.1
+        let hValues: [Float] = [0, sky, 0.35, 0.6, 1, 1.3]
+        let lifted = NBNOp.boostHaMidtones(hValues, sky: sky, amount: 0.5)
+        guard lifted[0] == 0, lifted[1] == sky, lifted[2] > hValues[2], lifted[3] > lifted[2],
+              lifted[4] == 1, lifted[5] == hValues[5],
+              NBNOp.boostHaMidtones(hValues, sky: sky, amount: 0) == hValues else {
+            return "Hα midtone boost moved an anchor or did not lift the midtones"
+        }
+        let neutral = NBNOp.normalized(ho, NBNParams())
+        var boost = NBNParams()
+        boost.haMidtoneBoost = 0.5
+        let enhanced = NBNOp.normalized(ho, boost)
+        guard neutral.o == enhanced.o, neutral.s == enhanced.s, neutral.h != enhanced.h,
+              try JSONDecoder().decode(NBNParams.self, from: Data("{}".utf8)).haMidtoneBoost == 0,
+              try JSONDecoder().decode(NBNParams.self, from: JSONEncoder().encode(boost)).haMidtoneBoost == 0.5 else {
+            return "Hα boost leaked to other lines or did not round-trip"
+        }
+        for (files, expected) in [([sulfur,ox],NBNPalette.soo),([sulfur,ha],.shh),([ox],.monoO)] {
+            let lines = try NBNOp.loadLines(files,baseURL:url,image:image).withStats()
+            let palette = NBNPalette.standard(for:lines.available)
+            let result = NBNOp.apply(lines,original:nil,NBNParams())
+            guard palette == expected, (result.pixels.max() ?? 0) > 0.2 else {
+                return "missing hydrogen suppressed the remaining emission"
+            }
+        }
+        return nil
+    }
+
+    private static func stacking() throws -> String? {
+        var config = StackOptions()
+        var scratch = [Float]()
+        let samples = [-3,0.98,0.99,1,1.01,1.02,6].map { StackEngine.Sample(value:Float($0),weight:1) }
+        let rejected = StackEngine.reduce(samples,config,workspace:&scratch)
+        guard rejected.low == 1, rejected.high == 1, abs(rejected.value-1) < 1e-5 else {
+            return "winsorized clipping did not recover the central values"
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("neb-stack-"+UUID().uuidString)
+        let lights = dir.appendingPathComponent("lights"), darks = dir.appendingPathComponent("darks")
+        let flats = dir.appendingPathComponent("flats"), bias = dir.appendingPathComponent("bias")
+        let out = dir.appendingPathComponent("out")
+        for u in [lights,darks,flats,bias] { try FileManager.default.createDirectory(at:u,withIntermediateDirectories:true) }
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let w = 320, h = 240
+        let exposure = FITS.card("EXPTIME","30")
+        let filter = FITS.card("FILTER","'L'")
+        var dark = AstroImage(width:w,height:h,channels:1,fill:0.01)
+        dark.header = [exposure]
+        var pedestal = dark; pedestal.header = []; pedestal.pixels = dark.pixels.map { _ in 0.002 }
+        var flat = pedestal; flat.header = [filter]
+        for i in flat.pixels.indices { flat.pixels[i] += 0.4 * (0.8 + 0.4*Float(i%w)/Float(w-1)) }
+        try FITS.write(dark,to:darks.appendingPathComponent("master.fits"))
+        try FITS.write(pedestal,to:bias.appendingPathComponent("master.fits"))
+        try FITS.write(flat,to:flats.appendingPathComponent("master.fits"))
+        for k in 0..<6 {
+            var image = dark
+            image.header.append(filter)
+            for i in image.pixels.indices { image.pixels[i] += (flat.pixels[i]-0.002)*0.1/0.4 }
+            for n in 0..<42 {
+                let x = 14+(n*97+n*n*7)%(w-28)+k%3
+                let y = 14+(n*61+n*n*3)%(h-28)+k/3
+                for dy in -4...4 { for dx in -4...4 {
+                    let i = (y+dy)*w+x+dx
+                    image.pixels[i] += (flat.pixels[i]-0.002)/0.4 * (0.65+0.002*Float(n)) * exp(-Float(dx*dx+dy*dy)/3)
+                } }
+            }
+            if k == 5 { image.pixels[95*w+75] += 0.65 }
+            try FITS.write(image,to:lights.appendingPathComponent("light-\(k).fits"))
+        }
+        let folders: [StackRole:URL] = [.lights:lights,.darks:darks,.biases:bias,.flats:flats]
+        config.normalize = false
+        let product = try StackEngine.run(folders:folders,output:out,options:config,status:{ _ in })[0]
+        let image = try FITS.read(product.stack,normalize:false)
+        let rejectedMap = try FITS.read(product.high,normalize:false)
+        guard image.width == w, abs(image.pixels[100*w+10]-0.1) < 0.006,
+              (rejectedMap.pixels.max() ?? 0) > 0 else { return "calibrated stack or high rejection map is incorrect" }
+        let omitted = lights.appendingPathComponent("light-5.fits")
+        let screened = try StackEngine.run(folders:folders,output:out,options:config,
+                                           reference:omitted,excluding:[omitted],status:{ _ in })[0]
+        guard try FITS.hdus(screened.stack)[0].frames == 5 else {
+            return "a manually excluded reference contributed to integration"
+        }
+        config.drizzle = true
+        config.rejection = .sigma
+        var startedDrizzle = false, finishedDrizzle = false
+        let drizzled = try StackEngine.run(folders:folders,output:out,options:config,status:{ event in
+            guard let tile = event.drizzle else { return }
+            if tile.completed == 0, tile.active != nil { startedDrizzle = true }
+            if tile.completed == tile.total, tile.active == nil { finishedDrizzle = true }
+        })[0]
+        guard startedDrizzle, finishedDrizzle else { return "missing drizzle tile progress events" }
+        let naming: [(String, String?)] = [
+            ("Dataset-1-stack_NAT.fits", "_NAT"), ("Dataset-1-stack_DRZ2x.fits", "_DRZ2x"),
+            ("Dataset-1-stack_MM.fits", "_MM"), ("Dataset-1-stack_imagemm.fits", "_MM"),
+            ("Dataset-1-stack_MM_SR.fits", "_MM_SR"),
+            ("Dataset-1-stack_drizzle 2x.fits", "_DRZ2x"), ("Dataset-1-coverage_MM.fits", nil)
+        ]
+        for (name, method) in naming {
+            if StackEngine.savedStackSuffix(out.appendingPathComponent(name)) != method {
+                return "Incorrect integration method for \(name)"
+            }
+        }
+        guard product.stack.lastPathComponent.hasSuffix("-stack_NAT.fits"),
+              drizzled.stack.lastPathComponent.hasSuffix("-stack_DRZ2x.fits") else {
+            return "Stack output is missing its integration-method suffix."
+        }
+        let prior = out.appendingPathComponent("legacy-stack.fits")
+        try FITS.write(AstroImage(width:2,height:2,channels:1),to:prior,history:["Native sampling"])
+        if StackEngine.savedStackSuffix(prior) != "_NAT" {
+            return "Legacy stack without a suffix was not recognized."
+        }
+        let coverage = try FITS.read(drizzled.coverage,normalize:false)
+        guard coverage.width == w*2, coverage.height == h*2,
+              (coverage.pixels.max() ?? 0) >= 5 else { return "drizzle output or coverage is incorrect" }
+        // TIFF stacks bypass FITS masters and register to a common grid.
+        let tiffLights = dir.appendingPathComponent("tiff-lights")
+        try FileManager.default.createDirectory(at: tiffLights, withIntermediateDirectories: false)
+        try TIFF.write16(image, to: tiffLights.appendingPathComponent("01-reference.tiff"))
+        let tiffURL = tiffLights.appendingPathComponent("02-double.tiff")
+        let doubleSize = AstroImage(width: w * 2, height: h * 2, channels: 1,
+                                    pixels: (0..<(w * h * 4)).map { index in
+            let x = index % (w * 2), y = index / (w * 2)
+            return image.pixels[(y / 2) * w + x / 2]
+        })
+        try TIFF.write16(doubleSize, to: tiffURL)
+        let imported = try StackEngine.scanLights(tiffLights)
+        guard let tiff = imported.first(where: { $0.url.lastPathComponent == tiffURL.lastPathComponent }),
+              tiff.isTIFF, StackEngine.pattern(tiff, config).isEmpty,
+              tiff.hdu.channels == 1, tiff.hdu.width == 2 * w else {
+            return "TIFF input metadata or processed state is incorrect: \(imported.map { "\($0.url.lastPathComponent): \($0.hdu.width)×\($0.hdu.height), \($0.hdu.channels) channels" })"
+        }
+        var tiffFolders = folders
+        tiffFolders[.lights] = tiffLights
+        config.bayer = .rggb
+        for drizzle in [false, true] {
+            config.drizzle = drizzle
+            let stacks = try StackEngine.run(folders: tiffFolders, output: out, options: config, status: { _ in })
+            let header = try FITS.hdus(stacks[0].stack)[0]
+            let scale = drizzle ? 2 : 1
+            guard stacks.count == 1, header.frames == 2, header.width == w * scale,
+                  header.height == h * scale, header.channels == 1 else {
+                return "mixed-resolution TIFFs did not integrate on the reference grid"
+            }
+        }
+        let differentLights = dir.appendingPathComponent("different-fits")
+        try FileManager.default.createDirectory(at: differentLights, withIntermediateDirectories: false)
+        try FITS.write(image, to: differentLights.appendingPathComponent("01-reference.fits"))
+        var larger = doubleSize
+        larger.header = image.header
+        try FITS.write(larger, to: differentLights.appendingPathComponent("02-double.fits"))
+        config.bayer = .auto
+        config.drizzle = false
+        let differentSubs = try StackEngine.run(folders: [.lights: differentLights], output: out,
+                                                options: config, status: { _ in })
+        let differentHeader = try FITS.hdus(differentSubs[0].stack)[0]
+        guard differentSubs.count == 1, differentHeader.frames == 2, differentHeader.width == w,
+              differentHeader.height == h else { return "mixed-resolution FITS subs did not integrate" }
+        let external = dir.appendingPathComponent("external-reference.tiff")
+        try FileManager.default.copyItem(at:tiffURL,to:external)
+        try TIFF.write16(AstroImage(width:w,height:h,channels:1,fill:0.1),
+                         to:tiffLights.appendingPathComponent("03-no-stars.tiff"))
+        var stats: StackFrameStats?
+        let referenced = try StackEngine.run(folders:tiffFolders,output:out,options:config,
+                                             reference:external,status:{ if let frames = $0.frames { stats = frames } })
+        let referencedHeader = try FITS.hdus(referenced[0].stack)[0]
+        guard referencedHeader.width == 2*w, referencedHeader.height == 2*h, referencedHeader.frames == 2,
+              stats?.total == 3, stats?.integrated == 2, stats?.excluded.count == 1,
+              stats?.excluded.first?.reason == .stars else {
+            return "external reference grid or frame rejection statistics are incorrect"
+        }
+        let included = try StackEngine.run(folders:tiffFolders,output:out,options:config,
+                                           reference:tiffURL,status:{ _ in })
+        let includedHeader = try FITS.hdus(included[0].stack)[0]
+        guard includedHeader.frames == 2, includedHeader.width == 2*w else {
+            return "the selected reference inside Light Frames did not contribute exactly once"
+        }
+        try FileManager.default.copyItem(at: tiffURL, to: lights.appendingPathComponent("mixed.tiff"))
+        do {
+            _ = try StackEngine.run(folders: folders, output: out, options: config, status: { _ in })
+            return "a mixed FITS/TIFF folder was accepted"
+        } catch ImageFileError.unsupported(let message) {
+            guard message.contains("either FITS subs or TIFF stacks") else { return message }
+        }
+        for pattern in ["RGGB","BGGR","GRBG","GBRG"] {
+            let code = pattern.map { $0 == "R" ? Float(1) : ($0 == "G" ? 2 : 3) }
+            let mosaic = AstroImage(width:12,height:10,channels:1,pixels:(0..<120).map { code[((($0/12)&1)*2)+($0&1)] })
+            let rgb = StackEngine.debayer(mosaic,pattern:pattern,xOffset:0,yOffset:0,flipped:false)
+            for c in 0..<3 where !rgb.plane(c).allSatisfy({ $0 == Float(c+1) }) { return "incorrect Bayer channel for \(pattern)" }
+        }
+        // A single Bayer exposure must leave unsampled colors empty on the drizzle grid.
+        let layout = StackEngine.BayerLayout(pattern: "GRBG", xOffset: 1, yOffset: 0, flipped: true, height: 4)
+        let frame = StackEngine.DrizzleFrame(width: 4, height: 4, transform: StackEngine.identity,
+                                             scale: [1,1,1], background: [0,0,0], reference: [0,0,0], bayer: layout)
+        let mosaic: [Float] = [2,3,2,3, 1,2,1,2, 2,3,2,3, 1,2,1,2]
+        for xStart in [0, 3] {
+            let tile = StackEngine.DrizzleTile(x: xStart, y: 0, width: xStart == 0 ? 3 : 5, height: 8)
+            var grid = [Float](repeating: 0, count: tile.plane * 6)
+            mosaic.withUnsafeBufferPointer { source in
+                grid.withUnsafeMutableBufferPointer { result in
+                    StackEngine.depositDrizzle(source.baseAddress!, frame, channels: 3, drop: 1,
+                                               tile: tile, separateSupport: true, into: result.baseAddress!)
+                }
+            }
+            for y in 0..<tile.height {
+                for x in 0..<tile.width {
+                    let i = y * tile.width + x
+                    let value = mosaic[(y / 2) * 4 + (x + xStart) / 2]
+                    for c in 0..<3 {
+                        let covered = value == Float(c + 1)
+                        guard grid[(3+c)*tile.plane+i] == (covered ? 1 : 0),
+                              covered ? grid[c*tile.plane+i] == value : grid[c*tile.plane+i].isNaN else {
+                            return "CFA drizzle mixed channels or changed support at a tile edge"
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func spccCalibration() -> String? {
+        var measurements = (1...30).map { i -> (expected: Double, observed: Double) in
+            let ratio = Double(i) / 15
+            return (ratio, 0.1 + 1.2 * ratio + Double(i % 3 - 1) * 0.001)
+        }
+        measurements.append((1.5, 20))
+        guard let gain = SPCC.whiteGain(measurements, whiteRatio: 1), abs(gain - 1 / 1.3) < 0.001
+        else { return "The white-balance fit did not reject a bright outlier" }
+        let sky: [Float] = [0.010, 0.020, 0.030]
+        let gains: [Float] = [0.8, 1, 0.6]
+        let img = AstroImage.fromPlanes(sky.map { level in Array(repeating: level, count: 255) + [1] },
+                                        width: 16, height: 16)
+        let offsets = SPCC.backgroundOffsets(img, gains: gains)
+        return zip(zip(sky, gains), offsets).allSatisfy { abs($0.0.0 * $0.0.1 + $0.1 - 0.020) < 1e-6 }
+            ? nil : "The sky offsets did not restore a common background"
+    }
+
+    private static func blindCatalogueRecords() throws -> String? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nebulist-blind-\(UUID().uuidString).1476")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var data = Data(repeating: 32, count: 110)
+        data[109] = 5
+        // Pack Sirius and a second star at the same declination but a different brightness.
+        data.append(contentsOf: [255, 255, 255, 104, 7, 195, 6, 72, 215, 57])
+        data.append(contentsOf: [255, 255, 255, 104, 20, 200, 6, 72, 215, 57])
+        try data.write(to: url)
+        let stars = try BlindCatalogue.readTile(url, limit: 2)
+        guard stars.count == 2, abs(stars[0].ra - 101.2871493) < 0.0001,
+              abs(stars[0].dec + 16.7161401) < 0.0001, stars[0].magnitude == 7,
+              stars[1].ra > stars[0].ra, stars[1].magnitude == 20
+        else { return "The packed RA, declination or magnitude was decoded incorrectly" }
+        return nil
     }
 
     // MARK: Checks

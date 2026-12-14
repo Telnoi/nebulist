@@ -43,26 +43,28 @@ enum ScopeModel: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .passengers: return (2.4, 1.8)
         case .vespera: return (1.6, 0.9)
-        case .vesperaII, .vesperaIII: return (2.5, 1.4)
+        case .vesperaII: return (2.5, 1.4)
+        case .vesperaIII: return (2.6, 1.4)
         case .vesperaPro, .vesperaPro2: return (1.6, 1.6)
         case .stellina: return (1.0, 0.7)
         }
     }
 
-    /// The largest field of view with the live mosaic (CovalENS), where published; else nil.
-    var mosaicFov: (w: Double, h: Double)? {
+    /// CovalENS framing budget, measured in multiples of the native field area.
+    var mosaicAreaScale: Double { 4 }
+
+    var supportsFTPPreview: Bool { self != .vesperaIII && self != .vesperaPro2 }
+
+    var supportsDithering: Bool { self != .stellina }
+
+    func defaultGain(filter: String?, reportedModel: String?) -> Double {
+        if reportedModel?.lowercased() == "vespera1ed", filter == "DUAL" { return 150 }
         switch self {
-        case .passengers: return (4.8, 3.6)
-        case .vesperaII, .vesperaIII: return (4.3, 2.4)
-        case .vesperaPro, .vesperaPro2: return (3.2, 3.2)
-        case .vespera: return (3.2, 1.8)
-        case .stellina: return (2.0, 1.4)
+        case .vesperaII, .vesperaIII: return 150
+        case .vespera: return filter != "DUAL" ? 200 : 300
+        default: return 200
         }
     }
-
-    /// The largest field the mosaic can reach (CovalENS enlarges the field to up to four times the area of
-    /// the native frame, i.e. twice in each direction, and the frame can be rotated). Always defined.
-    var maxMosaic: (w: Double, h: Double) { mosaicFov ?? (fov.w * 2, fov.h * 2) }
 
     /// The identifier Vaonis's own software uses for the model (for the local control protocol).
     var vaonisKind: String {
@@ -119,43 +121,36 @@ struct Observer: Equatable, Codable {
 
     @Published var enabled: Bool { didSet { d.set(enabled, forKey: "scopeEnabled") } }
     @Published var model: ScopeModel { didSet { d.set(model.rawValue, forKey: "scopeModel") } }
-    @Published var useMosaic: Bool { didSet { d.set(useMosaic, forKey: "scopeUseMosaic") } }
     @Published var observer: Observer { didSet { if let e = try? JSONEncoder().encode(observer) { d.set(e, forKey: "scopeObserver") } } }
-    /// How much of the frame may be behind the horizon (trees) before a target counts as blocked.
-    @Published var blockedFraction: Double { didSet { d.set(blockedFraction, forKey: "scopeBlockedFraction") } }
     /// The telescope's address on its own Wi-Fi (the default is Vaonis's fixed address).
     @Published var host: String { didSet { d.set(host, forKey: "scopeHost") } }
-    /// The authentication key the Vespera driver signs its requests with (see VesperaClient); the user
-    /// supplies it, Nebulist ships none.
-    @Published var authKey: String { didSet { d.set(authKey, forKey: "scopeAuthKey") } }
+    @Published var captureDownload: ScopeDownload {
+        didSet { d.set(captureDownload.rawValue, forKey: "scopeCaptureDownload") }
+    }
+    @Published var useOpenStellinaSigner: Bool {
+        didSet { d.set(useOpenStellinaSigner, forKey: "scopeOpenStellinaHTTPSSigner") }
+    }
     /// The allowed azimuth sector (the hard shooting fence). Start/end stored separately so old settings
     /// without them still load.
     @Published var coneStart: Double { didSet { d.set(coneStart, forKey: "scopeConeStart") } }
     @Published var coneEnd: Double { didSet { d.set(coneEnd, forKey: "scopeConeEnd") } }
-    /// Park the arm automatically once the night's planned windows are finished.
-    @Published var parkWhenDone: Bool { didSet { d.set(parkWhenDone, forKey: "scopeParkWhenDone") } }
 
     private init() {
         enabled = d.bool(forKey: "scopeEnabled")
         model = ScopeModel(rawValue: d.string(forKey: "scopeModel") ?? "") ?? .passengers
-        useMosaic = d.bool(forKey: "scopeUseMosaic")
         observer = (d.data(forKey: "scopeObserver").flatMap { try? JSONDecoder().decode(Observer.self, from: $0) }) ?? Observer()
-        blockedFraction = d.object(forKey: "scopeBlockedFraction") as? Double ?? 0.05
         host = d.string(forKey: "scopeHost") ?? "10.0.0.1"
-        authKey = d.string(forKey: "scopeAuthKey") ?? ""
+        captureDownload = ScopeDownload(rawValue: d.string(forKey: "scopeCaptureDownload") ?? "") ?? .off
+        useOpenStellinaSigner = d.bool(forKey: "scopeOpenStellinaHTTPSSigner")
         coneStart = d.object(forKey: "scopeConeStart") as? Double ?? 0
         coneEnd = d.object(forKey: "scopeConeEnd") as? Double ?? 360
-        parkWhenDone = d.bool(forKey: "scopeParkWhenDone")
     }
 
     /// The allowed azimuth sector as a value type the planner and the watcher can use off the main actor.
     var cone: AzCone { AzCone(start: coneStart, end: coneEnd) }
 
-    /// The field of view in use (native, or the mosaic when turned on and known), degrees.
-    var fov: (w: Double, h: Double) {
-        if useMosaic, let m = model.mosaicFov { return m }
-        return model.fov
-    }
+    var fov: (w: Double, h: Double) { model.fov }
+
 }
 
 // MARK: - Celestial coordinates

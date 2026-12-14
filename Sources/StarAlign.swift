@@ -87,19 +87,33 @@ struct AlignedReference {
 }
 
 enum StarAlign {
+    struct TriangleIndex {
+        let points: [Pt]
+        let triangles: [PlateSolver.Tri]
+        let ratios: [Double]
+
+        init(_ stars: [DetectedStar], limit: Int) {
+            let points = stars.prefix(limit).map { Pt(x: $0.x, y: $0.y) }
+            let triangles = PlateSolver.triangles(points, neighbors: 8).sorted { $0.r1 < $1.r1 }
+            self.points = points
+            self.triangles = triangles
+            ratios = triangles.map(\.r1)
+        }
+    }
+
     /// Finds the similarity transform (scale, rotation, shift, optionally mirrored) that maps
     /// the image's stars onto the reference's, from triangles of bright stars.
-    static func register(_ a: [DetectedStar], _ b: [DetectedStar], bWidth: Int, bHeight: Int) -> [(Affine, Int)] {
+    static func register(_ a: [DetectedStar], _ b: [DetectedStar], bWidth: Int, bHeight: Int,
+                         targetIndex: TriangleIndex? = nil, recordDiagnostics: Bool = true) -> [(Affine, Int)] {
         // The reference may show a much wider (or narrower) field and be processed differently (star
         // reduction), so the brightness order of stars differs: use generous lists on both sides.
         let aTop = Array(a.prefix(70)), aAll = Array(a.prefix(200))
         let aPts = aTop.map { Pt(x: $0.x, y: $0.y) }, aAllPts = aAll.map { Pt(x: $0.x, y: $0.y) }
         let bTop = Array(b.prefix(450))
-        let bPts = bTop.map { Pt(x: $0.x, y: $0.y) }
-        guard aPts.count >= 8, bPts.count >= 8 else { return [] }
+        guard aPts.count >= 8, bTop.count >= 8 else { return [] }
+        let target = targetIndex ?? TriangleIndex(b, limit: 450)
+        let bPts = target.points, bTris = target.triangles, r1s = target.ratios
         let aTris = PlateSolver.triangles(aPts, neighbors: 8).filter { $0.size > 25 }
-        let bTris = PlateSolver.triangles(bPts, neighbors: 8).sorted { $0.r1 < $1.r1 }
-        let r1s = bTris.map(\.r1)
         let tol = 0.01
         func lower(_ v: Double) -> Int {
             var lo = 0, hi = r1s.count
@@ -134,7 +148,7 @@ enum StarAlign {
                 }
             }
         }
-        lastBest = best?.1 ?? 0
+        if recordDiagnostics { lastBest = best?.1 ?? 0 }
         var out: [(Affine, Int)] = []
         for (start, _) in cands.sorted(by: { $0.1 > $1.1 }).prefix(8) {
             var aff = start
@@ -155,12 +169,14 @@ enum StarAlign {
     /// reference's stars are used (about as dense as the image's own list over the image's area) and the
     /// image's brightest stars are looked for among them, with a grid index to count matches quickly.
     static func registerWide(_ a: [DetectedStar], _ b: [DetectedStar], aWidth: Int, aHeight: Int, bWidth: Int, bHeight: Int,
-                             aTopN: Int = 40, bTopN: Int = 900) -> [(Affine, Int)] {
+                             aTopN: Int = 40, bTopN: Int = 900, targetIndex: TriangleIndex? = nil,
+                             recordDiagnostics: Bool = true) -> [(Affine, Int)] {
         let aPts = Array(a.prefix(aTopN)).map { Pt(x: $0.x, y: $0.y) }
         let aAllPts = Array(a.prefix(150)).map { Pt(x: $0.x, y: $0.y) }
         let bTop = Array(b.prefix(bTopN))
-        let bPts = bTop.map { Pt(x: $0.x, y: $0.y) }
-        guard aPts.count >= 8, bPts.count >= 30 else { return [] }
+        guard aPts.count >= 8, bTop.count >= 30 else { return [] }
+        let target = targetIndex ?? TriangleIndex(b, limit: bTopN)
+        let bPts = target.points
         // grid index of all reference stars
         let cellSize = 6.0
         let gw = Int(Double(bWidth) / cellSize) + 1, gh = Int(Double(bHeight) / cellSize) + 1
@@ -191,8 +207,7 @@ enum StarAlign {
             return n
         }
         let aTris = PlateSolver.triangles(aPts, neighbors: 8).filter { $0.size > 25 }
-        let bTris = PlateSolver.triangles(bPts, neighbors: 8).sorted { $0.r1 < $1.r1 }
-        let r1s = bTris.map(\.r1)
+        let bTris = target.triangles, r1s = target.ratios
         let tol = 0.008
         func lower(_ v: Double) -> Int {
             var lo = 0, hi = r1s.count
@@ -230,7 +245,7 @@ enum StarAlign {
                 }
             }
         }
-        lastBest = max(lastBest, cands.map(\.1).max() ?? 0)
+        if recordDiagnostics { lastBest = max(lastBest, cands.map(\.1).max() ?? 0) }
         var out: [(Affine, Int)] = []
         for (start, _) in cands.sorted(by: { $0.1 > $1.1 }).prefix(6) {
             var aff = start

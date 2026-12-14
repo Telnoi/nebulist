@@ -31,6 +31,7 @@ struct ZoomInput {
     var handler: (ZoomMouse) -> Bool
     /// Where the pointer is over the image while no button is pressed (0…1), nil when it leaves.
     var hover: ((CGPoint?) -> Void)? = nil
+    var redrawOverlayOnDrag = false
 }
 
 /// Draws on top of the zoomable image, in step with zoom and scrolling. The closure gets the rect the
@@ -116,9 +117,13 @@ final class PanImageView: NSView {
         guard let input, bounds.width > 0, bounds.height > 0 else { return false }
         let p = convert(event.locationInWindow, from: nil)
         let mag = enclosingScrollView?.magnification ?? 1
-        return input.handler(ZoomMouse(phase: phase, point: CGPoint(x: p.x / bounds.width, y: p.y / bounds.height),
-                                       moved: moved, option: event.modifierFlags.contains(.option),
-                                       pointsPerUnit: CGSize(width: bounds.width * mag, height: bounds.height * mag)))
+        let handled = input.handler(ZoomMouse(phase: phase, point: CGPoint(x: p.x / bounds.width, y: p.y / bounds.height),
+                                              moved: moved, option: event.modifierFlags.contains(.option),
+                                              pointsPerUnit: CGSize(width: bounds.width * mag, height: bounds.height * mag)))
+        if handled && input.redrawOverlayOnDrag {
+            (enclosingScrollView as? ZoomScrollView)?.overlayView.needsDisplay = true
+        }
+        return handled
     }
 
     override func mouseDown(with event: NSEvent) {

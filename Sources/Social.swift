@@ -788,26 +788,23 @@ struct SocialView: View {
 
     private var preview: some View {
         VStack(spacing: 0) {
-            if model.thumbnails.isEmpty {
-                Text(model.available(proc: proc, comp: comp) ?? (model.busy ?? LS("Preparing…")))
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack(spacing: 8) {
-                    ForEach(Array(model.thumbnails.enumerated()), id: \.offset) { _, t in
-                        Image(decorative: t, scale: 1).resizable().aspectRatio(contentMode: .fit)
+            Group {
+                if model.thumbnails.isEmpty {
+                    Text(model.available(proc: proc, comp: comp) ?? LS("Preparing…"))
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+                } else {
+                    HStack(spacing: 8) {
+                        ForEach(Array(model.thumbnails.enumerated()), id: \.offset) { _, t in
+                            Image(decorative: t, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                        }
                     }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(model.signing || model.busy != nil ? 0.35 : 1)
-                .overlay {
-                    if let what = model.signing ? "Adding your signature…" : model.busy {
-                        ProgressView(what).padding(16)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(.regularMaterial))
-                    }
+                    .padding(12)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .processingOverlay(model.signing || model.busy != nil,
+                               detail: model.signing ? LS("Adding your signature…") : model.busy,
+                               cancellableJob: true)
             Divider()
             LogView().frame(height: 110)
         }

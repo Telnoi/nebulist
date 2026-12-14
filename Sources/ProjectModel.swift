@@ -115,7 +115,7 @@ struct Recipe: Codable {
     var summary: String {
         var parts: [String] = []
         let counts = Dictionary(grouping: processing, by: { $0.tool }).mapValues(\.count)
-        for tool in [ProcDialog.nbn, .curves, .vectra, .lct, .scnr, .residue, .nxt] {
+        for tool in [ProcDialog.nbn, .curves, .vectra, .lct, .scnr, .residue, .finalTouch, .nxt, .lut] {
             if let c = counts[tool] { parts.append(c == 1 ? tool.title : "\(tool.title) ×\(c)") }
         }
         if parts.isEmpty { parts.append(LS("no processing actions")) }

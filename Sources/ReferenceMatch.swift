@@ -38,6 +38,15 @@ enum ReferenceLibrary {
     /// The folder for this object (created when needed). Older references kept in the work folder's own
     /// References folder are moved into it the first time.
     @MainActor static func folder(pipe: Pipeline, proc: Processor) -> URL? {
+        if let home = LibraryHomes.customFolder(LibraryHomes.referencesKey) {
+            let name = target(pipe: pipe, proc: proc) ?? "Unassigned"
+            let safe = name.components(separatedBy: CharacterSet(charactersIn: "/:\\?%*|\"<>"))
+                .joined(separator: "-")
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+            let directory = home.appendingPathComponent(safe.isEmpty ? "Unassigned" : safe, isDirectory: true)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return directory
+        }
         guard let work = pipe.workDir else { return nil }
         let legacy = work.appendingPathComponent("References", isDirectory: true)
         guard let t = target(pipe: pipe, proc: proc) else { return legacy }
@@ -356,7 +365,7 @@ struct MatchProposal {
         case .scnr(var g):
             g.amount *= k
             return .scnr(g)
-        case .residue, .nxt: return op
+        case .residue, .nxt, .lut, .finalTouch: return op
         }
     }
 
@@ -427,7 +436,7 @@ struct MatchProposal {
                 s.append(n + g.summary)
             case .residue(let r):
                 s.append(n + LS("Retouch: {0}", r.summary))
-            case .nxt: break
+            case .nxt, .lut, .finalTouch: break
             }
         }
         if s.isEmpty { s.append(LS("No changes needed.")) }
@@ -952,7 +961,9 @@ enum PixelMatch {
         let src = [lines.s, lines.h, lines.o].map { Filters.convolve($0, width: W, height: H, kernel: k) }
         func gray(_ L: Float) -> Float {
             let t = (max(0, L) + 16) / 116
-            let y = t > 6 / 29 ? t * t * t : 3 * (6 / 29) * (6 / 29) * (t - 4 / 29)
+            let threshold: Float = 6 / 29
+            let slope: Float = 3 * threshold * threshold
+            let y = t > threshold ? t * t * t : slope * (t - 4 / 29)
             return powf(max(0, y), 1 / 2.2)
         }
         let step = max(1, w.count / 60_000)
@@ -2770,7 +2781,7 @@ enum Matcher {
             case .lct(let l): img = LocalContrastOp.apply(img, l)
             case .scnr(let g): img = SCNROp.apply(img, g)
             case .residue(let r): img = ResidueOp.apply(img, r)
-            case .nxt: continue
+            case .nxt, .lut, .finalTouch: continue
             }
             out.append((op, img))
         }
@@ -3113,7 +3124,7 @@ final class MatchModel: ObservableObject {
                     var c = current
                     c.pixels = gamma(c.pixels, g)
                     let l: NBNLines? = lines.map { NBNLines(h: gamma($0.h, g), s: gamma($0.s, g), o: gamma($0.o, g),
-                                                           width: $0.width, height: $0.height) }
+                                                           width: $0.width, height: $0.height, available:$0.available) }
                     let q = Matcher.propose(current: c, lines: l, aligned: aligned, reference: reference, tools: tools,
                                             baseNBN: base, progress: { _ in })
                     out.append(describe(name, q))
@@ -3302,7 +3313,7 @@ struct MatchDialog: View {
                                referenceLabel: !inRef && model.showAligned && model.alignedImage != nil ? "Reference (aligned)"
                                    : (model.source?.title ?? "Reference"),
                                fullWidth: proc.imageSize?.width,
-                               showBefore: $showCurrent)
+                               showBefore: $showCurrent, busy: model.busy, progress: model.progress)
                 Divider()
                 ScrollView {
                     controls.padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -3311,16 +3322,6 @@ struct MatchDialog: View {
             }
             Divider()
             HStack {
-                if let b = model.busy {
-                    if let f = model.progress {
-                        ProgressView(value: f).progressViewStyle(.linear).frame(width: 260)
-                        Text("\(Int((f * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary)
-                            .frame(width: 40, alignment: .trailing)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(b).foregroundStyle(.secondary).lineLimit(1)
-                }
                 Spacer()
                 Button(LS("Undo match")) { Task { await model.undoMatch(proc) } }
                     .disabled(proc.matchRecord == nil || model.busy != nil)
@@ -3404,6 +3405,8 @@ struct MatchDialog: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    @AppStorage(LibraryHomes.referencesKey) private var referenceHome = ""
+
     @ViewBuilder private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionTitle("Reference")
@@ -3411,6 +3414,7 @@ struct MatchDialog: View {
                 Button(LS("Choose image…")) { model.chooseReference() }
                 Button(LS("Browse AstroBin…")) { openWindow(id: "astrobin") }
             }
+            let _ = referenceHome
             let libDir = ReferenceLibrary.folder(pipe: pipe, proc: proc)
             let dso = ReferenceLibrary.target(pipe: pipe, proc: proc)
             let _ = libraryRevision
@@ -3584,6 +3588,8 @@ struct ComparePreview: View {
     /// Width of the full-resolution image, for the zoom percentage.
     let fullWidth: CGFloat?
     @Binding var showBefore: Bool
+    var busy: String? = nil
+    var progress: Double? = nil
 
     enum Layout: String, CaseIterable, Identifiable {
         case single = "Single", split = "Split"
@@ -3685,6 +3691,7 @@ struct ComparePreview: View {
                 .allowsHitTesting(false)
             }
             .background(Color(nsColor: .underPageBackgroundColor))
+            .processingOverlay(busy != nil, detail: busy, progress: progress, cancellableJob: true)
         }
         .holdSpace { showBefore = $0 }
         // Fit and Split whenever the window opens or another reference is chosen

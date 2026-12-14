@@ -50,20 +50,41 @@ enum NightPlanner {
     /// The dark window (astronomical night, Sun below −18°) that contains or follows `from`, within 24 h.
     static func darkWindow(from: Date, observer: Observer) -> (start: Date, end: Date)? {
         let step = 300.0
-        var start: Date?
-        var t = from
+        var start: Date? = isDark(from, observer: observer) ? from : nil
+        var previous = from
         let limit = from.addingTimeInterval(24 * 3600)
-        while t < limit {
-            let sunAlt = Astro.altAz(ra: Astro.sun(Astro.julianDate(t)).ra, dec: Astro.sun(Astro.julianDate(t)).dec,
-                                     jd: Astro.julianDate(t), lat: observer.latitude, lon: observer.longitude).alt
-            if sunAlt < -18 {
-                if start == nil { start = t }
-            } else if let s = start {
-                return (s, t)
+        while previous < limit {
+            let time = min(previous.addingTimeInterval(step), limit)
+            let dark = isDark(time, observer: observer)
+            if let begin = start, !dark {
+                return (begin, boundary(from: previous, to: time, initiallyClear: true) {
+                    isDark($0, observer: observer)
+                })
             }
-            t = t.addingTimeInterval(step)
+            if start == nil, dark {
+                start = boundary(from: previous, to: time, initiallyClear: false) {
+                    isDark($0, observer: observer)
+                }
+            }
+            previous = time
         }
         return start.map { ($0, limit) }
+    }
+
+    static func isDark(_ date: Date, observer: Observer) -> Bool {
+        let jd = Astro.julianDate(date)
+        let sun = Astro.sun(jd)
+        return Astro.altAz(ra: sun.ra, dec: sun.dec, jd: jd, lat: observer.latitude, lon: observer.longitude).alt < -18
+    }
+
+    private static func boundary(from: Date, to: Date, initiallyClear: Bool,
+                                 clear: (Date) -> Bool) -> Date {
+        var low = from, high = to
+        while high.timeIntervalSince(low) > 1 {
+            let mid = low.addingTimeInterval(high.timeIntervalSince(low) / 2)
+            if clear(mid) == initiallyClear { low = mid } else { high = mid }
+        }
+        return initiallyClear ? low : high
     }
 
     /// The parallactic angle (degrees) at a position: how much the frame is turned from equatorial on an
@@ -78,9 +99,10 @@ enum NightPlanner {
     /// The share of the frame (0…1) hidden by the skyline at a moment, with the frame centred on the target,
     /// sized to the field of view and turned by the parallactic angle.
     static func blockedShare(ra: Double, dec: Double, jd: Double, fov: (w: Double, h: Double),
-                             observer: Observer, horizon: Horizon) -> (share: Double, centreAlt: Double, centreAz: Double) {
+                             observer: Observer, horizon: Horizon, cone: AzCone = AzCone(),
+                             skyline: [Double]? = nil, rotation: Double = 0) -> (share: Double, centreAlt: Double, centreAz: Double) {
         let centre = Astro.altAz(ra: ra, dec: dec, jd: jd, lat: observer.latitude, lon: observer.longitude)
-        let q = parallactic(ra: ra, dec: dec, jd: jd, observer: observer) * Astro.deg
+        let q = (parallactic(ra: ra, dec: dec, jd: jd, observer: observer) + rotation) * Astro.deg
         let hw = fov.w / 2, hh = fov.h / 2
         let cosd = max(0.05, cos(dec * Astro.deg))
         var blocked = 0
@@ -92,7 +114,16 @@ enum NightPlanner {
             let pra = ra + rx / cosd
             let pdec = dec + ry
             let aa = Astro.altAz(ra: pra, dec: pdec, jd: jd, lat: observer.latitude, lon: observer.longitude)
-            if aa.alt <= observer.minAltitude || horizon.blocks(alt: aa.alt, az: aa.az) { blocked += 1 }
+            if !cone.allows(aa.az) || aa.alt <= observer.minAltitude {
+                blocked += 1
+            } else if let skyline {
+                let index = Int(aa.az.rounded(.down)) % 360
+                if aa.alt <= skyline[index] {
+                    blocked += 1
+                }
+            } else if horizon.blocks(alt: aa.alt, az: aa.az) {
+                blocked += 1
+            }
         }
         return (Double(blocked) / Double(frameGrid.count), centre.alt, centre.az)
     }
@@ -101,33 +132,41 @@ enum NightPlanner {
     /// is counted); the frame-vs-treeline test is the altitude cutoff inside it.
     static func plan(name: String, common: String, ra: Double, dec: Double, observer: Observer,
                      horizon: Horizon, fov: (w: Double, h: Double), maxBlocked: Double,
-                     cone: AzCone = AzCone(), from: Date = Date()) -> TargetPlan {
-        guard let dark = darkWindow(from: from, observer: observer) else {
+                     cone: AzCone = AzCone(), from: Date = Date(),
+                     darkness: (start: Date, end: Date)? = nil, skyline: [Double]? = nil, rotation: Double = 0) -> TargetPlan {
+        guard let dark = darkness ?? darkWindow(from: from, observer: observer) else {
             return TargetPlan(name: name, common: common, ra: ra, dec: dec, windows: [], totalMinutes: 0,
                               maxAltitude: 0, moonSeparation: 0, track: [])
         }
-        let step = 120.0
+        let step = 60.0
         var windows: [SkyWindow] = []
         var track: [(Date, Double, Double)] = []
         var openStart: Date?
         var openMax = 0.0
         var maxAlt = -90.0
+        func frameIsClear(_ date: Date) -> Bool {
+            blockedShare(ra: ra, dec: dec, jd: Astro.julianDate(date), fov: fov,
+                         observer: observer, horizon: horizon, cone: cone, skyline: skyline, rotation: rotation).share <= maxBlocked
+        }
+        var previous = dark.start
         var t = dark.start
-        while t <= dark.end {
+        while true {
             let jd = Astro.julianDate(t)
-            let b = blockedShare(ra: ra, dec: dec, jd: jd, fov: fov, observer: observer, horizon: horizon)
+            let b = blockedShare(ra: ra, dec: dec, jd: jd, fov: fov, observer: observer, horizon: horizon, cone: cone, skyline: skyline, rotation: rotation)
             track.append((t, b.centreAlt, b.centreAz))
             maxAlt = max(maxAlt, b.centreAlt)
             // primary: the target's azimuth must be inside the cone; secondary: the frame clear of the trees
             let clear = cone.allows(b.centreAz) && b.share <= maxBlocked
             if clear {
-                if openStart == nil { openStart = t; openMax = b.centreAlt }
+                if openStart == nil { openStart = boundary(from: previous, to: t, initiallyClear: false, clear: frameIsClear); openMax = b.centreAlt }
                 openMax = max(openMax, b.centreAlt)
             } else if let s = openStart {
-                windows.append(SkyWindow(start: s, end: t, maxAltitude: openMax))
+                windows.append(SkyWindow(start: s, end: boundary(from: previous, to: t, initiallyClear: true, clear: frameIsClear), maxAltitude: openMax))
                 openStart = nil
             }
-            t = t.addingTimeInterval(step)
+            if t == dark.end { break }
+            previous = t
+            t = min(t.addingTimeInterval(step), dark.end)
         }
         if let s = openStart { windows.append(SkyWindow(start: s, end: dark.end, maxAltitude: openMax)) }
         let total = windows.reduce(0) { $0 + $1.minutes }
@@ -141,12 +180,14 @@ enum NightPlanner {
     /// Ranks the catalogue's objects by how long they are in view tonight, longest first. Only objects with
     /// at least `minMinutes` of clear sky are returned.
     static func inViewTonight(observer: Observer, horizon: Horizon, fov: (w: Double, h: Double),
-                              maxBlocked: Double, cone: AzCone = AzCone(), minMinutes: Int = 30, limit: Int = 60,
+                              maxBlocked: Double, cone: AzCone = AzCone(), minMinutes: Int = 1, limit: Int = .max,
                               from: Date = Date()) -> [TargetPlan] {
+        guard let dark = darkWindow(from: from, observer: observer) else { return [] }
+        let skyline = (0..<360).map { horizon.altitude(at: Double($0)) }
         var plans: [TargetPlan] = []
         for o in SkyCatalog.objects {
             let p = plan(name: o.name, common: o.common, ra: o.ra, dec: o.dec, observer: observer,
-                         horizon: horizon, fov: fov, maxBlocked: maxBlocked, cone: cone, from: from)
+                         horizon: horizon, fov: fov, maxBlocked: maxBlocked, cone: cone, from: from, darkness: dark, skyline: skyline)
             if p.totalMinutes >= minMinutes { plans.append(p) }
         }
         plans.sort { $0.totalMinutes != $1.totalMinutes ? $0.totalMinutes > $1.totalMinutes : $0.maxAltitude > $1.maxAltitude }

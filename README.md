@@ -1,21 +1,47 @@
 # Nebulist
 
-**Nebulist** is a free macOS app that takes astrophotography stacks all the way to a finished,
-signed image ready to share, in 14 guided steps. It was made for the DWARFLAB Draco / Dwarf
-smart telescopes (SHO dual duo-band edition) and, since version 1.1, works with **any mix of
-narrowband and broadband stacks**: dual-band colour files, separate monochrome line stacks,
-three-plane S/H/O files, RGB colour stacks and HaRGB.
+**Nebulist** is a free macOS app that takes astrophotography all the way from raw sub-frames to a
+finished, signed image ready to share. It can **calibrate and stack your light frames itself** — or
+start from stacks you already have — and then guides you through 14 processing steps to the final
+picture. It was made for the DWARFLAB Draco / Dwarf smart telescopes (SHO dual duo-band edition) and,
+since version 1.1, works with **any mix of narrowband and broadband data**: dual-band colour files,
+separate monochrome line stacks, three-plane S/H/O files, RGB colour stacks and HaRGB.
 
-<p align="center"><em>Load stacks → Crop → Generate S, H, O → Background extraction →
+<p align="center"><em>Stack raw subs → Load stacks → Crop → Generate S, H, O → Background extraction →
 Colour calibration → Deconvolution → Noise reduction → Stretch → Star removal →
 LRGB combination → Processing → Star composer → Signature builder → Social Media</em></p>
 
 ## Download
 
-**[⬇️ Download Nebulist 1.3.0 for macOS](https://github.com/Telnoi/nebulist/releases/download/v1.3.0/Nebulist-1.3.0-macOS-universal.tar.xz)**
+**[⬇️ Download the latest Nebulist for macOS](https://github.com/Telnoi/nebulist/releases/latest)**
 (universal: Apple Silicon and Intel, macOS 13 Ventura or later)
 
 All versions and release notes: **[Releases](https://github.com/Telnoi/nebulist/releases/latest)**
+
+## What's new in 1.5
+
+- **Built-in stacking (new)**: Nebulist now calibrates and integrates your raw sub-frames itself.
+  Point it at a folder of light frames (with optional bias, darks, flats and flat-darks) and it
+  debayers, registers on the stars, rejects outliers (Winsorized sigma, Median/MAD or sigma), weights
+  the frames (inverse sky variance, or stellar signal and sharpness) and integrates, with a live
+  preview as it goes. You can still load stacks made elsewhere.
+- **2× drizzle without the disk blow-up**: drizzle integration is rendered in tiles ("buckets"),
+  reprojecting each sub from its native-resolution frame on the fly, so the upscaled sub-frames are
+  never written to disk. Scratch space stays at native resolution (about **4× less** than staging a
+  drizzled sequence) and memory stays bounded (~128 MB) no matter how many subs or how large the mosaic.
+- **Sub-frame inspector**: score every light frame, exclude the worst by eye or with a quality cutoff,
+  and see exactly what will be kept before you stack.
+- **Finaltouch**, a new Processing tool for final colour: vibrance, brightness and contrast, and colour
+  balance (temperature, tint, saturation, and shadows / midtones / highlights).
+- **Color LUT**, a new Processing tool: apply a 3D `.cube` colour grade at an adjustable strength, with
+  a drag-and-drop library of your own presets.
+- **Star-chart signature**: a new signature style that draws deep-sky objects, named stars and
+  constellation lines over your image, with Constellation and Line ornaments.
+- **Smart telescope control** (Settings, off by default; introduced in 1.3): a night planner for what
+  clears your horizon tonight and exactly when, a Sky cone and traced horizon, a cloud / seeing / Moon
+  forecast, an interactive framing map, and unofficial direct control of a Vaonis Vespera. The planner,
+  horizon and forecast work for any telescope.
+- A unified progress-and-cancel overlay across every image view, and the usual fixes.
 
 ## What's new in 1.3
 
@@ -209,7 +235,9 @@ Nebulist re-implements several tools of the **VeraLux** suite by **Riccardo Pate
 <https://gitlab.com/free-astro/siril-scripts>). It also follows methods from
 NarrowbandNormalization by Bill Blanshan and Mike Cranfield, the Generalised Hyperbolic
 Stretch by Mike Cranfield and Dave Payne, Planck Star Color Mapping by DrRaupach, Siril and
-PixInsight, and uses Gaia DR3 data from ESA. The complete list, with sources,
+PixInsight, and uses Gaia DR3 data from ESA. The final colour adjustments in **Finaltouch** are adapted
+from **PhotoCraft** by the ArtCraft Team (MIT), and the **star-chart signature** uses named-star and
+constellation data from **d3-celestial** by Olaf Frohn (BSD-3-Clause). The complete list, with sources,
 licences and the required acknowledgements, is in
 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** and in the app under
 **Settings → About & credits**.

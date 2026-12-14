@@ -31,43 +31,83 @@ struct StarLines {
 // MARK: - Linear stars from the workflow
 
 enum StarExtraction {
-    /// Undoes the stretch of the starless image so stars = linear image − linear starless.
-    static func linearStars(denoised: AstroImage, starlessStretched: AstroImage,
+    struct LineInput: Equatable, Sendable {
+        let item: String
+        let linear: URL
+        let stretched: URL
+        let starless: URL
+    }
+
+    /// Measures the actual removal against Step 8's saved output. Inverting just the starless
+    /// image against the original linear image turns any stretch mismatch into false stars.
+    static func linearStars(denoised: AstroImage, stretched: AstroImage, starless: AstroImage,
                             params: Stretch.Params) -> (stars: AstroImage, curves: [Stretch.Curve]) {
         let curves = Stretch.curves(for: denoised, stats: Stats.channels(denoised), params: params)
-        let bgc = params.bgContrast, bgk = BackgroundContrast.k(params.bgContrast)
+        let contrast = BackgroundContrast.k(params.bgContrast)
         var out = AstroImage(width: denoised.width, height: denoised.height, channels: denoised.channels)
         let n = denoised.planeSize
-        let channels = min(denoised.channels, starlessStretched.channels)
-        denoised.pixels.withUnsafeBufferPointer { fb in
-        starlessStretched.pixels.withUnsafeBufferPointer { sb in
-        out.pixels.withUnsafeMutableBufferPointer { ob in
-            guard let f = fb.baseAddress, let s = sb.baseAddress, let o = ob.baseAddress else { return }
-            for c in 0..<channels {
-                let cv = curves[c]
-                Par.ranges(n) { r in
-                    for i in r {
-                        var y = s[c * n + i]
-                        if bgc > 0 { y = Float(BackgroundContrast.inverse(Double(y), sky: Double(cv.background), k: bgk)) }
-                        let lin = cv.inverse(y)
-                        o[c * n + i] = max(0, f[c * n + i] - lin)
+        denoised.pixels.withUnsafeBufferPointer { linear in
+            stretched.pixels.withUnsafeBufferPointer { full in
+                starless.pixels.withUnsafeBufferPointer { removed in
+                    out.pixels.withUnsafeMutableBufferPointer { stars in
+                        for c in 0..<denoised.channels {
+                            let curve = curves[c]
+                            let sky = Double(max(0.01, min(0.6, curve.background)))
+                            Par.ranges(n) { range in
+                                for i in range {
+                                    let k = c * n + i
+                                    let delta = full[k] - removed[k]
+                                    // Star removal can round to a 16-bit TIFF sample on import.
+                                    guard delta > 0.5 / 65535 else { continue }
+                                    let level = curve.apply(linear[k])
+                                    let modeled = BackgroundContrast.forward(Double(level), sky: sky, k: contrast)
+                                    let before = BackgroundContrast.inverse(modeled - Double(delta), sky: sky, k: contrast)
+                                    stars[k] = max(0, curve.inverse(level) - curve.inverse(Float(before)))
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        }
-        }
         return (out, curves)
+    }
+
+    static let skyCalibratedBeforeStretchHistory = "Nebulist HyperMetric input uses the workflow's sky balance"
+
+    /// Older stretch files could subtract an offset per channel. Reconstruct their exact input here
+    /// so the current stretch tool and new outputs can work directly with the calibrated image.
+    private static func legacySkyInput(_ image: AstroImage) -> (AstroImage, [Float]) {
+        let n = image.planeSize, stride = max(1, n / 500_000)
+        let medians = (0..<3).map { channel in
+            let sample = Swift.stride(from: 0, to: n, by: stride)
+                .map { HyperMetric.clamp01(image.pixels[channel * n + $0]) }.sorted()
+            return Filters.quantile(sample, 0.5)
+        }
+        let lowest = medians.min() ?? 0
+        let offsets = medians.map { $0 - lowest }
+        var result = image
+        result.pixels.withUnsafeMutableBufferPointer { pixels in
+            guard let p = pixels.baseAddress else { return }
+            for c in 0..<3 {
+                Par.ranges(n) { block in
+                    for i in block { p[c * n + i] = max(0, HyperMetric.clamp01(p[c * n + i]) - offsets[c]) }
+                }
+            }
+        }
+        return (result, offsets)
     }
 
     /// Broadband colour (HyperMetric stretch): the linear stars of the one colour image, its stretch
     /// undone with the same plan the Stretch step worked out.
-    static func prepareRGB(_ pair: (URL, URL), stretch: Stretch.Params) throws -> StarLines {
+    static func prepareRGB(_ pair: (URL, URL), stretch: Stretch.Params, legacyRGB: Bool, legacySolver: Bool, legacySkyBalance: Bool) throws -> StarLines {
         let lin = try FITS.read(pair.0), sl = try FITS.read(pair.1)
         guard lin.width == sl.width, lin.height == sl.height, lin.channels == sl.channels else {
             throw ImageFileError.unsupported(LS("The linear and starless images do not match."))
         }
-        let plan = HyperMetric.plan(lin, params: stretch)
+        let (input, offsets) = legacySkyBalance && lin.channels >= 3
+            ? legacySkyInput(lin) : (lin, [Float](repeating: 0, count: lin.channels))
+        let plan = HyperMetric.plan(input, params: stretch, legacyRGB: legacyRGB, legacySolver: legacySolver)
         let starlessLinear = HyperMetric.invert(sl, plan: plan)
         var stars = AstroImage(width: lin.width, height: lin.height, channels: lin.channels)
         stars.header = lin.header
@@ -76,7 +116,13 @@ enum StarExtraction {
         starlessLinear.pixels.withUnsafeBufferPointer { b in
         stars.pixels.withUnsafeMutableBufferPointer { o in
             guard let ap = a.baseAddress, let bp = b.baseAddress, let op = o.baseAddress else { return }
-            Par.ranges(n) { r in for i in r { op[i] = max(0, ap[i] - bp[i]) } }
+            Par.ranges(n) { range in
+                for i in range {
+                    let channel = i / lin.planeSize
+                    let offset = channel < offsets.count ? offsets[channel] : 0
+                    op[i] = max(0, ap[i] - bp[i] - offset)
+                }
+            }
         }
         }
         }
@@ -88,22 +134,25 @@ enum StarExtraction {
         return StarLines(image: img, autoLogD: autoLogD, fieldBalance: (1, 1))
     }
 
-    /// Builds the S, H, O star images from each line's linear (noise-reduced) image and its stretched
-    /// starless version. A missing line is stood in for by another (HOO: S = H; mono: one line for all).
-    static func prepare(s sLines: (URL, URL), h hLines: (URL, URL), o oLines: (URL, URL),
-                        stretch: Stretch.Params) throws -> StarLines {
-        func stars(_ p: (URL, URL)) throws -> (plane: [Float], curves: [Stretch.Curve], img: AstroImage) {
-            let lin = try FITS.read(p.0), sl = try FITS.read(p.1)
-            guard lin.width == sl.width, lin.height == sl.height else {
+    /// Reconstructs linear stars from the saved inputs to and outputs of star removal.
+    /// A missing line stands in for another (HOO: S = H; mono: one line for all).
+    static func prepare(s sLine: LineInput, h hLine: LineInput, o oLine: LineInput,
+                        stretch: [String: Stretch.Params]) throws -> StarLines {
+        func stars(_ input: LineInput) throws -> (plane: [Float], curve: Stretch.Curve, width: Int, height: Int, header: [String]) {
+            let lin = try FITS.read(input.linear)
+            let full = try FITS.read(input.stretched)
+            let sl = try FITS.read(input.starless)
+            guard [full, sl].allSatisfy({ $0.width == lin.width && $0.height == lin.height
+                && $0.channels == lin.channels }), let params = stretch[input.item] else {
                 throw ImageFileError.unsupported(LS("The linear and starless images do not match in size."))
             }
-            let r = linearStars(denoised: lin, starlessStretched: sl, params: stretch)
-            return (r.stars.plane(0), r.curves, lin)
+            let r = linearStars(denoised: lin, stretched: full, starless: sl, params: params)
+            return (r.stars.plane(0), r.curves[0], lin.width, lin.height, lin.header)
         }
-        let hs = try stars(hLines)
-        let S = sLines == hLines ? hs.plane : try stars(sLines).plane
+        let hs = try stars(hLine)
+        let S = sLine == hLine ? hs.plane : try stars(sLine).plane
         let H = hs.plane
-        let O = oLines == hLines ? hs.plane : try stars(oLines).plane
+        let O = oLine == hLine ? hs.plane : (oLine == sLine ? S : try stars(oLine).plane)
         guard S.count == H.count, O.count == H.count else {
             throw ImageFileError.unsupported(LS("The lines differ in size."))
         }
@@ -118,10 +167,10 @@ enum StarExtraction {
         let fS = sumS > 0 ? Float(sumH / sumS) : 1
         let fO = sumO > 0 ? Float(sumH / sumO) : 1
         // Log D that reproduces the image stretch (the rational curve of StarComposer equals the MTF for k = (1 − m) / m).
-        let m = Double(max(1e-6, min(0.4999, hs.curves[0].m)))
+        let m = Double(max(1e-6, min(0.4999, hs.curve.m)))
         let k = (1 - m) / m
         let autoLogD = min(25, max(0, 1 + 2 * log(k) / log(3)))
-        let img = AstroImage.fromPlanes([S, H, O], width: hs.img.width, height: hs.img.height, header: hs.img.header)
+        let img = AstroImage.fromPlanes([S, H, O], width: hs.width, height: hs.height, header: hs.header)
         return StarLines(image: img, autoLogD: autoLogD, fieldBalance: (fS, fO))
     }
 }
@@ -418,7 +467,14 @@ final class StarComposerModel: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var saved = false
     /// Star settings and starless image the saved final image was made with (to tell when it is outdated).
-    private(set) var savedWith: (params: StarParams, revision: Int)?
+    private(set) var savedPlateSolution: PlateSolution?
+    private var solvedLinearRevision: Int?
+
+    var currentPlateSolution: PlateSolution? {
+        solvedLinearRevision == linearRevision ? solution : nil
+    }
+
+    private(set) var savedWith: (params: StarParams, revision: Int, imported: Int)?
     /// The last final image written (for saving a project).
     @Published private(set) var savedURL: URL?
     @Published private(set) var autoLogD = 7.0
@@ -432,6 +488,57 @@ final class StarComposerModel: ObservableObject {
     @Published private(set) var mapRev = 0
     @Published private(set) var mapStatus: String?
 
+    @Published private(set) var importedStarlessURL: URL?
+    @Published private(set) var importedStarlessRevision = 0
+    private var importedStarless: AstroImage?
+
+    func starlessImage(_ workflowImage: AstroImage?) -> AstroImage? {
+        guard let importedStarless else { return workflowImage }
+        if let reference = workflowImage ?? linear,
+           (importedStarless.width != reference.width || importedStarless.height != reference.height) {
+            return workflowImage
+        }
+        return importedStarless
+    }
+
+    func importStarless(_ url: URL, matching reference: AstroImage) async {
+        let revision = importedStarlessRevision
+        let expectedWidth = reference.width, expectedHeight = reference.height
+        busy = LS("Loading starless image…")
+        defer { busy = nil }
+        do {
+            let image = try await Task.detached {
+                let ext = url.pathExtension.lowercased()
+                let source = try ext == "tif" || ext == "tiff" ? TIFF.readStack(url) : FITS.read(url)
+                guard source.width == expectedWidth, source.height == expectedHeight else {
+                    throw ImageFileError.unsupported(
+                        LS("The starless image must match the star layer: {0} × {1} pixels.", expectedWidth, expectedHeight))
+                }
+                if source.channels == 3 { return source }
+                guard source.channels == 1 else {
+                    throw ImageFileError.unsupported(LS("Choose an RGB or grayscale starless image."))
+                }
+                return AstroImage(width: source.width, height: source.height, channels: 3,
+                                  pixels: source.pixels + source.pixels + source.pixels, header: source.header)
+            }.value
+            guard !Task.isCancelled, revision == importedStarlessRevision else { return }
+            importedStarless = image
+            importedStarlessURL = url
+            importedStarlessRevision += 1
+            status = nil
+        } catch {
+            guard !Task.isCancelled, revision == importedStarlessRevision else { return }
+            status = LS("Could not load the starless image: {0}", error.localizedDescription)
+        }
+    }
+
+    func useWorkflowStarless() {
+        importedStarless = nil
+        importedStarlessURL = nil
+        importedStarlessRevision += 1
+        status = nil
+    }
+
     private(set) var linear: AstroImage?
     private var fieldBalance: (Float, Float) = (1, 1)
 
@@ -440,20 +547,23 @@ final class StarComposerModel: ObservableObject {
         if let cal = calibration, let T = params.whiteRef.temperature { return SPCC.factors(cal, white: T) }
         return fieldBalance
     }
-    private(set) var linearPreview: AstroImage?
+    @Published private(set) var linearRevision = 0
     private var preparedKey = ""
     /// The stars come from a broadband RGB stack (natural colours).
     @Published private(set) var naturalStars = false
 
     /// File ▸ New: forgets the extracted stars and the calibration (settings stay).
     func reset() {
+        useWorkflowStarless()
         linear = nil
-        linearPreview = nil
+        linearRevision += 1
         preparedKey = ""
         ready = false
         saved = false
         savedURL = nil
         savedWith = nil
+        savedPlateSolution = nil
+        solvedLinearRevision = nil
         calibration = nil
         solution = nil
         solveStatus = nil
@@ -467,7 +577,8 @@ final class StarComposerModel: ObservableObject {
     func requirements(_ pipe: Pipeline) -> String? {
         if pipe.settings.starMethod == .keep { return LS("Star removal is set to keep the stars, so there is no star layer.") }
         for item in pipe.workItems(.starRemoval) {
-            if pipe.output(.denoise, item) == nil || pipe.output(.starRemoval, item) == nil {
+            if pipe.output(.denoise, item) == nil || pipe.output(.stretch, item) == nil
+                || pipe.output(.starRemoval, item) == nil {
                 return LS("Run the workflow through “Star removal” first.")
             }
         }
@@ -487,25 +598,29 @@ final class StarComposerModel: ObservableObject {
                   let lin = pipe.output(.stretch, "RGB linear") ?? pipe.output(.denoise, "RGB"),
                   let sl = pipe.output(.starRemoval, "RGB") else { return }
             let p = (lin, sl)
+            let stretchHeader = pipe.output(.stretch, "RGB").map(FITS.headerCards) ?? []
+            let legacyRGB = !stretchHeader.contains { $0.hasPrefix("HISTORY " + HyperMetric.weightedRGBHistory) }
+            let legacySolver = !stretchHeader.contains { $0.hasPrefix("HISTORY " + HyperMetric.veraLuxSolverHistory) }
+            let legacySkyBalance = pipe.settings.legacyStretchSkyBalance
+                && !stretchHeader.contains { $0.hasPrefix("HISTORY " + StarExtraction.skyCalibratedBeforeStretchHistory) }
             // broadband stars have their true colours already: Keep (not Planck or catalogue colours),
             // chosen when the broadband image is first seen; you can still change it afterwards
             if !naturalStars { params.colorMode = .keep }
             naturalStars = true
-            let key = "\(p.0.path)|\(p.1.path)|\(pipe.settings.stretch)"
+            let key = "\(p.0.path)|\(p.1.path)|\(pipe.outputRevision)|\(legacyRGB)|\(pipe.settings.stretch)"
             if !force && key == preparedKey && linear != nil { return }
             busy = LS("Extracting linear stars…")
             defer { busy = nil }
             let stretch = pipe.settings.stretch
-            let side = kDialogSide
             do {
-                let result = try await Jobs.run(LS("Extracting linear stars")) { () -> (StarLines, AstroImage) in
-                    let lines = try StarExtraction.prepareRGB(p, stretch: stretch)
-                    return (lines, Preview.downsample(lines.image, maxSide: side))
+                let result = try await Jobs.run(LS("Extracting linear stars")) {
+                    try StarExtraction.prepareRGB(p, stretch: stretch, legacyRGB: legacyRGB, legacySolver: legacySolver,
+                                                  legacySkyBalance: legacySkyBalance)
                 }
-                linear = result.0.image
-                linearPreview = result.1
+                linear = result.image
                 fieldBalance = (1, 1)
-                autoLogD = (result.0.autoLogD * 10).rounded() / 10
+                autoLogD = (result.autoLogD * 10).rounded() / 10
+                linearRevision += 1
                 if !ready { params.logD = autoLogD }
                 preparedKey = key
                 ready = true
@@ -522,28 +637,35 @@ final class StarComposerModel: ObservableObject {
             solveStatus = LS("Not needed: the star colours come from the broadband colour image.")
             return
         }
-        let rgbStars = pair("R") != nil && pair("G") != nil && pair("B") != nil
+        func line(_ item: String) -> StarExtraction.LineInput? {
+            guard let (linear, starless) = pair(item),
+                  let stretched = pipe.output(.stretch, item) else { return nil }
+            return .init(item: item, linear: linear, stretched: stretched, starless: starless)
+        }
+        let rgbStars = line("R") != nil && line("G") != nil && line("B") != nil
         guard requirements(pipe) == nil,
-              let sP = rgbStars ? pair("R") : (pair("S") ?? pair("H") ?? pair("O")),
-              let hP = rgbStars ? pair("G") : (pair("H") ?? pair("S") ?? pair("O")),
-              let oP = rgbStars ? pair("B") : (pair("O") ?? pair("H") ?? pair("S")) else { return }
+              let sLine = rgbStars ? line("R") : (line("S") ?? line("H") ?? line("O")),
+              let hLine = rgbStars ? line("G") : (line("H") ?? line("S") ?? line("O")),
+              let oLine = rgbStars ? line("B") : (line("O") ?? line("H") ?? line("S")) else { return }
         naturalStars = rgbStars
-        let s = pipe.settings
-        let key = [sP.0, sP.1, hP.0, hP.1, oP.0, oP.1].map(\.path).joined(separator: "|") + "\(s.stretch)"
+        let inputs = [sLine, hLine, oLine]
+        let stretch = Set(inputs.map(\.item)).reduce(into: [String: Stretch.Params]()) { result, item in
+            result[item] = pipe.stretchParams(for: item)
+        }
+        let key = inputs.flatMap { [$0.linear.path, $0.stretched.path, $0.starless.path] }
+            .joined(separator: "|") + "|\(pipe.outputRevision)|"
+            + inputs.map { "\(String(describing: stretch[$0.item]))" }.joined(separator: "|")
         if !force && key == preparedKey && linear != nil { return }
         busy = LS("Extracting linear stars…")
         defer { busy = nil }
-        let stretch = s.stretch
-        let side = kDialogSide
         do {
-            let result = try await Jobs.run(LS("Extracting linear stars")) { () -> (StarLines, AstroImage) in
-                let lines = try StarExtraction.prepare(s: sP, h: hP, o: oP, stretch: stretch)
-                return (lines, Preview.downsample(lines.image, maxSide: side))
+            let result = try await Jobs.run(LS("Extracting linear stars")) {
+                try StarExtraction.prepare(s: sLine, h: hLine, o: oLine, stretch: stretch)
             }
-            linear = result.0.image
-            linearPreview = result.1
-            fieldBalance = (result.0.fieldBalance.s, result.0.fieldBalance.o)
-            autoLogD = (result.0.autoLogD * 10).rounded() / 10
+            linear = result.image
+            fieldBalance = (result.fieldBalance.s, result.fieldBalance.o)
+            autoLogD = (result.autoLogD * 10).rounded() / 10
+            linearRevision += 1
             if !ready { params.logD = autoLogD }
             preparedKey = key
             ready = true
@@ -565,18 +687,21 @@ final class StarComposerModel: ObservableObject {
         await solveAndCalibrate(pipe: pipe)
     }
 
-    /// Plate solves the star layer against Gaia DR3 and runs SPCC on the Draco bandpasses.
+    /// Plate solves the star layer locally and runs Gaia SPCC on the Draco bandpasses.
     func solveAndCalibrate(pipe: Pipeline) async {
         guard let lin = linear else { return }
-        busy = LS("Plate solving with Gaia DR3…")
+        busy = LS("Plate solving…")
         defer { busy = nil }
         calibration = nil
         solution = nil
+        let solveRevision = linearRevision
         let hints = SolveHints.from(header: lin.header)
         let logger: @Sendable (String) -> Void = { msg in Task { @MainActor in pipe.addLog(msg) } }
         do {
             let sol = try await Jobs.run(LS("Plate solving")) { try await PlateSolver.solve(image: lin, hints: hints, log: logger) }
+            guard solveRevision == linearRevision else { return }
             solution = sol
+            solvedLinearRevision = solveRevision
             pipe.skySolution = (sol, CGSize(width: lin.width, height: lin.height))
             pipe.addLog("Plate solved: " + sol.summary)
             busy = LS("Color calibration (SPCC) with Gaia DR3…")
@@ -651,7 +776,7 @@ final class StarComposerModel: ObservableObject {
     /// The saved final image no longer matches the current settings or starless image.
     func savedIsOutdated(revision: Int) -> Bool {
         guard saved, let w = savedWith, let u = savedURL, FileManager.default.fileExists(atPath: u.path) else { return true }
-        return w.params != params || w.revision != revision
+        return w.params != params || w.revision != revision || w.imported != importedStarlessRevision
     }
 
     func save(starless: AstroImage, to url: URL, tiff: Bool, layerOnly: Bool, pipe: Pipeline) async {
@@ -661,6 +786,12 @@ final class StarComposerModel: ObservableObject {
         let p = params
         let bal = balance
         let map = catalogMap
+        let revision = starlessRevision, imported = importedStarlessRevision
+        let plate = currentPlateSolution
+        guard layerOnly || (lin.width == starless.width && lin.height == starless.height) else {
+            status = LS("The starless image dimensions do not match the extracted stars.")
+            return
+        }
         do {
             try await Jobs.run(LS("Rendering full resolution")) {
                 let r = StarComposerOp.render(starless: starless, linearStars: lin, balance: bal, map: map, p)
@@ -674,7 +805,12 @@ final class StarComposerModel: ObservableObject {
                     ])
                 }
             }
-            if !layerOnly { saved = true; savedURL = url; savedWith = (p, starlessRevision) }
+            if !layerOnly {
+                saved = true
+                savedURL = url
+                savedWith = (p, revision, imported)
+                savedPlateSolution = plate
+            }
             status = LS("Saved {0}.", url.lastPathComponent)
             pipe.addLog("Star composer: saved \(url.path)")
         } catch is AbortError {
@@ -694,40 +830,70 @@ enum StarView: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct StarPreviewBar: View {
+    @Binding var selection: StarView
+    let views: [StarView]
+
+    var body: some View {
+        HStack {
+            Picker("", selection: $selection) {
+                ForEach(views) { Text(LS($0.rawValue)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 260)
+            Spacer()
+        }
+        .padding(8)
+    }
+}
+
+private struct StarComposerPreviewKey: Equatable {
+    let params: StarParams
+    let base: Int
+    let stars: Int
+    let calibration: Int
+    let catalog: Int
+}
+
+/// Serializes native-size previews so slider changes cannot pile up full-frame render buffers.
+private actor StarComposerPreviewRenderer {
+    static let shared = StarComposerPreviewRenderer()
+
+    func render(base: AstroImage, stars: AstroImage, balance: (Float, Float), map: CatalogStarMap?,
+                params: StarParams) -> (final: CGImage?, stars: CGImage?)? {
+        guard !Task.isCancelled else { return nil }
+        let images = StarComposerOp.render(starless: base, linearStars: stars, balance: balance, map: map, params)
+        guard !Task.isCancelled else { return nil }
+        let final = Preview.render(images.final, display: .none)
+        guard !Task.isCancelled else { return nil }
+        return (final, Preview.render(images.stars, display: .none))
+    }
+}
+
 struct StarComposerView: View {
     @EnvironmentObject var pipe: Pipeline
     @EnvironmentObject var proc: Processor
     @EnvironmentObject var comp: StarComposerModel
     @State private var view: StarView = .final
-    private let showClipping = false
     @State private var base: AstroImage?
     @State private var baseImage: CGImage?
     @State private var finalImage: CGImage?
     @State private var starsImage: CGImage?
     @State private var computing = false
+    @State private var loadingBase = false
+    @State private var baseLoadID = 0
     @State private var baseRev = 0
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack {
-                    Picker("", selection: $view) {
-                        ForEach(StarView.allCases) { Text(LS($0.rawValue)).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 260)
-                    if computing { ProgressView().controlSize(.small) }
-                    if let b = comp.busy ?? proc.busy {
-                        ProgressView().controlSize(.small)
-                        Text(b).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(8)
+                StarPreviewBar(selection: $view, views: StarView.allCases)
                 Divider()
                 ZoomPreview(image: shown, fullSize: proc.imageSize,
-                            placeholder: comp.requirements(pipe) ?? LS("Preparing…"))
+                            placeholder: comp.requirements(pipe) ?? LS("Preparing…"),
+                            processing: computing || loadingBase || comp.busy != nil || proc.busy != nil,
+                            processingDetail: comp.busy ?? proc.busy, cancellableJob: comp.busy != nil || proc.busy != nil)
                 Divider()
                 LogView().frame(height: 120)
             }
@@ -740,7 +906,7 @@ struct StarComposerView: View {
             await comp.prepare(pipe: pipe)
             await loadBase()
         }
-        .task(id: proc.revision) { await loadBase() }
+        .task(id: "\(proc.revision)|\(comp.importedStarlessRevision)") { await loadBase() }
         .task(id: CatalogKey(on: comp.params.colorMode == .catalog, sensitivity: comp.params.sensitivity,
                              tolerance: comp.params.matchTolerance, limit: comp.params.limitMag,
                              rev: comp.calibrationRev)) {
@@ -749,20 +915,24 @@ struct StarComposerView: View {
             if Task.isCancelled { return }
             await comp.buildCatalogMap(pipe: pipe)
         }
-        .task(id: RevKey(params: comp.params, rev: baseRev + (comp.ready ? 100_000 : 0) + comp.calibrationRev * 1_000
-                         + comp.mapRev * 10_000_000 + (showClipping ? 1_000_000_000 : 0))) {
-            guard comp.ready, let b = base, let stars = comp.linearPreview,
-                  b.width == stars.width, b.height == stars.height else { return }
+        .task(id: StarComposerPreviewKey(params: comp.params, base: baseRev, stars: comp.linearRevision,
+                                        calibration: comp.calibrationRev, catalog: comp.mapRev)) {
+            guard comp.ready, let b = base, let stars = comp.linear,
+                  b.width == stars.width, b.height == stars.height else {
+                computing = false
+                finalImage = nil
+                starsImage = nil
+                return
+            }
             try? await Task.sleep(nanoseconds: 80_000_000)
-            if Task.isCancelled { return }
+            guard !Task.isCancelled else { return }
             computing = true
-            let p = comp.params, bal = comp.balance, map = comp.catalogMap
-            let r = await Task.detached {
-                StarComposerOp.render(starless: b, linearStars: stars, balance: bal, map: map, p)
-            }.value
-            if Task.isCancelled { return }
-            finalImage = await renderPlain(r.final)
-            starsImage = await renderPlain(r.stars)
+            let rendered = await StarComposerPreviewRenderer.shared.render(
+                base: b, stars: stars, balance: comp.balance, map: comp.catalogMap, params: comp.params
+            )
+            guard !Task.isCancelled else { return }
+            finalImage = rendered?.final
+            starsImage = rendered?.stars
             computing = false
         }
     }
@@ -776,8 +946,16 @@ struct StarComposerView: View {
     }
 
     private func loadBase() async {
-        base = await proc.dialogImage()
-        baseImage = await renderPlain(base)
+        baseLoadID += 1
+        let request = baseLoadID
+        loadingBase = true
+        defer { if baseLoadID == request { loadingBase = false } }
+        let revision = proc.revision, imported = comp.importedStarlessRevision
+        let image = comp.starlessImage(proc.full)
+        let bitmap = await renderPlain(image)
+        guard !Task.isCancelled, baseLoadID == request, revision == proc.revision, imported == comp.importedStarlessRevision else { return }
+        base = image
+        baseImage = bitmap
         baseRev += 1
     }
 
@@ -805,9 +983,9 @@ struct StarComposerView: View {
                 Button(LS("Plate solve and calibrate again")) { Task { await comp.solveAndCalibrate(pipe: pipe) } }
                     .disabled(comp.busy != nil)
             } header: {
-                Text(LS("Plate solving & SPCC (Gaia DR3)"))
+                Text(LS("Plate solving & Gaia SPCC"))
             } footer: {
-                Text(LS("The star layer is plate solved against Gaia DR3 from the header position, then each line is calibrated from Gaia stars through the Draco SHO bandpasses (13 nm at SII 671.6, Hα 656.3, OIII 500.7 nm)."))
+                Text(LS("Nebulist plate solves the star layer locally. Gaia stars then calibrate each line through the Draco SHO bandpasses (13 nm at SII 671.6, Hα 656.3, OIII 500.7 nm)."))
             }
             .disabled(!comp.ready)
 
@@ -889,6 +1067,16 @@ struct StarComposerView: View {
             }
             .disabled(!comp.ready)
 
+            Section(LS("Starless image")) {
+                Button(LS("Load starless FITS or TIFF…"), action: chooseStarless)
+                    .disabled(comp.busy != nil || (proc.full == nil && comp.linear == nil))
+                if let url = comp.importedStarlessURL {
+                    Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    Button(LS("Use workflow image")) { comp.useWorkflowStarless() }
+                        .disabled(comp.busy != nil)
+                }
+            }
+
             Section(LS("Save")) {
                 Button(LS("Save final image (FITS)…")) { save(tiff: false, layer: false) }
                 Button(LS("Save final image (TIFF 16-bit)…")) { save(tiff: true, layer: false) }
@@ -906,13 +1094,21 @@ struct StarComposerView: View {
         .formStyle(.grouped)
     }
 
+    private func chooseStarless() {
+        guard let reference = comp.linear ?? proc.full else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.tiff] + ["fits", "fit", "fts"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await comp.importStarless(url, matching: reference) }
+    }
+
     /// Next step: the final image with stars is saved (unless it already is) and handed to the Signature
     /// builder; the starless image is there already (Processing's result).
     private func nextToSignature() async {
         await proc.flush()
         if comp.savedIsOutdated(revision: proc.revision) {
             comp.starlessRevision = proc.revision
-            guard let starless = proc.full else { return }
+            guard let starless = comp.starlessImage(proc.full) else { return }
             let name = Pipeline.outputBase(pipe.settings.outputName, palette: pipe.palette)
             let dir = pipe.outputFolder ?? proc.sourceURL?.deletingLastPathComponent()
                 ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
@@ -924,7 +1120,7 @@ struct StarComposerView: View {
                 url = dir.appendingPathComponent("\(base) \(n).tif"); n += 1
             }
             await comp.save(starless: starless, to: url, tiff: true, layerOnly: false, pipe: pipe)
-            guard comp.saved else { return }   // saving failed or was stopped: stay here (the status says why)
+            guard comp.savedURL == url, !comp.savedIsOutdated(revision: proc.revision) else { return }
         }
         SignatureModel.shared.source = .final
         pipe.selectedStage = .signature
@@ -932,7 +1128,7 @@ struct StarComposerView: View {
     }
 
     private func save(tiff: Bool, layer: Bool) {
-        guard let starless = proc.full else { return }
+        guard let starless = comp.starlessImage(proc.full) else { return }
         let panel = NSSavePanel()
         let ext = tiff ? "tif" : "fits"
         if let t = UTType(filenameExtension: ext) { panel.allowedContentTypes = [t] }
@@ -959,6 +1155,11 @@ struct ZoomPreview: View {
     let image: CGImage?
     let fullSize: CGSize?
     var placeholder = ""
+    var input: ZoomInput? = nil
+    var overlay: ((CGRect) -> Void)? = nil
+    var processing = false
+    var processingDetail: String? = nil
+    var cancellableJob = false
     @State private var zoomFit = true
     @State private var magnification: CGFloat = 1
     @State private var center = CGPoint(x: 0.5, y: 0.5)
@@ -988,7 +1189,8 @@ struct ZoomPreview: View {
                 Color(nsColor: .underPageBackgroundColor)
                 if let img = image {
                     // one view for Fit and zoom (drawn by the graphics chip): leaving Fit never swaps it
-                    ZoomableImage(image: img, magnification: $magnification, center: $center, fit: $zoomFit)
+                    ZoomableImage(image: img, magnification: $magnification, center: $center,
+                                  overlay: overlay, input: input, fit: $zoomFit)
                 } else {
                     Text(placeholder).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
                 }
@@ -999,6 +1201,7 @@ struct ZoomPreview: View {
                 }
                 .allowsHitTesting(false)
             }
+            .processingOverlay(processing, detail: processingDetail, cancellableJob: cancellableJob)
             Divider()
             HStack(spacing: 4) {
                 Button(LS("Fit")) { zoomFit = true }

@@ -38,12 +38,14 @@ enum CloneOp {
     }
 
     /// The image with every stamp applied, in order (a later stamp may copy from an earlier one).
-    static func apply(_ img: AstroImage, _ stamps: [CloneStamp], scale s: Double, seamless: Bool, feather: Double) -> AstroImage {
+    static func apply(_ img: AstroImage, _ stamps: [CloneStamp], scale s: Double, seamless: Bool, feather: Double,
+                      changed: (CGRect) -> Void = { _ in }) -> AstroImage {
         guard !stamps.isEmpty else { return img }
         var out = img
         let w = img.width, h = img.height, n = w * h, ch = img.channels
         for st in stamps {
             guard let b = stamp(out, st, scale: s, seamless: seamless, feather: feather) else { continue }
+            changed(CGRect(x: b.x, y: b.y, width: b.w, height: b.h))
             out.pixels.withUnsafeMutableBufferPointer { ob in
                 guard let o = ob.baseAddress else { return }
                 for c in 0..<ch {

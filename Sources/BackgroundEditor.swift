@@ -110,7 +110,6 @@ struct SampleStrip: View {
                 Text(LS("{0} samples · ", count) + (p.placement == .automatic ? "placed automatically" : LS("placed by hand"))
                      + (p.shared && pipe.stacks.count > 1 ? " · shared by all lines" : ""))
                     .font(.caption.weight(.semibold))
-                if model.busy { ProgressView().controlSize(.small) }
                 Spacer(minLength: 0)
                 if p.placement == .manual && badCount > 0 {
                     Button(LS("Remove marked")) {

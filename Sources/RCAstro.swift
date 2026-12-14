@@ -231,7 +231,10 @@ enum RCLogic {
         let mode = settings.mode.flatMap { product.mode($0) }
         if let mode { args.append(mode.flag) }
         for p in product.parameters {
-            guard let flag = p.flag, !p.guiOnly else { continue }
+            // NoiseXTerminator uses visibleIf to declare which overlapping noise bands are active.
+            // Keep hidden slider values in settings so they return when the separation mode changes.
+            guard let flag = p.flag, !p.guiOnly,
+                  product.key != "nxt" || isVisible(p.visibleIf, product: product, settings: settings) else { continue }
             if let mode, mode.pins[p.name] != nil { continue }
             if let cond = p.disabledIf, evaluate(cond, product: product, settings: settings) { continue }
             let v = settings.values[p.name] ?? p.defaultValue

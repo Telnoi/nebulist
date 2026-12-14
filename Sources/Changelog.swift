@@ -24,6 +24,24 @@ struct ChangeRelease: Identifiable {
 enum Changelog {
     static let releases: [ChangeRelease] = [
         ChangeRelease(
+            version: "1.5.0", date: "December 2026",
+            summary: "Nebulist now calibrates and stacks your raw sub-frames itself, with memory-bounded tiled 2x drizzle, a sub-frame quality inspector, a new Finaltouch colour tool, 3D .cube colour LUTs, and a star-chart signature.",
+            groups: [
+                ("Stacking", [
+                    "New: Nebulist stacks your raw light frames itself. Point it at a folder of lights (with optional bias, darks, flats and flat-darks); it debayers, registers on the stars, rejects outliers (Winsorized sigma, Median/MAD or sigma), weights the frames (inverse sky variance, or stellar signal and sharpness) and integrates, with a live preview. You can still load stacks made elsewhere.",
+                    "2x drizzle is rendered in tiles (buckets), reprojecting each sub from its native-resolution frame on the fly, so the upscaled frames are never written to disk: scratch space stays at native resolution (about four times less than staging a drizzled sequence) and memory stays bounded (about 128 MB) however many subs or however large the output.",
+                    "New: a sub-frame inspector. Score every light frame, exclude the worst by eye or with a quality cutoff, and see what will be kept before stacking.",
+                ]),
+                ("Processing", [
+                    "New tool: Finaltouch, for final colour. Vibrance, brightness and contrast, and colour balance (temperature, tint, saturation, and shadows / midtones / highlights). Adapted from PhotoCraft (MIT).",
+                    "New tool: Color LUT. Apply a 3D .cube colour grade at an adjustable strength, with a drag-and-drop library of your own .cube presets.",
+                    "A unified progress-and-cancel overlay across every image view.",
+                ]),
+                ("Signature builder", [
+                    "New: a star-chart signature style that draws deep-sky objects, named stars and constellation lines over the image, with Constellation and Line ornaments. Sky data from d3-celestial (Olaf Frohn, BSD-3-Clause).",
+                ]),
+            ]),
+        ChangeRelease(
             version: "1.3.1", date: "December 2026",
             summary: "A fix for the Smart telescope Sky cone and traced horizon: clearing a photo's treeline now actually removes it from the saved horizon and redraws the cone, and the horizon is rebuilt from the remaining photos so a removed or re-calibrated trace leaves nothing behind.",
             groups: [
