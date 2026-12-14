@@ -9,6 +9,12 @@
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
+### Fixed since beta.1
+
+- **Star composer** now works on narrowband (S/H/O) projects: it no longer fails to extract the stars
+  when the star-removal tool wrote a 3-channel starless for a mono line, and it rebuilds the per-line
+  stretched (Step 8) image it needs when a saved project had left it out, so reopened projects recover too.
+
 ### New in 1.5
 
 - **Built-in stacking:** Nebulist now calibrates and integrates your raw sub-frames itself. Point it

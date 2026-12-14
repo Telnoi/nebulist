@@ -143,7 +143,7 @@ enum StarExtraction {
             let full = try FITS.read(input.stretched)
             let sl = try FITS.read(input.starless)
             guard [full, sl].allSatisfy({ $0.width == lin.width && $0.height == lin.height
-                && $0.channels == lin.channels }), let params = stretch[input.item] else {
+                && $0.channels >= lin.channels }), let params = stretch[input.item] else {
                 throw ImageFileError.unsupported(LS("The linear and starless images do not match in size."))
             }
             let r = linearStars(denoised: lin, stretched: full, starless: sl, params: params)
@@ -590,6 +590,13 @@ final class StarComposerModel: ObservableObject {
             guard let a = pipe.output(.denoise, l), let b = pipe.output(.starRemoval, l) else { return nil }
             return (a, b)
         }
+        // The star composer measures each line against Step 8's saved stretched image. That result is a
+        // rebuildable one, so a reopened or compacted project may have dropped it; regenerate it on demand
+        // here instead of silently failing to extract (which would leave the composer with no stars).
+        let needStretch = pipe.workItems(.starRemoval)
+        if needStretch.contains(where: { pipe.output(.stretch, $0) == nil }) {
+            await pipe.rebuildMissing(needStretch.map { Pipeline.key(.stretch, $0) })
+        }
         // A broadband RGB stack gives the stars their natural colours (R, G, B in place of S, H, O);
         // otherwise the narrowband lines, coloured by PSCM or Gaia.
         if pipe.colourWorkflow {
@@ -903,6 +910,11 @@ struct StarComposerView: View {
         .task {
             await comp.refreshGaiaSummary()
             if !proc.hasImage { await proc.loadCombined(from: pipe) }
+        }
+        // Re-run extraction whenever the workflow's outputs change. On a reopened project the Step 8
+        // stretched images are rebuilt asynchronously after this view appears (bumping outputRevision),
+        // so a one-shot task would run prepare() too early and leave the composer with no stars.
+        .task(id: pipe.outputRevision) {
             await comp.prepare(pipe: pipe)
             await loadBase()
         }

@@ -40,6 +40,9 @@ enum Changelog {
                 ("Signature builder", [
                     "New: a star-chart signature style that draws deep-sky objects, named stars and constellation lines over the image, with Constellation and Line ornaments. Sky data from d3-celestial (Olaf Frohn, BSD-3-Clause).",
                 ]),
+                ("Star composer", [
+                    "Fixed: the Star composer failing on narrowband (S/H/O) projects. It no longer stops with no stars when the star removal tool wrote a 3-channel starless for a mono line, and it rebuilds the per-line stretched image it needs when a saved project had left it out, so reopened projects recover too.",
+                ]),
             ]),
         ChangeRelease(
             version: "1.3.1", date: "December 2026",

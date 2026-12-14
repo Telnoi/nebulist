@@ -205,7 +205,7 @@ enum ProjectCache {
 @MainActor
 enum ProjectIO {
     /// Steps whose results are quick to make again exactly from the step before.
-    static let rebuildStages: Set<Stage> = [.input, .crop, .extract, .stretch]
+    static let rebuildStages: Set<Stage> = [.input, .crop, .extract]
 
     /// The project's own work folder: plain FITS, where the open session writes its results.
     static func workFolder(of project: URL) -> URL { project.appendingPathComponent("Work", isDirectory: true) }
