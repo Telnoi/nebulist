@@ -1,49 +1,34 @@
 ## Nebulist {VERSION}
 
-> ⚠️ **Beta / pre-release.** This build is for testing. New features (especially the Smart telescope
-> *Control* category) are still being refined and may change or have rough edges. Please report issues.
+> ⚠️ **Beta / pre-release.** This build is for testing. New features — built-in stacking and the
+> Smart telescope *Control* category especially — are still being refined and may change or have
+> rough edges. Please report issues.
 
 ### ⬇️ [Download Nebulist for macOS](https://github.com/{REPO}/releases/download/v{VERSION}/Nebulist-{VERSION}-macOS-universal.tar.xz)
 
 One universal app for every Mac with **macOS 13 Ventura or later**, on **Apple Silicon and Intel**.
 The `.zip` under *Assets* contains the same app.
 
-### Fixed in 1.3.1
+### New in 1.5
 
-- **Sky cone / traced horizon:** “Clear trace” now removes the selected photo's treeline from
-  the saved horizon and redraws the Sky cone and tonight's windows, instead of only clearing the clicks
-  you have not added yet. The horizon is rebuilt from the photos that remain, so a removed or
-  re-calibrated trace no longer leaves its coverage behind — fixing a treeline that could reappear
-  across almost the whole sky after a bad calibration. Saved observing locations are now rebuilt from their
-  traces on load, so a fused treeline no longer returns; a horizon saved before this build with no
-  per-trace samples still needs a one-time clear-and-re-trace.
-- **Background extraction (broadband):** fixed a disk-space-cleanup case where the step's input file could
-  be removed without being scheduled to be made again, so re-running background extraction failed with
-  “image can no longer be found” (from GraXpert) and the background model was not kept. Steps that
-  share a file are now remade together, so background extraction re-runs and stores its gradient reliably.
-- **Tonight sky-path:** the capture window is now shown with accurate clock times (start, transit with
-  peak altitude, and end), hourly ticks and a live “now” marker; a to-scale inset shows the camera
-  frame against the target’s catalogue size (fits one frame vs needs a mosaic); and a dusk-to-dawn strip
-  marks tonight’s windows on a clock axis, ready for several targets in one evening.
-
-### What's new in 1.3.0
-
-- **Preview drawn by the graphics chip (Metal):** Fit and zoom in one view, with no reloading or
-  jumps, across the workflow preview, the Processing main view, the tool windows and the Star composer.
-- **Background extraction against sky surveys** (NSNS, Hα, DSS2), the best reference chosen per line,
-  with an automatic, reliable gradient scale that protects the nebulosity.
-- **Matched stretch** (best-order, per-line black points) with a **clipping preview**, plus a new
-  Processing tool **Retouch** for the starless image.
-- **Projects keep their work files in place** (no copy on save), read **XISF** stacks, and check for
-  new versions. **Sensor-tilt** inspection in Load stacks.
-- **New: Smart telescope control** (Settings → Smart telescope control, off by default) — a *Control*
-  category with a **night planner** (what clears your horizon tonight, and exactly when), a **Sky
-  cone** azimuth fence on an Apple-Maps satellite view, a **horizon you trace from a photo**
-  (plate-solved or from one ordinary photo matched to the panorama, with map-accurate bearings), a
-  **cloud/seeing/Moon forecast**, **saved observing locations**, an **interactive framing map** with
-  mosaic and **mega-mosaic** planning, and **unofficial, experimental** direct control of a Vaonis
-  Vespera (planning works for any telescope). Direct control is unsupported by Vaonis and may not work
-  on your firmware.
+- **Built-in stacking:** Nebulist now calibrates and integrates your raw sub-frames itself. Point it
+  at a folder of light frames (with optional bias, darks, flats and flat-darks) and it debayers,
+  registers on the stars, rejects outliers (Winsorized sigma, Median/MAD or sigma), weights the frames
+  (inverse sky variance, or stellar signal and sharpness) and integrates, with a live preview. You can
+  still load stacks made elsewhere.
+- **2× drizzle without the disk blow-up:** drizzle is rendered in tiles ("buckets"), reprojecting each
+  sub from its native-resolution frame on the fly, so the upscaled sub-frames are never written to
+  disk — scratch space stays at native resolution (about **4× less** than staging a drizzled sequence)
+  and memory stays bounded (~128 MB) however many subs or however large the mosaic.
+- **Sub-frame inspector:** score every light frame, exclude the worst by eye or with a quality cutoff,
+  and see what will be kept before you stack.
+- **Finaltouch**, a new Processing tool for final colour: vibrance, brightness and contrast, and colour
+  balance (temperature, tint, saturation, and shadows / midtones / highlights). Adapted from PhotoCraft.
+- **Color LUT**, a new Processing tool: apply a 3D `.cube` colour grade at an adjustable strength, with
+  a drag-and-drop library of your own presets.
+- **Star-chart signature:** a new signature style that draws deep-sky objects, named stars and
+  constellation lines over your image, with Constellation and Line ornaments.
+- A unified progress-and-cancel overlay across every image view, and many fixes.
 
 The full list is in the app under **Settings → Version changelist**.
 
@@ -63,7 +48,10 @@ Some steps use separately installed programs (GraXpert, RC-Astro's tools or SyQo
 
 Nebulist re-implements tools of the [VeraLux](https://gitlab.com/free-astro/siril-scripts) suite by
 Riccardo Paterniti (GPL-3.0-or-later) and follows methods of NarrowbandNormalization (Bill Blanshan,
-Mike Cranfield), Planck Star Color Mapping (DrRaupach) and PixInsight; it uses ESA Gaia DR3 data.
+Mike Cranfield), the Generalised Hyperbolic Stretch (Mike Cranfield, Dave Payne), Planck Star Color
+Mapping (DrRaupach), Siril and PixInsight; it uses ESA Gaia DR3 data. Finaltouch adapts RGB
+adjustments from [PhotoCraft](https://github.com/storytold/photocraft) (MIT), and the star-chart
+signature uses sky data from [d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD-3-Clause).
 Full list with sources and licences: [THIRD_PARTY_NOTICES.md](https://github.com/{REPO}/blob/main/THIRD_PARTY_NOTICES.md),
 and in the app under Settings → About & credits.
 
